@@ -1,1 +1,140 @@
 (in-package #:cartulary.bench)
+
+(defun start-embedder (directory)
+  (let ((process (uiop:launch-program (list "python3" "-B" (namestring (project-file "embedder/server.py")))
+                                      :output (merge-pathnames "embedder.log" directory) :error-output :output)))
+    (handler-case
+        (loop repeat 300
+              unless (uiop:process-alive-p process) do (error "Benchmark embedder exited during startup.")
+              when (ignore-errors
+                     (equal "ok" (gethash "status" (parse-json
+                                                   (dex:get (concatenate 'string (uiop:getenv "CARTULARY_EMBEDDER_URL")
+                                                                         "/healthz")
+                                                            :connect-timeout 1 :read-timeout 1 :proxy nil)))))
+                return process
+              do (sleep 1)
+              finally (error "Benchmark embedder did not become ready within five minutes."))
+      (error (e) (stop-embedder process) (error e)))))
+
+(defun prepare-herdr (kb caller)
+  (let ((session (project-file "fixtures/sessions/herdr-core.jsonl")))
+    (if (probe-file session)
+        (json-object "source" "fixtures/sessions/herdr-core.jsonl" "pilot_session_replayed" t "calls" (replay-session session caller))
+        ;; The corpus generator publishes the 36 reference operations independently of its query labels.
+        (let* ((script (project-file "fixtures/dedup/build-corpus.py"))
+               (methods (parse-json
+                         (uiop:run-program
+                          (list "python3" "-B" "-c"
+                                "import json, runpy, sys; print(json.dumps(runpy.run_path(sys.argv[1])['HERDR_METHODS']))"
+                                (namestring script)) :output :string)))
+               (id "source/herdr-core")
+               (cluster (make-instance 'source-catalog-cluster :id id))
+               (entities (map 'list (lambda (method)
+                                      (make-entity :cluster-id id :slug method :canonical-name method :meta-kind :operation))
+                              methods)))
+          (import-snapshot (engine:kb-backend kb) (make-cluster-snapshot :cluster cluster :entities entities))
+          (json-object "source" "fixtures/dedup/build-corpus.py HERDR_METHODS"
+                       "operations" (length entities) "pilot_session_replayed" nil)))))
+
+(defun session-demo (client directory)
+  (let* ((id "session-demo") (file (merge-pathnames "session.jsonl" directory))
+         (fresh (cartulary.memory:make-memory-backend)))
+    (with-open-file (out file :direction :output :if-exists :error :external-format :utf-8)
+      (assert (= 200 (nth-value 1 (record-call out client "general" "create_cluster"
+                                               (json-object "id" id "description" "Session replay" "layer_kind" "general")))))
+      (multiple-value-bind (reply status)
+          (record-call out client "general" "tell"
+                       (json-object "cluster" id "facts" (vector (tell-fact "operator" "session"))
+                                    "source_ref" "bake-off recorder"))
+        (assert (= 200 status))
+        (assert (= 200 (nth-value 1 (record-call out client "general" "untell"
+                                                 (json-object "cluster" id "fact_id" (elt (gethash "fact_ids" reply) 0)
+                                                              "reason" "session replay check")))))))
+    (backend-open fresh)
+    (unwind-protect
+         (let ((target (engine:make-kb :backend fresh :resolver (bench-resolver nil))))
+           (json-object "file" "session.jsonl" "matched_calls" (replay-session file target)))
+      (backend-close fresh))))
+
+(defun write-summary (path report)
+  (let* ((loads (gethash "loads" (gethash "M1" report))) (save (gethash "M2" report))
+         (trials (gethash "M3" report)) (dedup (gethash "M4" report)) (diff (gethash "M5" report))
+         (ops (gethash "M8" report)) (artifacts (gethash "artifacts" report)))
+    (with-open-file (out path :direction :output :if-exists :error :external-format :utf-8)
+      (format out "# Cartulary bake-off ~A~%~%~A backend with the ~A resolver. ~A cold loads per fixture.~%~%"
+              (gethash "combo" report) (gethash "backend" report) (gethash "resolver" report) (gethash "runs" report))
+      (format out "| Workload | Samples | p50 ms | p95 ms |~%|---|---:|---:|---:|~%")
+      (flet ((row (name latency)
+               (format out "| ~A | ~D | ~,3F | ~,3F |~%" name (gethash "n" latency)
+                       (gethash "p50_ms" latency) (gethash "p95_ms" latency))))
+        (loop for load across loads do (row (format nil "Cold load, ~D entities" (gethash "entities" load))
+                                            (gethash "latency" load)))
+        (row "Tell, ten facts" (gethash "tell_latency" save))
+        (row "Dedup, held-out queries" (gethash "latency" dedup))
+        (when (gethash "entity_embedding_latency" ops) (row "Embed one entity" (gethash "entity_embedding_latency" ops))))
+      (format out "~%Bulk commit of ~D entities and ~D facts took ~,2F ms.~%~%"
+              (gethash "bulk_entities" save) (gethash "bulk_facts" save) (gethash "bulk_commit_ms" save))
+      (dolist (name '("shared" "separate"))
+        (let ((trial (gethash name trials)))
+          (format out "Four workers, ~A clusters, persisted ~D facts with ~D missing, ~D duplicated and ~D CAS retries.~%~%"
+                  name (gethash "persisted_facts" trial) (gethash "lost" trial)
+                  (gethash "duplicated" trial) (gethash "cas_retries" trial))))
+      (format out "At the dev-selected threshold of ~,2F, the ~D test queries gave syntactic recall@5 ~,3F, semantic recall@5 ~,3F, top-1 precision ~,3F and false-positive rate ~,3F.~%~%Herdr candidate data came from ~A.~%~%"
+              (gethash "threshold" dedup) (gethash "queries" dedup) (gethash "syntactic_recall_at_5" dedup)
+              (gethash "semantic_recall_at_5" dedup) (gethash "top_1_precision" dedup)
+              (gethash "false_positive_rate" dedup) (gethash "source" (gethash "herdr_input" report)))
+      (dolist (format '("jsonl" "trig"))
+        (let ((patch (gethash format diff)))
+          (format out "The ~A export changed ~D lines (+~D / −~D). [Unified diff](~A/~A)~%~%"
+                  format (gethash "changed_lines" patch) (gethash "added" patch) (gethash "removed" patch)
+                  artifacts (gethash "patch" patch))))
+      (if (gethash "rss_kib" ops)
+          (format out "The embedder used ~D KiB RSS. Stopping it returned degraded=true.~%" (gethash "rss_kib" ops))
+          (format out "M8 applies to embedding combinations only.~%")))))
+
+(defun run-bakeoff (combo runs &key smoke)
+  "Run against an empty disposable backend. RUNS controls cold-load and single-embedding sample counts."
+  (unless (and (typep runs '(integer 1)) (member combo '("smoke" "1A3A" "1A3B" "1B3A" "1B3B") :test #'equal))
+    (error "Invalid bake-off combo or run count."))
+  (let* ((embedding (member combo '("1A3B" "1B3B") :test #'equal))
+         (backend-name (cond ((equal combo "smoke") "memory") ((char= (char combo 1) #\A) "postgres") (t "oxigraph")))
+         (backend (cond ((equal backend-name "memory") (cartulary.memory:make-memory-backend))
+                        ((equal backend-name "postgres") (cartulary.postgres:make-postgres-backend))
+                        (t (cartulary.oxigraph:make-oxigraph-backend))))
+         (kb (engine:make-kb :backend backend :resolver (bench-resolver embedding)))
+         (stem (format nil "~A-~A" combo (make-uuid-v7)))
+         (root (project-file "bench/out/"))
+         (directory (merge-pathnames (format nil "~A/" stem) root))
+         (json (merge-pathnames (format nil "~A.json" stem) root))
+         (report (json-object "combo" combo "runs" runs "workload" (if smoke "smoke" "full") "backend" backend-name
+                              "resolver" (resolver-name (engine:kb-resolver kb)) "artifacts" stem
+                              "fallback_handlers" (coerce (remove-if (lambda (name) (gw:lookup-handler name :general))
+                                                                     '("create_cluster" "tell" "untell")) 'vector)))
+         (process nil) (server nil))
+    (ensure-directories-exist directory)
+    (unwind-protect
+         (progn
+           (backend-open backend)
+           (when (list-cluster-records backend) (error "Bake-off needs an empty backend."))
+           (when embedding (setf process (start-embedder directory)))
+           (setf server (benchmark-server kb))
+           (let ((client (gateway-client (format nil "http://127.0.0.1:~D" (gw:server-port server))))
+                 (writes (if smoke 2 200)))
+             (multiple-value-bind (load save) (load-save kb runs writes)
+               (setf (gethash "M1" report) load (gethash "M2" report) save))
+             (setf (gethash "M3" report) (json-object "shared" (concurrency-trial kb client t writes)
+                                                       "separate" (concurrency-trial kb client nil writes))
+                   (gethash "herdr_input" report) (prepare-herdr kb client)
+                   (gethash "M4" report) (dedup kb)
+                   (gethash "M5" report) (diffability backend directory)
+                   (gethash "replay" report) (session-demo client directory)
+                   (gethash "M8" report) (if embedding (embedding-ops kb process runs)
+                                             (json-object "applicable" nil))))
+           (write-summary (merge-pathnames (format nil "~A.md" stem) root) report)
+           (with-open-file (out json :direction :output :if-exists :error :external-format :utf-8)
+             (write-line (json-string report) out))
+           (format t "~&Wrote ~A~%" (truename json))
+           report)
+      (when server (gw:stop-server server))
+      (when (and process (uiop:process-alive-p process)) (stop-embedder process))
+      (backend-close backend))))
