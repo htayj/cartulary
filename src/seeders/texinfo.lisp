@@ -1,1 +1,30 @@
 (in-package #:cartulary.seeders)
+
+(defun section-anchor (family path digest line hierarchy title)
+  (anchor (format nil "~A:~A:~{~A~^/~}" family (file-namestring path) (mapcar #'pointer-segment hierarchy))
+          :manual-section (manual-locator digest path line) title))
+
+(defun texinfo-anchors (path)
+  "Extract node and section anchors without expanding the manual or its macros."
+  (let* ((text (manual-text path))
+         (digest (sha256-text text))
+         (levels '("chapter" "section" "subsection" "subsubsection"))
+         (parents nil) (skip nil) (rows nil))
+    (with-input-from-string (in text)
+      (loop for line = (read-line in nil) for n from 1 while line do
+        (cl-ppcre:register-groups-bind (command args) ("^\\s*@([a-z]+)\\b\\s*(.*)$" line)
+          (cond
+            (skip (when (and (equal command "end") (equal skip (trim-text args))) (setf skip nil)))
+            ((member command '("ignore" "verbatim" "example" "macro" "rmacro") :test #'equal)
+             (setf skip command))
+            ((equal command "node")
+             (let ((name (trim-text (subseq args 0 (position #\, args)))))
+               (push (section-anchor "texinfo" path digest n (list "node" name) name) rows)))
+            ((position command levels :test #'equal)
+             (let* ((level (position command levels :test #'equal))
+                    (title (trim-text args)))
+               (setf parents (append (remove-if (lambda (entry) (>= (car entry) level)) parents)
+                                     (list (cons level title))))
+               (push (section-anchor "texinfo" path digest n (cons "section" (mapcar #'cdr parents)) title)
+                     rows)))))))
+    rows))
