@@ -1,0 +1,61 @@
+[data-view="frame"] .frame{max-width:1100px}
+[data-view="frame"] .ftabs{display:flex;flex-wrap:wrap;gap:2px;align-items:center}
+[data-view="frame"] .ftab{font:inherit;background:var(--card);color:var(--mut);border:1px solid var(--line);padding:3px 10px;cursor:pointer}
+[data-view="frame"] .ftab[aria-selected=true]{color:var(--fg);border-color:var(--acc);box-shadow:inset 0 -2px 0 var(--acc);font-weight:600}
+[data-view="frame"] .fmode{font-size:12px}
+[data-view="frame"] .fqueue{color:var(--warn)}
+[data-view="frame"] .fhead{margin:4px 0 8px}
+[data-view="frame"] .ftitle{font-size:16px}
+[data-view="frame"] .fqid{font-family:var(--mono);font-size:11px;margin-bottom:3px}
+[data-view="frame"] .fnote{font-style:italic}
+[data-view="frame"] .fglyph{font-family:var(--mono)}
+[data-view="frame"] .comp-complete{color:var(--ok)}
+[data-view="frame"] .comp-partial{color:var(--warn)}
+[data-view="frame"] .comp-empty,[data-view="frame"] .comp-stub{color:var(--bad)}
+[data-view="frame"] .fpick{columns:2 260px;font-size:13px}
+[data-view="frame"] .fgroup{border:1px solid var(--line);border-radius:var(--radius);margin:0 0 10px;padding:4px 10px 6px;background:var(--card)}
+[data-view="frame"] .fgroup legend{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);padding:0 4px}
+[data-view="frame"] .fslot{display:grid;grid-template-columns:minmax(150px,220px) 1fr;gap:4px 12px;padding:4px 0;border-bottom:1px dotted var(--line);align-items:start}
+[data-view="frame"] .fslot:last-child{border-bottom:0}
+[data-view="frame"] .flabel{font-weight:600}
+[data-view="frame"] .fslot.src-other .flabel{font-weight:normal}
+[data-view="frame"] .freq{color:var(--bad)}
+[data-view="frame"] .fhint{font-size:11px;font-weight:normal;font-style:italic}
+[data-view="frame"] .falts{display:inline}
+[data-view="frame"] .falt{background:none;border:0;color:var(--mut);font:inherit;cursor:pointer;padding:0 2px}
+[data-view="frame"] .falt.chosen{color:var(--fg);font-weight:700;text-decoration:underline}
+[data-view="frame"] .fvals{min-width:0}
+[data-view="frame"] .fchips{display:inline-flex;flex-wrap:wrap;gap:3px;vertical-align:middle}
+[data-view="frame"] .fadd{display:inline-flex;flex-wrap:wrap;gap:3px;align-items:center;margin-left:6px}
+[data-view="frame"] .flit{font-style:italic}
+[data-view="frame"] .invalid input,[data-view="frame"] .invalid textarea{border-color:var(--bad)}
+[data-view="frame"] .fadd-slot{font-size:12px}
+[data-view="frame"] .fend{border-top:1px solid var(--line);padding-top:6px;margin-top:6px}
+[data-view="frame"] .fsec{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:6px 0 2px}
+[data-view="frame"] .fdiff{margin-bottom:6px}
+[data-view="frame"] .freason{display:flex;gap:6px;align-items:flex-start;margin:4px 0}
+[data-view="frame"] .freason.needed textarea{border-color:var(--warn)}
+[data-view="frame"] .fanchors{margin:6px 0;font-size:12px}
+[data-view="frame"] .fenv{margin-top:8px;font-size:13px}
+[data-view="frame"] .fnew{margin-bottom:10px}
+[data-view="frame"] .fdup{margin:2px 0 0 122px;font-size:12px}
+[data-view="frame"] .ftypes{display:grid;grid-template-columns:minmax(200px,280px) 1fr;gap:12px;align-items:start}
+[data-view="frame"] .ftypes-list{border:1px solid var(--line);border-radius:var(--radius);background:var(--card);max-height:calc(100vh - 240px);overflow:auto;padding:4px 0;font-size:13px}
+[data-view="frame"] .ftype{padding:1px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:default}
+[data-view="frame"] .ftype:hover{background:var(--sel)}
+[data-view="frame"] .ftype.active{background:var(--sel);font-weight:600;box-shadow:inset 3px 0 0 var(--acc)}
+[data-view="frame"] .ftypes-list .act{margin:6px 8px}
+[data-view="frame"] .ftgrid input,[data-view="frame"] .ftgrid select{font-size:12px;padding:1px 4px}
+[data-view="frame"] .ftgrid tr.added td{background:color-mix(in srgb,var(--ok) 8%,transparent)}
+[data-view="frame"] .ftgrid tr.inherited td{font-style:italic}
+[data-view="frame"] .fents{margin-top:10px;font-size:13px}
+html[data-theme=genera] [data-view="frame"] .ftab{border:1px solid #000;color:#000;border-radius:0}
+html[data-theme=genera] [data-view="frame"] .ftab[aria-selected=true]{background:#000;color:#fff;box-shadow:none}
+html[data-theme=genera] [data-view="frame"] .fgroup,html[data-theme=genera] [data-view="frame"] .ftypes-list{border:1px solid #000;border-radius:0}
+html[data-theme=genera] [data-view="frame"] .fslot{border-bottom:1px dotted #000}
+html[data-theme=genera] [data-view="frame"] .falt.chosen{color:#000}
+html[data-theme=genera] [data-view="frame"] .freq,html[data-theme=genera] [data-view="frame"] .fqueue,html[data-theme=genera] [data-view="frame"] .comp-complete,html[data-theme=genera] [data-view="frame"] .comp-partial,html[data-theme=genera] [data-view="frame"] .comp-empty,html[data-theme=genera] [data-view="frame"] .comp-stub{color:#000}
+html[data-theme=genera] [data-view="frame"] .ftype.active{background:#000;color:#fff;box-shadow:none}
+html[data-theme=genera] [data-view="frame"] .ftype.active .pres,html[data-theme=genera] [data-view="frame"] .ftype.active .mut,html[data-theme=genera] [data-view="frame"] .ftype.active .meta{color:#fff;border-color:#fff}
+html[data-theme=genera] [data-view="frame"] .ftgrid tr.added td{background:#fff;border-left:2px solid #000}
+html[data-theme=genera] [data-view="frame"] .invalid input,html[data-theme=genera] [data-view="frame"] .invalid textarea{outline:2px dashed #000}
