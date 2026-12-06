@@ -1,4 +1,218 @@
 (defpackage #:cartulary.postgres
-  (:use #:cl #:cartulary.core))
+  (:use #:cl #:cartulary.core)
+  (:local-nicknames (#:pg #:postmodern))
+  (:export #:postgres-backend #:make-postgres-backend))
 
 (in-package #:cartulary.postgres)
+
+(defclass postgres-backend (storage-backend)
+  ((database :initarg :database :initform (or (uiop:getenv "PGDATABASE") "cartulary") :reader db-name)
+   (user :initarg :user :initform (or (uiop:getenv "PGUSER") "cartulary") :reader db-user)
+   (password :initarg :password :initform (or (uiop:getenv "PGPASSWORD") "") :reader db-password)
+   (host :initarg :host :initform (or (uiop:getenv "PGHOST") "127.0.0.1") :reader db-host)
+   (port :initarg :port :initform (parse-integer (or (uiop:getenv "PGPORT") "55432")) :reader db-port)
+   (lock :initform (bt:make-lock "postgres backend connections") :reader db-lock)
+   (open-p :initform nil :accessor db-open-p)
+   (idle :initform nil :accessor idle-connections)))
+
+(defun make-postgres-backend (&rest initargs &key database user password host port)
+  "Use the repository's private service by default. PG* environment variables
+and explicit initargs override the connection settings."
+  (declare (ignore database user password host port))
+  (apply #'make-instance 'postgres-backend initargs))
+
+(defun connect-backend (backend)
+  (pg:connect (db-name backend) (db-user backend) (db-password backend)
+              (db-host backend) :port (db-port backend) :application-name "cartulary"))
+
+(defmacro with-db-errors (&body body)
+  `(handler-case (progn ,@body)
+     ((or pg:database-error stream-error) (cause)
+       (error 'backend-error :backend "postgres" :cause (princ-to-string cause)
+                             :message (princ-to-string cause)))))
+
+(defmethod backend-open ((backend postgres-backend))
+  (with-db-errors
+    (bt:with-lock-held ((db-lock backend))
+      (unless (db-open-p backend)
+        (let ((pg:*database* (connect-backend backend)))
+          (unwind-protect
+               (progn
+                 (pg:with-transaction ()
+                   ;; Serialize DDL even when separate backend instances start together.
+                   (pg:query "SELECT pg_advisory_xact_lock(hashtext('cartulary'), 1)" :none)
+                   (pg:execute "SET LOCAL client_min_messages = warning")
+                   (pg:execute-file (asdf:system-relative-pathname
+                                     "cartulary" "src/backends/postgres/schema.sql")))
+                 (push pg:*database* (idle-connections backend))
+                 (setf (db-open-p backend) t))
+            (unless (db-open-p backend) (pg:disconnect pg:*database*)))))))
+  backend)
+
+(defmethod backend-close ((backend postgres-backend))
+  (with-db-errors
+    (bt:with-lock-held ((db-lock backend))
+      (setf (db-open-p backend) nil)
+      (loop while (idle-connections backend) do (pg:disconnect (pop (idle-connections backend))))))
+  backend)
+
+(defun call-with-backend (backend function)
+  ;; Lease one connection per operation. Active calls release their connections
+  ;; on exit, so neither open transactions nor sockets are shared by threads.
+  (with-db-errors
+    (let* ((idle (bt:with-lock-held ((db-lock backend))
+                   (unless (db-open-p backend)
+                     (error 'backend-error :backend "postgres" :cause "closed" :message "Backend is closed."))
+                   (pop (idle-connections backend))))
+           (pg:*database* (or idle (connect-backend backend)))
+           (completed nil))
+      (unwind-protect
+           (multiple-value-prog1 (funcall function) (setf completed t))
+        (bt:with-lock-held ((db-lock backend))
+          (if (and completed (db-open-p backend) (pg:connected-p pg:*database*))
+              (push pg:*database* (idle-connections backend))
+              (pg:disconnect pg:*database*)))))))
+
+(defmacro with-backend ((backend) &body body)
+  `(call-with-backend ,backend (lambda () ,@body)))
+
+(defmethod backend-reset ((backend postgres-backend))
+  (with-backend (backend)
+    (pg:execute "TRUNCATE clusters, entities, facts, justifications, schema_cards, predicates,
+                  source_anchors, competency_questions, cq_resolutions, alignments, synthesis_profiles,
+                  derivations, review_events, entity_vectors CASCADE")))
+
+(defmethod list-cluster-records ((backend postgres-backend) &key layer)
+  (with-backend (backend)
+    (loop for row in (pg:query "SELECT to_jsonb(c)::text FROM clusters c
+                                WHERE $1::text IS NULL OR layer_kind = $1 ORDER BY id"
+                               (if layer (vocab-string (check-vocab 'layer-kind layer)) :null) :column)
+          collect (decode-row 'cluster row))))
+
+(defmethod load-cluster-snapshot ((backend postgres-backend) cluster-id)
+  (with-backend (backend)
+    (pg:with-transaction (:repeatable-read-ro)
+      (let ((cluster (or (first (read-cluster-rows 'cluster cluster-id))
+                         (error 'cluster-not-found :id cluster-id))))
+        (apply #'make-cluster-snapshot :cluster cluster
+               (loop for (class . slot) in +snapshot-record-slots+
+                     append (list (alexandria:make-keyword slot)
+                                  (read-cluster-rows class cluster-id))))))))
+
+(defun update-cluster-version (changeset)
+  (let ((id (changeset-cluster-id changeset))
+        (expected (changeset-expected-version changeset))
+        (record (changeset-cluster-record changeset)))
+    (when (and (zerop expected) record)
+      (let ((row (encode-row record id)))
+        (setf (gethash "version" row) 0
+              (gethash "last_commit" row) 'null)
+        (insert-row 'cluster row "ON CONFLICT (id) DO NOTHING")))
+    (let ((version (pg:query "UPDATE clusters SET version = version + 1, last_commit = $3
+                              WHERE id = $1 AND version = $2 RETURNING version"
+                             id expected (changeset-commit-id changeset) :single)))
+      (unless version
+        (error 'stale-cluster-version :expected expected
+               :actual (or (pg:query "SELECT version FROM clusters WHERE id = $1" id :single) 0)))
+      (when (and record (plusp expected))
+        (pg:execute "UPDATE clusters c SET description = r.description, prefix = r.prefix,
+                       layer_kind = r.layer_kind, gate_status = r.gate_status, created_at = r.created_at,
+                       created_at_wire = r.created_at_wire, parent_revision_id = r.parent_revision_id,
+                       imported_cluster_ids = r.imported_cluster_ids
+                     FROM jsonb_populate_record(NULL::clusters, $2) r WHERE c.id = $1"
+                    id (json-string (encode-row record id))))
+      version)))
+
+(defun apply-update (cluster-id update)
+  (destructuring-bind (op &rest args) update
+    (flet ((arg (key) (getf args key))
+           (nullable (key) (or (getf args key) :null)))
+      (let ((count
+              (ecase op
+                (:fact-status
+                 (pg:execute "UPDATE facts SET status = $3, retracted_at = $4::text::timestamptz,
+                                retracted_at_wire = $4, retraction_cause = $5
+                              WHERE cluster_id = $1 AND id = $2"
+                             cluster-id (arg :fact-id) (vocab-string (arg :status))
+                             (nullable :retracted-at) (nullable :cause)))
+                (:entity-define
+                 (let ((entity (arg :entity)))
+                   (unless (equal (arg :qid) (entity-qid entity))
+                     (invalid "qid" "Cannot change entity identity."))
+                   (pg:execute "UPDATE entities e SET canonical_name = r.canonical_name, aliases = r.aliases,
+                                  summary = r.summary, type_slug = r.type_slug, meta_kind = r.meta_kind,
+                                  is_stub = r.is_stub, created_by = r.created_by, created_at = r.created_at,
+                                  created_at_wire = r.created_at_wire
+                                FROM jsonb_populate_record(NULL::entities, $3) r
+                                WHERE e.cluster_id = $1 AND e.qid = $2"
+                               cluster-id (arg :qid) (json-string (encode-row entity cluster-id)))))
+                (:entity-aliases
+                 (pg:execute "UPDATE entities SET aliases = ARRAY(SELECT jsonb_array_elements_text($3))
+                              WHERE cluster_id = $1 AND qid = $2"
+                             cluster-id (arg :qid) (json-string (coerce (arg :aliases) 'vector))))
+                (:anchor-coverage
+                 (pg:execute "UPDATE source_anchors SET coverage_status = $3, scope_rationale = $4
+                              WHERE cluster_id = $1 AND id = $2"
+                             cluster-id (arg :anchor-id) (vocab-string (arg :status)) (nullable :rationale)))
+                (:derivation-status
+                 (pg:execute "UPDATE derivations SET status = $3 WHERE synth_cluster_id = $1 AND id = $2"
+                             cluster-id (arg :derivation-id) (vocab-string (arg :status))))
+                (:profile-active
+                 (pg:execute "UPDATE synthesis_profiles SET active = $3 WHERE synth_cluster_id = $1 AND id = $2"
+                             cluster-id (arg :profile-id) (if (arg :active) "true" "false")))
+                (:cluster-gate
+                 (pg:execute "UPDATE clusters SET gate_status = $3 WHERE id = $1 AND id = $2"
+                             cluster-id (arg :cluster-id) (vocab-string (arg :gate-status)))))))
+        (when (zerop count)
+          (invalid "update" "~A has no matching record in cluster ~A." op cluster-id))))))
+
+(defmethod commit-changeset ((backend postgres-backend) changeset)
+  (with-backend (backend)
+    (pg:with-transaction (:read-committed-rw)
+      (let ((version (update-cluster-version changeset))
+            (id (changeset-cluster-id changeset)))
+        (dolist (record (changeset-inserts changeset))
+          (insert-row (record-spec-name (record-spec-for record)) (encode-row record id)))
+        (dolist (record (changeset-upserts changeset))
+          (upsert-record record id))
+        (dolist (update (changeset-updates changeset))
+          (apply-update id update))
+        version))))
+
+(defmethod ensure-competency-pack ((backend postgres-backend) (pack competency-pack))
+  (with-backend (backend)
+    (pg:with-transaction ()
+      (dolist (question (competency-pack-questions pack))
+        (check-type question competency-question)
+        (upsert-record question)))))
+
+(defmethod list-events ((backend postgres-backend) &key since cluster-id limit)
+  (with-backend (backend)
+    (loop for row in (pg:query "SELECT to_jsonb(e)::text FROM review_events e
+                                WHERE ($1::timestamptz IS NULL OR created_at > $1)
+                                  AND ($2::text IS NULL OR cluster_id = $2)
+                                ORDER BY created_at, id LIMIT $3"
+                               (or since :null) (or cluster-id :null) (or limit :null) :column)
+          collect (decode-row 'event row))))
+
+(defmethod store-entity-vectors ((backend postgres-backend) cluster-id model rows)
+  (with-backend (backend)
+    (pg:with-transaction ()
+      (loop for (qid hash embedding) in rows do
+        (unless (typep embedding '(simple-array single-float (384)))
+          (invalid "embedding" "Expected 384 single-floats for ~A." qid))
+        (pg:execute "INSERT INTO entity_vectors (cluster_id, qid, model, text_hash, embedding)
+                     VALUES ($1, $2, $3, $4, $5::vector)
+                     ON CONFLICT (cluster_id, model, qid) DO UPDATE
+                     SET text_hash = EXCLUDED.text_hash, embedding = EXCLUDED.embedding"
+                    cluster-id qid model hash (json-string embedding))))))
+
+(defmethod load-entity-vectors ((backend postgres-backend) cluster-id model)
+  (with-backend (backend)
+    (let* ((rows (pg:query "SELECT qid, embedding::real[] FROM entity_vectors
+                            WHERE cluster_id = $1 AND model = $2 ORDER BY qid" cluster-id model))
+           (matrix (make-array (* 384 (length rows)) :element-type 'single-float))
+           (qids (loop for (qid embedding) in rows for offset from 0 by 384
+                       do (replace matrix embedding :start1 offset)
+                       collect qid)))
+      (values qids matrix))))
