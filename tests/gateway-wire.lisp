@@ -1,1 +1,236 @@
 (in-package #:cartulary.tests)
+
+(fiveam:def-suite gateway-wire :in cartulary)
+(fiveam:in-suite gateway-wire)
+
+(defclass wire-backend (storage-backend)
+  ((ready :initarg :ready :initform t :reader wire-ready-p)))
+
+(defmethod list-cluster-records ((backend wire-backend) &key layer)
+  (declare (ignore layer))
+  (unless (wire-ready-p backend) (error 'backend-error :backend "probe" :cause "offline"))
+  nil)
+
+(defmethod export-cluster ((backend wire-backend) id format stream)
+  (format stream "~A ~A~%" id format))
+
+(defparameter *wire-conditions*
+  '((duplicate-entity -32602 400 :field "slug" :existing-qid "a#b")
+    (cluster-not-found -32004 404 :id "missing")
+    (missing-source-anchor -32010 422 :cluster-id "source/a")
+    (single-valued-conflict -32011 409 :predicate "owns")
+    (gate-not-ready -32012 409 :cluster-id "source/b")
+    (stale-cluster-version -32013 409 :expected 1 :actual 2)
+    (revision-immutable -32014 409 :superseded-by "a@rev2")
+    (backend-error -32603 503 :backend "store" :cause "offline")))
+
+(defun wire-registry ()
+  (let ((registry (gw:make-handler-registry)))
+    (dolist (name (gw::all-tool-names))
+      (gw:register-handler
+       name (lambda (context args mode actor)
+              (json-object "context" context "args" args "mode" (vocab-string mode)
+                           "actor" (or actor 'null)))
+       registry))
+    (gw:register-handler
+     "get_gaps" (lambda (context args mode actor)
+                  (declare (ignore context mode actor))
+                  (let ((spec (find (gethash "cluster" args) *wire-conditions* :test #'string-equal
+                                    :key (lambda (entry) (symbol-name (first entry))))))
+                    (if spec (apply #'error (first spec) (cdddr spec))
+                        (list :findings nil :counts (json-object)))))
+     registry)
+    registry))
+
+(defvar *wire-url*)
+
+(defmacro with-wire-server ((&key (ready t)) &body body)
+  `(let* ((server (gw:start-server :port 0 :context "fixture" :registry (wire-registry)
+                                   :backend (make-instance 'wire-backend :ready ,ready)
+                                   :cluster-origins '("https://gateway.cartulary.svc.cluster.local")))
+          (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
+     (unwind-protect (progn ,@body) (gw:stop-server server))))
+
+(defun wire-request (path &key (method :post) body headers (status 200) (type "application/json"))
+  (handler-bind ((dex:http-request-failed #'dex:ignore-and-continue))
+    (multiple-value-bind (text actual response-headers)
+        (dex:request (concatenate 'string *wire-url* path) :method method :keep-alive nil
+                     :content (typecase body (null nil) (string body) (t (json-string body)))
+                     :headers (acons "Content-Type" "application/json" headers)
+                     :proxy nil :force-string t)
+      (fiveam:is (= status actual) "~A ~A returned ~A, expected ~A: ~A" method path actual status text)
+      (fiveam:is (equal type (first (uiop:split-string (gethash "content-type" response-headers)
+                                                       :separator ";"))))
+      (fiveam:is (null (gethash "mcp-session-id" response-headers)))
+      (if (and (equal type "application/json") (plusp (length text))) (parse-json text) text))))
+
+(defun rpc-request (method &optional (params (json-object)))
+  (json-object "id" "test" "jsonrpc" "2.0" "method" method "params" params))
+
+(defun wire-path (object &rest keys)
+  (reduce (lambda (obj key) (if (integerp key) (elt obj key) (gethash key obj))) keys
+          :initial-value object))
+
+(defun call-mcp (name args &key (mode "general") agent)
+  (wire-request (format nil "/mcp?mode=~A" mode)
+                :body (rpc-request "tools/call" (json-object "name" name "arguments" args))
+                :headers (when agent (list (cons "X-Cartulary-Agent" agent)))))
+
+(fiveam:test mcp-lifecycle
+  (with-wire-server ()
+    (dolist (version '("2025-03-26" "2025-06-18" "2025-11-25" "unknown"))
+      (let* ((reply (wire-request "/mcp" :body (rpc-request "initialize" (json-object "protocolVersion" version))))
+             (result (gethash "result" reply)))
+        (fiveam:is (equal "2.0" (gethash "jsonrpc" reply)))
+        (fiveam:is (equal "test" (gethash "id" reply)))
+        (fiveam:is (equal (if (equal version "unknown") "2025-11-25" version) (gethash "protocolVersion" result)))
+        (fiveam:is (equal "{\"tools\":{\"listChanged\":false}}" (json-string (gethash "capabilities" result))))
+        (fiveam:is (equal "cartulary" (wire-path result "serverInfo" "name")))
+        (fiveam:is (stringp (wire-path result "serverInfo" "version")))))
+    (fiveam:is (equal "" (wire-request "/mcp" :status 202
+                                       :body (json-object "jsonrpc" "2.0" "method" "notifications/initialized"))))
+    (fiveam:is (equal "{}" (json-string (wire-path (wire-request "/mcp" :body (rpc-request "ping")) "result"))))
+    (dolist (method '(:get :delete))
+      (wire-request "/mcp" :method method :status 405))
+    (dolist (origin '("http://localhost:8080" "http://127.0.0.2" "http://[::1]:7070"
+                      "https://gateway.cartulary.svc.cluster.local"))
+      (wire-request "/mcp" :headers (list (cons "Origin" origin)) :body (rpc-request "ping")))
+    (dolist (origin '("https://outside.example" "http://localhost.outside.example"
+                      "http://127.0.0.1@outside.example" "null"))
+      (wire-request "/mcp" :headers (list (cons "Origin" origin)) :body (rpc-request "ping") :status 403))))
+
+(fiveam:test rpc-envelope-errors
+  (with-wire-server ()
+    (loop for (body code) in '(("{" -32700) ("{}" -32600) ("[]" -32600)
+                               ("{\"jsonrpc\":\"1.0\",\"method\":\"ping\"}" -32600)
+                               ("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":false}" -32600))
+          for reply = (wire-request "/mcp" :body body :status 400)
+          do (fiveam:is (= code (wire-path reply "error" "code")))
+             (fiveam:is (json-null-p (gethash "id" reply))))
+    (fiveam:is (= -32601 (wire-path (wire-request "/mcp" :body (rpc-request "unknown")) "error" "code")))
+    (fiveam:is (= -32602 (wire-path (wire-request "/mcp?mode=invalid" :body (rpc-request "tools/list"))
+                                    "error" "code")))
+    (let ((batch (wire-request "/api/rpc" :body (vector (rpc-request "list_clusters")
+                                                       (json-object "jsonrpc" "2.0" "method" "list_clusters")))))
+      (fiveam:is (= 1 (length batch)))
+      (fiveam:is (equal "test" (wire-path batch 0 "id"))))))
+
+(fiveam:test mode-visibility-over-http
+  (with-wire-server ()
+    (loop for (mode . names) in *expected-mode-matrix*
+          for tools = (wire-path (wire-request (format nil "/mcp?mode=~A" (vocab-string mode))
+                                               :body (rpc-request "tools/list")) "result" "tools")
+          do (fiveam:is (equal names (map 'list (lambda (d) (gethash "name" d)) tools)))
+             (loop for d across tools
+                   do (fiveam:is (equal "object" (wire-path d "inputSchema" "type")))
+                      (fiveam:is (equal "object" (wire-path d "outputSchema" "type")))))
+    (dolist (name '("untitled" "tell"))
+      (fiveam:is (= -32602 (wire-path (call-mcp name (json-object) :mode "synthesize") "error" "code")))
+      (fiveam:is (= -32602 (wire-path (wire-request (format nil "/api/tools/~A?mode=synthesize" name)
+                                                    :body "{}" :status 400) "error" "code"))))))
+
+(fiveam:test writes-and-shared-results
+  (with-wire-server ()
+    (let* ((args (j "{'id':'a','description':'Édition','layer_kind':'source-catalog'}"))
+           (headers '(("X-Cartulary-Agent" . "writer")))
+           (err (wire-path (call-mcp "create_cluster" args :mode "catalog") "result"))
+           (success (wire-path (call-mcp "create_cluster" args :mode "catalog" :agent "writer") "result"))
+           (object (gethash "structuredContent" success))
+           (path "/api/tools/create_cluster?mode=catalog"))
+      (fiveam:is (eq t (gethash "isError" err)))
+      (fiveam:is (equal "X-Cartulary-Agent" (wire-path err "structuredContent" "error" "data" "field")))
+      (fiveam:is (equal "validation-error" (wire-path (wire-request path :body args :status 400)
+                                                     "error" "condition")))
+      (fiveam:is (= -32602 (wire-path (call-mcp "create_cluster" args) "error" "code")))
+      (fiveam:is (eq nil (gethash "isError" success :missing)))
+      (fiveam:is (equal "writer" (gethash "actor" object)))
+      (fiveam:is (equal "catalog" (gethash "mode" object)))
+      (fiveam:is (equal "fixture" (gethash "context" object)))
+      (fiveam:is (equalp args (gethash "args" object)))
+      (fiveam:is (equal "text" (wire-path success "content" 0 "type")))
+      (fiveam:is (equal (json-string object) (wire-path success "content" 0 "text")))
+      (fiveam:is (equalp object (wire-request path :body args :headers headers)))
+      (fiveam:is (equalp object (wire-path (wire-request "/api/rpc?mode=catalog"
+                                                         :body (rpc-request "create_cluster" args)
+                                                         :headers headers) "result"))))
+    (fiveam:is (equal "{\"counts\":{},\"findings\":[]}"
+                      (wire-path (call-mcp "get_gaps" (j "{'cluster':'a'}")) "result" "content" 0 "text")))))
+
+(fiveam:test domain-condition-mapping-over-http
+  (with-wire-server ()
+    (loop for (class code status . initargs) in *wire-conditions*
+          for condition = (apply #'make-condition class initargs)
+          for expected = (wire-form condition)
+          for args = (json-object "cluster" (condition-wire-name condition))
+          for result = (wire-path (call-mcp "get_gaps" args) "result")
+          for rest = (wire-request "/api/tools/get_gaps" :body args :status status)
+          for rpc = (wire-request "/api/rpc" :body (rpc-request "get_gaps" args) :status status)
+          do (fiveam:is (eq t (gethash "isError" result)))
+             (fiveam:is (= code (wire-path result "structuredContent" "error" "code")))
+             (fiveam:is (equalp expected (wire-path result "structuredContent" "error")))
+             (fiveam:is (equalp expected (gethash "error" rest)))
+             (fiveam:is (equalp expected (gethash "error" rpc))))))
+
+(fiveam:test schema-invalid-arguments
+  (with-wire-server ()
+    (loop for (name mode json) in
+          '(("ask" "general" "{'cluster':'x'}")
+            ("ask" "general" "{'cluster':'x','pattern':{'extra':false}}")
+            ("ask" "general" "{'cluster':'x','pattern':{'object':{'literal':1,'entity':'a'}}}")
+            ("ask" "general" "{'cluster':'x','pattern':{},'include_inferred':null}")
+            ("resolve_entity" "general" "{'cluster':'x','name':'n','limit':21}")
+            ("resolve_entity" "general" "{'cluster':'x','name':'n','limit':1.5}")
+            ("list_clusters" "general" "{'layer_kind':'GENERAL'}")
+            ("tell" "catalog" "{'cluster':'a','source_ref':'a','facts':[]}")
+            ("get_gaps" "general" "{'cluster':'bad id'}")
+            ("mark_anchor_out_of_scope" "catalog" "{'cluster':'a','anchor_keys':['k'],'rationale':'short'}")
+            ("resolve_competency_question" "catalog" "{'cluster':'a','cq_code':'q','not_supported_rationale':'r'}")
+            ("reweight_synthesis_profile" "synthesize"
+             "{'synth_cluster':'a','profile_name':'p','source_weights':{'bad id':1}}")
+            ("reweight_synthesis_profile" "synthesize"
+             "{'synth_cluster':'a','profile_name':'p','source_weights':{'b':1.01}}"))
+          do (fiveam:is (= -32602 (wire-path (call-mcp name (j json) :mode mode) "error" "code"))))
+    (let ((args (json-object "cluster" "a" "source_ref" "r"
+                             "facts" (make-array 201 :initial-element
+                                                 (j "{'subject':'a','predicate':'p','object':{'literal':false}}")))))
+      (fiveam:is (= -32602 (wire-path (call-mcp "tell" args) "error" "code"))))
+    (let ((reply (call-mcp "ask" (j "{'cluster':'a','pattern':{'object':{'literal':null}},'include_inferred':false}"))))
+      (fiveam:is (eq nil (gethash "isError" (gethash "result" reply) :missing))))))
+
+(fiveam:test derivation-operator-rules
+  (with-wire-server ()
+    (dolist (operator (vocabulary-strings 'derivation-operator))
+      (let ((args (json-object "synth_cluster" "a" "operator" operator
+                               "source_entities" #("a#b" "b#c") "rationale" "r")))
+        (fiveam:is (= -32602 (wire-path (call-mcp "apply_derivation" args :mode "synthesize")
+                                        "error" "code")))))
+    (let ((args (j "{'synth_cluster':'s','operator':'merge','source_entities':['a#x','b#y'],'rationale':'r',
+                     'target':{'slug':'n','meta_kind':'concept','canonical_name':'N'},
+                     'added_invariants':[{'slug':'i','statement':'s','invariant_family':'dispatch-order',
+                                           'applies_to':['n']}]}")))
+      (flet ((merge-call () (call-mcp "apply_derivation" args :mode "synthesize" :agent "writer")))
+        (fiveam:is (= -32602 (wire-path (merge-call) "error" "code")))
+        (setf (gethash "resolves" (wire-path args "added_invariants" 0)) #("a#x" "b#y"))
+        (fiveam:is (eq nil (gethash "isError" (gethash "result" (merge-call)) :missing)))
+        (setf (gethash "source_entities" args) #("a#x"))
+        (fiveam:is (= -32602 (wire-path (merge-call) "error" "code")))))))
+
+(fiveam:test rest-read-routes
+  (with-wire-server ()
+    (fiveam:is (equal "ok" (wire-path (wire-request "/healthz" :method :get) "status")))
+    (fiveam:is (equal "ready" (wire-path (wire-request "/readyz" :method :get) "status")))
+    (fiveam:is (equalp (j "{'since':'2026-12-01T00:00:00Z','cluster':'source/a'}")
+                       (wire-path (wire-request "/api/review-feed?since=2026-12-01T00:00:00Z&cluster=source%2Fa"
+                                                :method :get) "args")))
+    (loop for (format type) in '(("trig" "application/trig") ("jsonl" "application/x-ndjson"))
+          do (fiveam:is (equal (format nil "source/a ~A~%" (string-upcase format))
+                               (wire-request (format nil "/api/clusters/source%2Fa/export?format=~A" format)
+                                             :type type :method :get))))
+    (wire-request "/api/clusters/export" :method :get :status 404)
+    (wire-request "/api/clusters/a/export?format=other" :method :get :status 400)
+    (wire-request "/api/review-feed" :status 405)
+    (wire-request "/healthz/missing" :method :get :status 404))
+  (with-wire-server (:ready nil)
+    (fiveam:is (equal "backend-error" (wire-path (wire-request "/readyz" :method :get :status 503)
+                                                 "error" "condition")))
+    (wire-request "/healthz" :method :get)))
