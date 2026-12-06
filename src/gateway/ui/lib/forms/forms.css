@@ -1,0 +1,29 @@
+.cf-picker{position:relative;display:inline-flex;gap:3px;align-items:center}
+.cf-picker.cf-accepting .cf-input{outline:2px dashed var(--warn);outline-offset:1px}
+.cf-drop{position:absolute;left:0;top:100%;z-index:40;min-width:260px;max-width:420px;max-height:260px;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:2px}
+.cf-drop[hidden]{display:none}
+.cf-opt{display:block;width:100%;text-align:left;background:none;border:0;color:var(--fg);font:inherit;font-size:12px;padding:2px 6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cf-opt:hover,.cf-opt.active{background:var(--sel)}
+.cf-accept{font-size:11px;padding:1px 6px}
+.cf-anchor-picker{border:1px solid var(--line);border-radius:var(--radius);padding:4px 6px;background:var(--card)}
+.cf-anchors{max-height:180px;overflow:auto;font-size:12px;margin-top:3px}
+.cf-anchor{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cf-anchor.out-of-scope{opacity:.6}
+.cf-row{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.cf-value{display:inline-flex;flex-wrap:wrap;gap:3px;align-items:center}
+.cf-json{font-family:var(--mono);font-size:12px;vertical-align:middle}
+.cf-choices{max-width:46px}
+.cf-multi{display:inline-flex;flex-wrap:wrap;gap:3px;align-items:center}
+.cf-chip{display:inline-flex;gap:2px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:0 2px 0 7px;font-size:12px;background:var(--card)}
+.cf-x{background:none;border:0;color:var(--mut);cursor:pointer;font-size:14px;line-height:1;padding:0 3px}
+.cf-x:hover{color:var(--bad)}
+.cf-diff{list-style:none;margin:4px 0;padding:0;font-family:var(--mono);font-size:12px}
+.cf-diff .cf-plus{color:var(--ok)}
+.cf-diff .cf-minus{color:var(--bad)}
+.cf-input[hidden]{display:none}
+html[data-theme=genera] .cf-drop{border:1px solid #000;border-radius:0;box-shadow:3px 3px 0 0 #000}
+html[data-theme=genera] .cf-opt:hover,html[data-theme=genera] .cf-opt.active{background:#000;color:#fff}
+html[data-theme=genera] .cf-chip,html[data-theme=genera] .cf-anchor-picker{border:1px solid #000;border-radius:0}
+html[data-theme=genera] .cf-diff .cf-plus,html[data-theme=genera] .cf-diff .cf-minus{color:#000}
+html[data-theme=genera] .cf-diff .cf-minus{text-decoration:line-through}
+html[data-theme=genera] .cf-picker.cf-accepting .cf-input{outline:2px dashed #000}

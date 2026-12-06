@@ -1,0 +1,547 @@
+'use strict';
+var d = Cart.dom, h = d.h, P = Cart.present, S = Cart.store, F = Cart.forms;
+
+var PAGE = 250;
+var PALETTE = 8;
+var MAX_COMPARE = 8;
+var MODES = [['completeness', 'Facet completeness'], ['adjacency', 'Adjacency'], ['compare', 'Compare pinned']];
+var live = {instance: null};
+
+function pickKey(p) { return p.qid + '\u0000' + p.predicate; }
+
+function facetColumns(m, qids) {
+  var order = [];
+  var seen = {};
+  var pillarOrder = {};
+  S.PILLARS.forEach(function (k, i) { (S.PILLAR_FACETS[k] || []).forEach(function (alts, j) { pillarOrder[alts[0]] = i * 10 + j; }); });
+  qids.forEach(function (q) {
+    m.facetStatus(q).forEach(function (s) {
+      if (s.source === 'schema' && s.duplicatesPillar) return;
+      if (seen[s.facet]) return;
+      seen[s.facet] = {facet: s.facet, alternatives: s.alternatives, source: s.source};
+      order.push(seen[s.facet]);
+    });
+  });
+  return order.sort(function (a, b) {
+    var pa = a.source === 'pillar' ? pillarOrder[a.facet] : 1000, pb = b.source === 'pillar' ? pillarOrder[b.facet] : 1000;
+    return (pa - pb) || (a.facet < b.facet ? -1 : a.facet > b.facet ? 1 : 0);
+  });
+}
+
+function statusMap(m, qid) {
+  var map = {};
+  m.facetStatus(qid).forEach(function (s) { if (!(s.source === 'schema' && s.duplicatesPillar)) map[s.facet] = s; });
+  return map;
+}
+
+function hashIndex(list, x) { var i = list.indexOf(x); return i < 0 ? 0 : i % PALETTE; }
+
+function layerDepth(m, qid, memo) {
+  if (memo[qid] !== undefined) return memo[qid];
+  memo[qid] = F.slots.supertypeChain(m, qid).length - 1;
+  return memo[qid];
+}
+
+Cart.registerView({
+  id: 'matrix', label: 'Matrix', group: 'explore', order: 82, needs: ['jsonl'],
+  mount: function (el, ctx) {
+    var m = ctx.model;
+    var saved = d.storeJson('cart.matrix') || {};
+    var mode = saved.mode || 'completeness';
+    var picks = [];
+    var limit = PAGE;
+    var adjSel = null;
+    var focusQid = null;
+    var tsvRows = [];
+
+    var modeBar = h('div', {'class': 'xmodes', role: 'tablist', 'aria-label': 'Matrix mode'});
+    var filtersEl = h('div', {'class': 'xfilters'});
+    var fillerEl = h('div', {'class': 'xfiller'});
+    var bodyEl = h('div', {'class': 'xbody'});
+    var sideEl = h('div', {'class': 'xside'});
+    var tsvBtn = d.button('Copy TSV', function () { F.tsv.copy(tsvRows, 'Matrix TSV'); }, {title: 'Copy the visible matrix as tab-separated values'});
+
+    function save() { d.storeJson('cart.matrix', saved); }
+    function metaOptions() {
+      var metas = {};
+      m.entities.forEach(function (e) { if (!e.is_stub) metas[e.meta_kind] = 1; });
+      return [['', 'all meta kinds']].concat(Object.keys(metas).sort().map(function (k) { return [k, k]; }));
+    }
+    function typeOptions() {
+      return [['', 'all types']].concat(F.slots.typeTree(m).map(function (t) { return [t.type, new Array(t.depth + 1).join('  ') + t.type]; }));
+    }
+    function defaultMeta() {
+      var opts = metaOptions().map(function (o) { return o[0]; });
+      for (var i = 0; i < S.PILLARS.length; i++) if (opts.indexOf(S.PILLARS[i]) >= 0) return S.PILLARS[i];
+      return '';
+    }
+
+    function renderModes() {
+      d.replace(modeBar, MODES.map(function (md) {
+        return h('button', {type: 'button', role: 'tab', 'class': 'xmode', 'aria-selected': String(md[0] === mode),
+          onclick: function () { mode = md[0]; saved.mode = mode; save(); render(); }}, md[1]);
+      }), ' ', tsvBtn);
+    }
+
+    var cm = {meta: null, type: null, incomplete: null, sort: null};
+    function completenessFilters() {
+      if (saved.cmeta === undefined) saved.cmeta = defaultMeta();
+      cm.meta = d.select(metaOptions(), saved.cmeta, {'aria-label': 'Meta kind'});
+      cm.type = d.select(typeOptions(), saved.ctype || '', {'aria-label': 'Type'});
+      cm.incomplete = h('input', {type: 'checkbox', checked: !!saved.cinc, 'aria-label': 'Only incomplete'});
+      cm.sort = d.select([['name', 'by name'], ['missing', 'most missing']], saved.csort || 'missing', {'aria-label': 'Sort rows'});
+      [cm.meta, cm.type, cm.incomplete, cm.sort].forEach(function (c) {
+        c.addEventListener('change', function () {
+          saved.cmeta = cm.meta.value; saved.ctype = cm.type.value; saved.cinc = cm.incomplete.checked; saved.csort = cm.sort.value;
+          save(); limit = PAGE; renderBody();
+        });
+      });
+      d.replace(filtersEl, cm.meta, ' ', cm.type, ' ', d.field('only incomplete', cm.incomplete), ' ', cm.sort,
+        h('span', {'class': 'mut xlegend'}, ' n filled · ↺ via alternative · ⚠ disputed · ✕ missing · – not required · ✎ queued · L-click ✕ fill · Shift/M-click ✕ add to bulk'));
+    }
+
+    function completenessRows() {
+      var list = [];
+      m.entities.forEach(function (e) {
+        if (e.is_stub) return;
+        if (cm.meta.value && e.meta_kind !== cm.meta.value) return;
+        if (cm.type.value && !(e.type && m.typeAncestors(e.type).indexOf(cm.type.value) >= 0)) return;
+        list.push({qid: e.qid, comp: F.slots.completeness(m, e.qid)});
+      });
+      if (cm.incomplete.checked) list = list.filter(function (r) { return r.comp.missing > 0; });
+      if (cm.sort.value === 'missing') list.sort(function (a, b) { return (b.comp.missing - a.comp.missing) || (a.qid < b.qid ? -1 : 1); });
+      else list.sort(function (a, b) { return m.label(a.qid).toLowerCase() < m.label(b.qid).toLowerCase() ? -1 : 1; });
+      return list;
+    }
+
+    function isPicked(qid, facet) {
+      return picks.some(function (p) { return p.qid === qid && p.facet === facet; });
+    }
+
+    function pickFor(qid, facet) {
+      var s = statusMap(m, qid)[facet];
+      if (!s || s.satisfied || !s.reported) return null;
+      return {qid: qid, facet: facet, predicate: s.alternatives[0], alternatives: s.alternatives};
+    }
+
+    function togglePick(qid, facet, only) {
+      var p = pickFor(qid, facet);
+      if (!p) return;
+      var had = isPicked(qid, facet);
+      if (only) picks = had && picks.length === 1 ? [] : [p];
+      else if (had) picks = picks.filter(function (x) { return !(x.qid === qid && x.facet === facet); });
+      else picks.push(p);
+      renderBody();
+      renderFiller(true);
+    }
+
+    function toggleColumn(facet, qids) {
+      var missing = qids.map(function (q) { return pickFor(q, facet); }).filter(Boolean);
+      var allIn = missing.length && missing.every(function (p) { return isPicked(p.qid, p.facet); });
+      if (allIn) picks = picks.filter(function (x) { return x.facet !== facet; });
+      else missing.forEach(function (p) { if (!isPicked(p.qid, p.facet)) picks.push(p); });
+      renderBody();
+      renderFiller(false);
+    }
+
+    function cellFor(qid, col, s, pending) {
+      if (!s) return h('td', {'class': 'xc na', title: 'not expected for this entity'}, '·');
+      var picked = isPicked(qid, col.facet);
+      if (s.satisfied) {
+        var disputed = s.facts.some(function (f) { return f.status === 'disputed'; });
+        var alt = s.via && s.via !== s.facet;
+        var n = s.via === 'relation-entity' ? s.relations.length : s.facts.filter(function (f) { return f.predicate === s.via; }).length;
+        var label = (disputed ? '⚠' : alt ? '↺' : '') + n;
+        var title = s.facet + (alt ? ' via ' + s.via : '') + ': ' + n + ' value(s)' + (disputed ? ', disputed' : '');
+        var pres = s.facts.length ? P(s.facts[0], 'fact', {label: label, title: title})
+          : (s.relations[0] ? P(s.relations[0].qid, 'entity', {label: label, title: title}) : label);
+        return h('td', {'class': 'xc ok' + (disputed ? ' disputed' : '') + (alt ? ' alt' : ''), title: title}, pres);
+      }
+      if (!s.reported) return h('td', {'class': 'xc na', title: s.facet + ' is not required here'}, '–');
+      if (pending) return h('td', {'class': 'xc pending', title: s.facet + ': value queued in Begin Edits'}, '✎');
+      return h('td', {'class': 'xc miss' + (picked ? ' picked' : ''), title: 'missing ' + s.alternatives.join(' | ')},
+        P({qid: qid, predicate: s.alternatives[0], cluster: m.id, facet: col.facet}, 'missing-facet', {label: '✕'}));
+    }
+
+    function renderCompleteness() {
+      var rows = completenessRows();
+      var qids = rows.map(function (r) { return r.qid; });
+      var cols = facetColumns(m, qids);
+      picks = picks.filter(function (p) { return !!pickFor(p.qid, p.facet); });
+      var pendingKeys = {};
+      Cart.cmd.pendingFacts(m.id).forEach(function (f) { pendingKeys[f.subject + '\u0000' + f.predicate] = 1; });
+      var missingByCol = cols.map(function () { return 0; });
+      var statuses = rows.map(function (r) { return statusMap(m, r.qid); });
+      tsvRows = [['entity', 'qid'].concat(cols.map(function (c) { return c.facet; }))];
+      statuses.forEach(function (map, i) {
+        var line = [m.label(rows[i].qid), rows[i].qid];
+        cols.forEach(function (c, j) {
+          var s = map[c.facet];
+          if (s && !s.satisfied && s.reported) missingByCol[j]++;
+          line.push(!s ? 'n/a' : s.satisfied ? (s.via !== s.facet ? 'via ' + s.via : String(s.facts.length)) : (s.reported ? 'missing' : 'optional'));
+        });
+        tsvRows.push(line);
+      });
+      if (!rows.length) return h('p', {'class': 'mut'}, 'No entities match.');
+      var shown = rows.slice(0, limit);
+      var table = h('table', {'class': 'grid xmatrix'},
+        h('thead', null, h('tr', null, h('th', {'class': 'xrh'}, 'entity (' + rows.length + ')'), cols.map(function (c) {
+          return h('th', {'class': 'xch ' + c.source, title: c.alternatives.join(' | ') + ' (' + c.source + ')'},
+            h('button', {type: 'button', 'class': 'xcol', title: 'Select every missing ' + c.facet + ' cell for bulk tell',
+              onclick: function () { toggleColumn(c.facet, qids); }}, h('span', null, c.facet)));
+        }))),
+        h('tbody', null, shown.map(function (r, i) {
+          var map = statuses[i];
+          return h('tr', {'class': (ctx.selection.has(r.qid) ? 'sel ' : '') + (r.qid === focusQid ? 'focused' : ''), 'data-qid': r.qid},
+            h('th', {'class': 'xrh'}, h('span', {'class': 'xglyph comp-' + r.comp.cls, title: r.comp.label}, r.comp.glyph), ' ', P(r.qid, 'entity')),
+            cols.map(function (c) {
+              var s = map[c.facet];
+              var pend = s && !s.satisfied && s.alternatives.some(function (p) { return pendingKeys[r.qid + '\u0000' + p]; });
+              return cellFor(r.qid, c, s, pend);
+            }));
+        })),
+        h('tfoot', null, h('tr', null, h('th', {'class': 'xrh'}, 'missing'), missingByCol.map(function (n) {
+          return h('td', {'class': 'xc total' + (n ? ' some' : '')}, String(n));
+        }))));
+      return [table, rows.length > shown.length ? h('button', {type: 'button', 'class': 'more', onclick: function () { limit += PAGE; renderBody(); }},
+        '**MORE** (' + (rows.length - shown.length) + ')') : null];
+    }
+
+    function renderFiller(focusFirst) {
+      F.widgets.releaseWithin(fillerEl);
+      if (mode !== 'completeness' || !picks.length) {
+        d.replace(fillerEl, mode === 'completeness' ? h('p', {'class': 'mut'}, 'Click a ✕ cell to fill it; Shift-click cells or click a column header to bulk tell several at once.') : null);
+        return;
+      }
+      if (!F.slots.canTell(m)) {
+        d.replace(fillerEl, h('p', {'class': 'mut'}, 'Synthesis clusters cannot take tell; fill facets through derivations in the Alignment view.'));
+        return;
+      }
+      var mdl = function () { return m; };
+      var samePred = picks.every(function (p) { return p.facet === picks[0].facet; });
+      var shared = samePred && picks.length > 1 ? h('input', {type: 'checkbox', 'aria-label': 'Same value for every row'}) : null;
+      var lines = picks.map(function (p) {
+        var predSel = p.alternatives.length > 1 ? d.select(p.alternatives, p.predicate, {'aria-label': 'Alternative for ' + p.facet}) : null;
+        var holder = h('span', null);
+        var line = {pick: p, editor: null, pred: function () { return predSel ? predSel.value : p.predicate; }};
+        function build() {
+          var info = F.slots.predicateInfo(m, line.pred());
+          line.editor = F.widgets.valueEditor({model: mdl, kind: info.valueKind, choices: info.choices,
+            kinds: info.valueKind === 'entity' ? ['entity'] : ['literal', 'json'], label: line.pred() + ' of ' + m.label(p.qid),
+            prompt: 'Use as ' + line.pred() + ' of ' + m.label(p.qid), size: 20,
+            text: line.pred() === 'root' ? 'true' : ''});
+          line.editor.onEnter(submit);
+          d.replace(holder, line.editor);
+        }
+        if (predSel) predSel.addEventListener('change', build);
+        build();
+        line.el = h('tr', null, h('td', null, P(p.qid, 'entity')), h('td', null, predSel || P(p.predicate, 'predicate')), h('td', null, holder),
+          h('td', null, h('button', {type: 'button', 'class': 'cf-x', 'aria-label': 'Remove from bulk', onclick: function () {
+            picks = picks.filter(function (x) { return x !== p; }); renderBody(); renderFiller(false);
+          }}, '×')));
+        return line;
+      });
+      var subjects = picks.map(function (p) { return p.qid; });
+      var catalog = m.layer === 'source-catalog';
+      var autoKeys = catalog ? F.slots.anchorKeysFor(m, subjects) : [];
+      var anchors = catalog ? F.widgets.anchorPicker({model: mdl, selected: autoKeys}) : null;
+      var err = h('div', {'class': 'err-inline', role: 'alert'});
+      function submit() {
+        var facts = [];
+        try {
+          lines.forEach(function (ln, i) {
+            var src = shared && shared.checked ? lines[0] : ln;
+            var obj;
+            try { obj = src.editor.object(); } catch (e) { src.editor.focus(); throw new Error((i + 1) + ': ' + e.message); }
+            facts.push({subject: ln.pick.qid, predicate: ln.pred(), object: obj});
+          });
+        } catch (e) { d.replace(err, e.message); return; }
+        var opts = {view: 'matrix', label: facts.length > 1 ? 'Bulk Tell ' + facts.length + ' facet(s)' : 'tell ' + facts[0].predicate};
+        if (catalog) {
+          if (!anchors.keys().length) { d.replace(err, 'Catalog facts must cite at least one source anchor.'); return; }
+          opts.source_anchor_keys = anchors.keys();
+        }
+        d.replace(err, '');
+        Cart.cmd.tell(m.id, facts, opts).then(function () { picks = []; renderFiller(false); renderBody(); }, function (e) { d.replace(err, e.message); });
+      }
+      d.replace(fillerEl, h('div', {'class': 'xfill card'},
+        h('div', {'class': 'xfill-h'}, h('strong', null, picks.length > 1 ? 'Bulk Tell: ' + picks.length + ' cells' : 'Fill slot'), ' ',
+          shared ? d.field('same value for all rows (uses the first)', shared) : null, ' ',
+          d.button(picks.length > 1 ? 'Bulk Tell' : 'Tell', submit, {'class': 'act primary'}), ' ',
+          d.button('Clear', function () { picks = []; renderBody(); renderFiller(false); }),
+          Cart.cmd.queue.isOpen() ? h('span', {'class': 'mut'}, ' queued until End Edits') : null),
+        h('table', {'class': 'grid xfill-t'}, h('tbody', null, lines.map(function (ln) { return ln.el; }))),
+        anchors ? h('div', null, h('span', {'class': 'mut'}, 'Source anchors cited by this tell' + (autoKeys.length ? ' (pre-selected from the entities)' : ' (required)') + ':'), anchors) : null,
+        err));
+      if (focusFirst && lines[0]) lines[0].editor.focus();
+    }
+
+    var am = {meta: null, pred: null, limit: null, rel: null};
+    function adjacencyFilters() {
+      var preds = {};
+      m.facts.forEach(function (f) { if (S.isLive(f) && S.objectQid(f)) preds[f.predicate] = 1; });
+      am.meta = d.select(metaOptions(), saved.ameta || '', {'aria-label': 'Meta kind'});
+      am.pred = d.select([['', 'all predicates']].concat(Object.keys(preds).sort().map(function (p) { return [p, p]; })), saved.apred || '', {'aria-label': 'Predicate'});
+      am.limit = d.select([['30', '30'], ['60', '60'], ['120', '120']], saved.alimit || '60', {'aria-label': 'Entity limit'});
+      am.rel = h('input', {type: 'checkbox', checked: saved.arel !== false, 'aria-label': 'Include relation entities'});
+      [am.meta, am.pred, am.limit, am.rel].forEach(function (c) {
+        c.addEventListener('change', function () {
+          saved.ameta = am.meta.value; saved.apred = am.pred.value; saved.alimit = am.limit.value; saved.arel = am.rel.checked;
+          save(); adjSel = null; renderBody();
+        });
+      });
+      d.replace(filtersEl, am.meta, ' ', am.pred, ' ', d.field('max', am.limit), ' ', d.field('relation entities (domain→range)', am.rel),
+        h('span', {'class': 'mut xlegend'}, ' rows are subjects, columns objects; ordered by supertype depth'));
+    }
+
+    function adjacencyData() {
+      var inSet = {};
+      m.entities.forEach(function (e) {
+        if (e.is_stub) return;
+        if (am.meta.value && e.meta_kind !== am.meta.value) return;
+        if (am.rel.checked && e.meta_kind === 'relation' && !am.meta.value) return;
+        inSet[e.qid] = 1;
+      });
+      var links = {};
+      var degree = {};
+      var preds = [];
+      function link(a, b, label, obj) {
+        if (!inSet[a] || !inSet[b]) return;
+        if (am.pred.value && label !== am.pred.value) return;
+        var k = a + '\u0000' + b;
+        (links[k] = links[k] || []).push(obj);
+        degree[a] = (degree[a] || 0) + 1; degree[b] = (degree[b] || 0) + 1;
+        if (preds.indexOf(label) < 0) preds.push(label);
+      }
+      m.facts.forEach(function (f) {
+        var q = S.objectQid(f);
+        if (q && S.isLive(f)) link(f.subject, q, f.predicate, {type: 'fact', fact: f, label: f.predicate});
+      });
+      if (am.rel.checked) {
+        m.relations().forEach(function (r) {
+          if (typeof r.domain === 'string' && typeof r.range === 'string') {
+            var slug = (m.entity(r.qid) || {}).slug || r.qid;
+            link(r.domain, r.range, slug, {type: 'relation', qid: r.qid, label: slug});
+          }
+        });
+      }
+      var memo = {};
+      var max = parseInt(am.limit.value, 10) || 60;
+      var ents = Object.keys(inSet).filter(function (q) { return degree[q]; });
+      ents.sort(function (a, b) { return (degree[b] || 0) - (degree[a] || 0); });
+      var truncated = ents.length > max;
+      ents = ents.slice(0, max).sort(function (a, b) {
+        return (layerDepth(m, a, memo) - layerDepth(m, b, memo)) || (m.label(a).toLowerCase() < m.label(b).toLowerCase() ? -1 : 1);
+      });
+      preds.sort();
+      return {ents: ents, links: links, preds: preds, truncated: truncated, total: Object.keys(degree).length};
+    }
+
+    function renderAdjacency() {
+      var data = adjacencyData();
+      tsvRows = [['subject \\ object'].concat(data.ents.map(function (q) { return m.label(q); }))];
+      data.ents.forEach(function (a) {
+        tsvRows.push([m.label(a)].concat(data.ents.map(function (b) {
+          return (data.links[a + '\u0000' + b] || []).map(function (x) { return x.label; }).join(', ');
+        })));
+      });
+      if (!data.ents.length) return h('p', {'class': 'mut'}, 'No entity-to-entity links among these entities.');
+      var legend = h('div', {'class': 'xpal'}, data.preds.map(function (p) {
+        return h('span', {'class': 'xkey'}, h('span', {'class': 'xsw pc' + hashIndex(data.preds, p)}, p.charAt(0).toUpperCase()), ' ', P(p, 'predicate'));
+      }));
+      var table = h('table', {'class': 'grid xadj'},
+        h('thead', null, h('tr', null, h('th', {'class': 'xrh'}, data.truncated ? data.ents.length + ' of ' + data.total + ' (most linked)' : data.ents.length + ' entities'),
+          data.ents.map(function (q) { return h('th', {'class': 'xvert'}, h('span', null, P(q, 'entity'))); }))),
+        h('tbody', null, data.ents.map(function (a) {
+          return h('tr', {'class': ctx.selection.has(a) ? 'sel' : null}, h('th', {'class': 'xrh'}, P(a, 'entity')), data.ents.map(function (b) {
+            var ls = data.links[a + '\u0000' + b] || [];
+            var picked = adjSel && adjSel.a === a && adjSel.b === b;
+            var labels = [];
+            ls.forEach(function (x) { if (labels.indexOf(x.label) < 0) labels.push(x.label); });
+            return h('td', {'class': 'xa' + (ls.length ? ' on' : '') + (picked ? ' picked' : '') + (a === b ? ' diag' : '')},
+              h('button', {type: 'button', 'class': 'xab', title: m.label(a) + ' → ' + m.label(b) + (labels.length ? ': ' + labels.join(', ') : ' (no link; click to assert)'),
+                'aria-label': m.label(a) + ' to ' + m.label(b),
+                onclick: function () { adjSel = {a: a, b: b, links: ls}; renderBody(); renderSide(); }},
+                labels.slice(0, 3).map(function (p) { return h('span', {'class': 'xsw pc' + hashIndex(data.preds, p)}, p.charAt(0).toUpperCase()); }),
+                labels.length > 3 ? h('span', {'class': 'mut'}, '+' + (labels.length - 3)) : null));
+          }));
+        })));
+      return [legend, h('div', {'class': 'xscroll'}, table)];
+    }
+
+    function renderSide() {
+      F.widgets.releaseWithin(sideEl);
+      if (mode !== 'adjacency' || !adjSel) { d.clear(sideEl); return; }
+      var a = adjSel.a, b = adjSel.b;
+      var linksEl = adjSel.links.length ? h('ul', {'class': 'plain'}, adjSel.links.map(function (x) {
+        return h('li', null, x.type === 'fact' ? [P(x.fact.predicate, 'predicate'), ' ', P(x.fact, 'fact', {label: '•'})] : ['relation ', P(x.qid, 'entity')]);
+      })) : h('p', {'class': 'mut'}, 'No link yet.');
+      var form = null;
+      if (F.slots.canTell(m)) {
+        var pred = F.widgets.predicateSelect({model: function () { return m; }, valueKind: 'entity', label: 'Relation predicate'});
+        var catalog = m.layer === 'source-catalog';
+        var keys = catalog ? F.slots.anchorKeysFor(m, [a]) : [];
+        var anchors = catalog && !keys.length ? F.widgets.anchorPicker({model: function () { return m; }}) : null;
+        form = h('div', {'class': 'xassert'}, h('div', {'class': 'mut'}, 'Assert ', P(a, 'entity'), ' —predicate→ ', P(b, 'entity')),
+          pred, ' ', d.button('Tell', function () {
+            var p = pred.value();
+            if (!p) return;
+            var opts = {view: 'matrix', label: 'tell ' + p};
+            if (anchors) {
+              if (!anchors.keys().length) { Cart.toast('Assert relation', 'Pick a source anchor first.', 'warn'); return; }
+              opts.source_anchor_keys = anchors.keys();
+            }
+            Cart.cmd.tell(m.id, [{subject: a, predicate: p, object: {entity: b}}], opts).then(function () {}, function () {});
+          }, {'class': 'act primary'}), anchors);
+      }
+      d.replace(sideEl, h('div', {'class': 'card'}, h('h3', null, P(a, 'entity'), ' → ', P(b, 'entity'), ' ',
+        d.button('×', function () { adjSel = null; renderBody(); renderSide(); }, {'aria-label': 'Close'})), linksEl, form));
+    }
+
+    var cmpPicker = null;
+    var cmpOnlyDiff = null;
+    function compareFilters() {
+      cmpPicker = F.widgets.entityPicker({model: function () { return m; }, label: 'Entity to pin', prompt: 'Pin to compare', noStubs: false});
+      cmpOnlyDiff = h('input', {type: 'checkbox', checked: !!saved.cdiff, 'aria-label': 'Only differences', onchange: function () {
+        saved.cdiff = cmpOnlyDiff.checked; save(); renderBody(); }});
+      function pin() { var q = cmpPicker.value(); if (q && m.entity(q)) { ctx.select(q, true); cmpPicker.set(''); } else Cart.toast('Pin', 'Unknown entity ' + q, 'warn'); }
+      cmpPicker.input.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && !ev.defaultPrevented) { ev.preventDefault(); pin(); } });
+      d.replace(filtersEl, cmpPicker, ' ', d.button('Pin', pin), ' ', d.field('only differences', cmpOnlyDiff), ' ',
+        d.button('Unpin all', function () { pinned().forEach(function (q) { ctx.select(q, false); }); }),
+        h('span', {'class': 'mut xlegend'}, ' pinned entities are the shared selection (Cards, Graph, Matrix agree)'));
+    }
+
+    function pinned() { return Array.from(ctx.selection).filter(function (q) { return !!m.entity(q); }).slice(0, MAX_COMPARE); }
+
+    function valuesFor(q, preds) {
+      var vals = [];
+      var src = m.entities.has(q) ? m : (m.imports.get(String(q).split('#')[0]) || m);
+      preds.forEach(function (p) {
+        src.factsAbout(q, p).forEach(function (f) { vals.push({fact: f, key: p + '=' + F.slots.objectKey(f.object)}); });
+        if (src === m) Cart.cmd.pendingFacts(m.id, q).forEach(function (f) { if (f.predicate === p) vals.push({fact: f, key: p + '=' + F.slots.objectKey(f.object), pending: true}); });
+      });
+      return vals;
+    }
+
+    function renderCompare() {
+      var qs = pinned();
+      tsvRows = [];
+      if (!qs.length) return h('p', {'class': 'mut'}, 'Pin entities (middle-click on Cards, the selection menu, or the picker above) to compare them side by side.');
+      var rowsSpec = [];
+      var seen = {};
+      qs.forEach(function (q) {
+        if (m.entities.has(q)) m.facetStatus(q).forEach(function (s) {
+          if (s.source === 'schema' && s.duplicatesPillar) return;
+          if (seen[s.facet]) return;
+          seen[s.facet] = 1;
+          s.alternatives.forEach(function (p) { seen[p] = 1; });
+          rowsSpec.push({label: s.facet, preds: s.alternatives, facet: true});
+        });
+      });
+      qs.forEach(function (q) {
+        var src = m.entities.has(q) ? m : (m.imports.get(String(q).split('#')[0]) || m);
+        src.factsAbout(q).forEach(function (f) { if (!seen[f.predicate]) { seen[f.predicate] = 1; rowsSpec.push({label: f.predicate, preds: [f.predicate]}); } });
+      });
+      rowsSpec = rowsSpec.filter(function (r) { return r.label !== 'anchored-in'; });
+      tsvRows.push(['predicate'].concat(qs.map(function (q) { return m.label(q); })));
+      var meta = h('tr', {'class': 'xmeta'}, h('th', null, 'meta / type'), qs.map(function (q) {
+        var e = m.entity(q);
+        return h('td', null, e ? [h('span', {'class': 'meta meta-' + (e.is_stub ? 'stub' : e.meta_kind)}, e.is_stub ? 'stub' : e.meta_kind), e.type ? [' ', P(e.type, 'type')] : null] : '?');
+      }));
+      var body = [];
+      rowsSpec.forEach(function (r) {
+        var cells = qs.map(function (q) { return valuesFor(q, r.preds); });
+        var keys = cells.map(function (vs) { return vs.map(function (v) { return v.key; }).sort().join('|'); });
+        var nonEmpty = keys.filter(Boolean).length;
+        var cls = nonEmpty === 0 ? 'none' : nonEmpty < qs.length ? 'partial' : keys.every(function (k) { return k === keys[0]; }) ? 'shared' : 'differs';
+        tsvRows.push([r.label].concat(cells.map(function (vs) { return vs.map(function (v) { return F.slots.valueText(v.fact.object); }).join(' | '); })));
+        if (cmpOnlyDiff.checked && (cls === 'shared' || cls === 'none')) return;
+        body.push(h('tr', {'class': 'xr-' + cls}, h('th', null, r.facet ? h('span', {'class': 'xfacet'}, r.label) : P(r.label, 'predicate'),
+          h('span', {'class': 'xbadge'}, cls === 'shared' ? ' =' : cls === 'differs' ? ' ≠' : cls === 'partial' ? ' ½' : '')),
+          cells.map(function (vs) {
+            return h('td', null, vs.length ? vs.map(function (v, i) {
+              var q = S.objectQid(v.fact);
+              return h('span', {'class': 'xv' + (v.pending ? ' pending' : '')}, i ? '; ' : '', q ? P(q, 'entity') : P(v.fact.object.literal, 'literal', {label: d.literalText(v.fact.object.literal)}));
+            }) : h('span', {'class': 'mut'}, '—'));
+          })));
+      });
+      return h('div', {'class': 'xscroll'}, h('table', {'class': 'grid xcmp'},
+        h('thead', null, h('tr', null, h('th', null, 'predicate / facet'), qs.map(function (q) {
+          return h('th', null, P(q, 'entity'), ' ', h('button', {type: 'button', 'class': 'cf-x', 'aria-label': 'Unpin ' + m.label(q), onclick: function () { ctx.select(q, false); }}, '×'));
+        }))),
+        h('tbody', null, meta, body.length ? body : h('tr', null, h('td', {colspan: String(qs.length + 1), 'class': 'mut'}, 'No differing rows.')))));
+    }
+
+    function renderBody() {
+      var content;
+      try {
+        if (mode === 'adjacency') content = renderAdjacency();
+        else if (mode === 'compare') content = renderCompare();
+        else content = renderCompleteness();
+      } catch (e) { content = d.fail(e); setTimeout(function () { throw e; }); }
+      d.replace(bodyEl, content);
+    }
+
+    function render() {
+      renderModes();
+      if (mode === 'adjacency') adjacencyFilters();
+      else if (mode === 'compare') compareFilters();
+      else completenessFilters();
+      el.querySelector('.matrix').setAttribute('data-mode', mode);
+      renderBody();
+      renderFiller(false);
+      renderSide();
+    }
+
+    function focus(obj, type) {
+      var qid = Cart.presentation.isa(type, 'entity') ? obj : type === 'missing-facet' ? obj.qid : type === 'fact' ? obj.subject : null;
+      if (!qid) return;
+      focusQid = qid;
+      if (mode !== 'completeness') return;
+      renderBody();
+      var tr = bodyEl.querySelector('tr.focused');
+      if (tr) tr.scrollIntoView({block: 'nearest'});
+    }
+
+    d.replace(el, h('div', {'class': 'matrix'}, h('div', {'class': 'bar'}, modeBar), h('div', {'class': 'bar'}, filtersEl), fillerEl,
+      h('div', {'class': 'xmain'}, bodyEl, sideEl)));
+    render();
+    ctx.onSelection(function () { if (mode === 'compare' || mode === 'completeness' || mode === 'adjacency') renderBody(); });
+    live.instance = {
+      mode: function () { return mode; },
+      fill: function (o) { if (o.facet || o.predicate) togglePick(o.qid, o.facet || facetOf(o), true); },
+      add: function (o) { togglePick(o.qid, o.facet || facetOf(o), false); },
+      compare: function () { mode = 'compare'; saved.mode = mode; save(); render(); }
+    };
+    function facetOf(o) {
+      var map = statusMap(m, o.qid);
+      var hit = Object.keys(map).filter(function (k) { return map[k].alternatives.indexOf(o.predicate) >= 0; })[0];
+      return hit || o.predicate;
+    }
+    if (ctx.focus) focus(ctx.focus.obj, ctx.focus.type);
+    return {
+      focus: focus,
+      refresh: function (nm) { m = nm; render(); },
+      unmount: function () { F.widgets.releaseWithin(el); live.instance = null; }
+    };
+  }
+});
+
+Cart.translator({name: 'Fill in matrix', from: 'missing-facet', gesture: 'left', view: 'matrix', priority: 4,
+  test: function (o, ctx) { return ctx.view === 'matrix' && !!live.instance && live.instance.mode() === 'completeness'; },
+  doc: function (o) { return 'Fill ' + o.predicate + ' in the slot filler'; },
+  run: function (o) { live.instance.fill(o); }});
+Cart.translator({name: 'Add to Bulk Tell', from: 'missing-facet', gesture: 'middle', view: 'matrix', priority: 4,
+  test: function (o, ctx) { return ctx.view === 'matrix' && !!live.instance && live.instance.mode() === 'completeness'; },
+  doc: 'Add or remove this cell in the Bulk Tell selection',
+  run: function (o) { live.instance.add(o); }});
+Cart.translator({name: 'Compare in Matrix', from: 'entity', view: 'matrix',
+  test: function (q, ctx) { return !!ctx.model && !!ctx.model.entity(q); },
+  run: function (q, ctx) {
+    ctx.select(q, true);
+    var saved = Cart.dom.storeJson('cart.matrix') || {};
+    saved.mode = 'compare';
+    Cart.dom.storeJson('cart.matrix', saved);
+    if (ctx.view === 'matrix' && live.instance) live.instance.compare();
+    else ctx.navigate('matrix', q, 'entity');
+  }});
