@@ -1,0 +1,504 @@
+{
+  "synthesis": {
+    "id": "synth/mini-mux",
+    "description": "Mini multiplexer synthesis",
+    "imports": [
+      "mini-clim",
+      "mini-emacs",
+      "mini-stumpwm",
+      "mini-herdr-core",
+      "mini-common-term"
+    ],
+    "profile": {
+      "name": "balanced",
+      "source_weights": {
+        "mini-clim": 0.34,
+        "mini-emacs": 0.33,
+        "mini-stumpwm": 0.33,
+        "mini-common-term": null,
+        "mini-herdr-core": null
+      }
+    },
+    "lean_weights": {
+      "mini-clim": 0.45,
+      "mini-emacs": 0.45,
+      "mini-stumpwm": 0.10,
+      "mini-common-term": null,
+      "mini-herdr-core": null
+    }
+  },
+  "homonym_alignments": [
+    {
+      "left": "mini-clim#application-frame",
+      "right": "mini-emacs#frame",
+      "alignment_rel": "partial-analog",
+      "notes": "Both own a top-level container, but a CLIM frame is an application and an Emacs frame is an OS window."
+    },
+    {
+      "left": "mini-stumpwm#tile-frame",
+      "right": "mini-emacs#frame",
+      "alignment_rel": "false-friend",
+      "notes": "A tile slot, not an operating-system window."
+    },
+    {
+      "left": "mini-stumpwm#tile-frame",
+      "right": "mini-clim#application-frame",
+      "alignment_rel": "false-friend",
+      "notes": "A tile slot is not an application."
+    }
+  ],
+  "analog_alignments": [
+    {
+      "left": "mini-stumpwm#tile-frame",
+      "right": "mini-emacs#live-window",
+      "alignment_rel": "partial-analog",
+      "distinguishing_invariants": [
+        "mini-emacs#inv-multi-view",
+        "mini-stumpwm#inv-exclusive-window"
+      ],
+      "notes": "Both hold one buffer or window view, but a tile never shares its content."
+    },
+    {
+      "left": "mini-stumpwm#group",
+      "right": "mini-emacs#window-configuration",
+      "alignment_rel": "partial-analog",
+      "notes": "A workspace is a named, restorable layout."
+    },
+    {
+      "left": "mini-stumpwm#head",
+      "right": "mini-clim#sheet",
+      "alignment_rel": "partial-analog",
+      "notes": "A head is the root region that the layout tiles."
+    },
+    {
+      "left": "mini-stumpwm#frame-preference",
+      "right": "mini-emacs#display-buffer-alist",
+      "alignment_rel": "partial-analog",
+      "notes": "Both route new content to a container by matching rules."
+    },
+    {
+      "left": "mini-stumpwm#keymap",
+      "right": "mini-clim#command-table",
+      "alignment_rel": "partial-analog",
+      "notes": "Both map chords to commands."
+    },
+    {
+      "left": "mini-stumpwm#keymap",
+      "right": "mini-emacs#major-mode",
+      "alignment_rel": "partial-analog",
+      "notes": "A major mode owns the local keymap."
+    }
+  ],
+  "rev1_derivations": [
+    {
+      "name": "emacs-live-window",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-emacs#live-window"
+      ],
+      "rationale": "A leaf window that shows content.",
+      "target": {
+        "slug": "window",
+        "meta_kind": "concept",
+        "canonical_name": "Window"
+      }
+    },
+    {
+      "name": "emacs-buffer",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-emacs#buffer"
+      ],
+      "rationale": "Content outlives and is shared across windows.",
+      "target": {
+        "slug": "buffer",
+        "meta_kind": "concept",
+        "canonical_name": "Buffer"
+      }
+    },
+    {
+      "name": "herdr-terminal",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-herdr-core#terminal"
+      ],
+      "rationale": "The terminal is the process-backed content.",
+      "target": {
+        "slug": "terminal",
+        "meta_kind": "concept",
+        "canonical_name": "Terminal"
+      },
+      "expect_conflict_family": "cardinality-sharing"
+    },
+    {
+      "name": "control-lease",
+      "operator": "bridge-new",
+      "source_entities": [
+        "mini-herdr-core#terminal"
+      ],
+      "rationale": "One controller sets the size while the other views adapt.",
+      "target": {
+        "slug": "control-lease",
+        "meta_kind": "concept",
+        "canonical_name": "Control lease"
+      },
+      "connects": [
+        "{synth}#buffer",
+        "{synth}#terminal"
+      ],
+      "added_invariants": [
+        {
+          "slug": "inv-controller-lease",
+          "invariant_family": "geometry-authority",
+          "statement": "One controller sets (rows, cols) and every other view adapts to it.",
+          "applies_to": [
+            "control-lease"
+          ],
+          "resolves": [
+            "mini-emacs#inv-multi-view",
+            "mini-herdr-core#inv-single-winsize"
+          ]
+        }
+      ],
+      "resolves_conflict_family": "cardinality-sharing"
+    },
+    {
+      "name": "emacs-frame",
+      "operator": "rename",
+      "source_entities": [
+        "mini-emacs#frame"
+      ],
+      "rationale": "The Emacs frame is the host window of a multiplexer session.",
+      "target": {
+        "slug": "mux-frame",
+        "meta_kind": "concept",
+        "canonical_name": "Mux frame"
+      }
+    },
+    {
+      "name": "clim-application-frame",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-clim#application-frame"
+      ],
+      "rationale": "An application frame is the unit that owns a command table.",
+      "target": {
+        "slug": "app-frame",
+        "meta_kind": "concept",
+        "canonical_name": "Application frame"
+      }
+    },
+    {
+      "name": "herdr-incarnation",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-herdr-core#incarnation"
+      ],
+      "rationale": "Respawn identity is part of the content lifetime.",
+      "target": {
+        "slug": "incarnation",
+        "meta_kind": "concept",
+        "canonical_name": "Incarnation"
+      }
+    },
+    {
+      "name": "herdr-terminal-facets",
+      "operator": "subsumed",
+      "source_entities": [
+        "mini-herdr-core#observer",
+        "mini-herdr-core#inv-observer-attach",
+        "mini-herdr-core#attach-terminal",
+        "mini-herdr-core#winsize",
+        "mini-herdr-core#resize-terminal"
+      ],
+      "rationale": "Observers, sizes and attachment are facets of the terminal.",
+      "by": [
+        "{synth}#terminal"
+      ]
+    },
+    {
+      "name": "herdr-respawn",
+      "operator": "subsumed",
+      "source_entities": [
+        "mini-herdr-core#respawn-terminal"
+      ],
+      "rationale": "Respawning is the incarnation lifecycle.",
+      "by": [
+        "{synth}#incarnation"
+      ]
+    },
+    {
+      "name": "term-input-encoder",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-common-term#input-encoder"
+      ],
+      "rationale": "Every key reaches the application through one encoder.",
+      "target": {
+        "slug": "input-encoder",
+        "meta_kind": "concept",
+        "canonical_name": "Input encoder"
+      }
+    },
+    {
+      "name": "term-key-event",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-common-term#key-event"
+      ],
+      "rationale": "Key events are the input vocabulary.",
+      "target": {
+        "slug": "key-event",
+        "meta_kind": "concept",
+        "canonical_name": "Key event"
+      }
+    },
+    {
+      "name": "term-encoding",
+      "operator": "subsumed",
+      "source_entities": [
+        "mini-common-term#escape-sequence",
+        "mini-common-term#inv-escape-introducer",
+        "mini-common-term#encode-key"
+      ],
+      "rationale": "Escape sequences and encoding are the encoder job.",
+      "by": [
+        "{synth}#input-encoder"
+      ]
+    },
+    {
+      "name": "emacs-window-configuration",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-emacs#window-configuration"
+      ],
+      "rationale": "Restorable layouts.",
+      "target": {
+        "slug": "layout-snapshot",
+        "meta_kind": "concept",
+        "canonical_name": "Layout snapshot"
+      }
+    },
+    {
+      "name": "emacs-layout-operation",
+      "operator": "subsumed",
+      "source_entities": [
+        "mini-emacs#set-window-configuration"
+      ],
+      "rationale": "Restoring layouts is what a snapshot does.",
+      "by": [
+        "{synth}#layout-snapshot"
+      ]
+    },
+    {
+      "name": "stumpwm-frame-preference",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-stumpwm#frame-preference"
+      ],
+      "rationale": "Declarative placement rules.",
+      "target": {
+        "slug": "placement-rule",
+        "meta_kind": "concept",
+        "canonical_name": "Placement rule"
+      }
+    },
+    {
+      "name": "emacs-display-buffer-alist",
+      "operator": "subsumed",
+      "source_entities": [
+        "mini-emacs#display-buffer-alist",
+        "mini-emacs#inv-first-match"
+      ],
+      "rationale": "The placement rule covers the alist.",
+      "by": [
+        "{synth}#placement-rule"
+      ]
+    },
+    {
+      "name": "emacs-display-buffer",
+      "operator": "subsumed",
+      "source_entities": [
+        "mini-emacs#display-buffer"
+      ],
+      "rationale": "Displaying content is what a window does.",
+      "by": [
+        "{synth}#window"
+      ]
+    },
+    {
+      "name": "emacs-major-mode",
+      "operator": "defer",
+      "source_entities": [
+        "mini-emacs#major-mode",
+        "mini-emacs#inv-mode-dispatch"
+      ],
+      "rationale": "Modes wait until the dispatch order is settled.",
+      "until": "v1"
+    },
+    {
+      "name": "emacs-set-major-mode",
+      "operator": "defer",
+      "source_entities": [
+        "mini-emacs#set-major-mode"
+      ],
+      "rationale": "Mode switching follows the mode.",
+      "until": "v1"
+    },
+    {
+      "name": "stumpwm-group",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-stumpwm#group"
+      ],
+      "rationale": "Workspaces group windows.",
+      "target": {
+        "slug": "group",
+        "meta_kind": "concept",
+        "canonical_name": "Group"
+      }
+    },
+    {
+      "name": "stumpwm-head",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-stumpwm#head"
+      ],
+      "rationale": "Monitors are tiled independently.",
+      "target": {
+        "slug": "head",
+        "meta_kind": "concept",
+        "canonical_name": "Head"
+      }
+    },
+    {
+      "name": "stumpwm-tile-frame",
+      "operator": "subsumed",
+      "source_entities": [
+        "mini-stumpwm#tile-frame",
+        "mini-stumpwm#inv-exclusive-window"
+      ],
+      "rationale": "A tile is a window slot.",
+      "by": [
+        "{synth}#window"
+      ]
+    },
+    {
+      "name": "stumpwm-frame-tree",
+      "operator": "subsumed",
+      "source_entities": [
+        "mini-stumpwm#frame-tree"
+      ],
+      "rationale": "Layouts are snapshots of the split tree.",
+      "by": [
+        "{synth}#layout-snapshot"
+      ]
+    },
+    {
+      "name": "stumpwm-keymap",
+      "operator": "subsumed",
+      "source_entities": [
+        "mini-stumpwm#keymap",
+        "mini-stumpwm#inv-keymap-nesting",
+        "mini-stumpwm#invoke-binding"
+      ],
+      "rationale": "Chord dispatch belongs to the encoder.",
+      "by": [
+        "{synth}#input-encoder"
+      ]
+    },
+    {
+      "name": "stumpwm-operations",
+      "operator": "subsumed",
+      "source_entities": [
+        "mini-stumpwm#pull-window",
+        "mini-stumpwm#place-window"
+      ],
+      "rationale": "Moving windows is a window operation.",
+      "by": [
+        "{synth}#window"
+      ]
+    },
+    {
+      "name": "clim-presentation",
+      "operator": "borrow",
+      "source_entities": [
+        "mini-clim#presentation"
+      ],
+      "rationale": "Typed output keeps its identity.",
+      "target": {
+        "slug": "presentation",
+        "meta_kind": "concept",
+        "canonical_name": "Presentation"
+      }
+    },
+    {
+      "name": "clim-presentation-leftovers",
+      "operator": "subsumed",
+      "source_entities": [
+        "mini-clim#output-record",
+        "mini-clim#present"
+      ],
+      "rationale": "Output records are what a presentation is made of.",
+      "by": [
+        "{synth}#presentation"
+      ]
+    },
+    {
+      "name": "clim-sheet",
+      "operator": "defer",
+      "source_entities": [
+        "mini-clim#sheet",
+        "mini-clim#sheet-parent",
+        "mini-clim#inv-sheet-tree"
+      ],
+      "rationale": "The sheet hierarchy waits for the layout design.",
+      "until": "v1"
+    },
+    {
+      "name": "clim-command-table",
+      "operator": "defer",
+      "source_entities": [
+        "mini-clim#command-table",
+        "mini-clim#inv-command-dispatch"
+      ],
+      "rationale": "Command tables wait until the dispatch order is settled.",
+      "until": "v1"
+    },
+    {
+      "name": "clim-execute-command",
+      "operator": "defer",
+      "source_entities": [
+        "mini-clim#execute-command"
+      ],
+      "rationale": "Execution follows the command table.",
+      "until": "v1"
+    },
+    {
+      "name": "clim-presentation-translator",
+      "operator": "drop",
+      "source_entities": [
+        "mini-clim#presentation-translator"
+      ],
+      "rationale": "Translators need typed output first.",
+      "reason": "out-of-product-scope"
+    }
+  ],
+  "scenarios": [
+    {
+      "slug": "workspace-switch",
+      "canonical_name": "Switch workspace",
+      "realizes": "{synth}#group"
+    },
+    {
+      "slug": "chord-to-command",
+      "canonical_name": "Chord reaches the application",
+      "realizes": "{synth}#input-encoder"
+    },
+    {
+      "slug": "shared-resize",
+      "canonical_name": "Resize a shared terminal",
+      "realizes": "{synth}#control-lease"
+    }
+  ]
+}

@@ -1,0 +1,222 @@
+{
+  "cluster": {
+    "id": "mini-common-term",
+    "description": "Mini common-term slice: the input encoder"
+  },
+  "anchors": [
+    {
+      "anchor_key": "mini-common-term:spec/keys",
+      "kind": "manual-section",
+      "locator": "mini-common-term.texi#keys",
+      "title": "Key events"
+    },
+    {
+      "anchor_key": "mini-common-term:spec/encoding",
+      "kind": "manual-section",
+      "locator": "mini-common-term.texi#encoding",
+      "title": "Input encoding"
+    },
+    {
+      "anchor_key": "mini-common-term:spec/escapes",
+      "kind": "manual-section",
+      "locator": "mini-common-term.texi#escapes",
+      "title": "Escape sequences"
+    },
+    {
+      "anchor_key": "mini-common-term:spec/history",
+      "kind": "manual-section",
+      "locator": "mini-common-term.texi#history",
+      "title": "History of the VT100"
+    }
+  ],
+  "out_of_scope": {
+    "anchor_keys": [
+      "mini-common-term:spec/history"
+    ],
+    "rationale": "Hardware history of terminals is background and defines no encoding rule."
+  },
+  "entities": [
+    {
+      "meta_kind": "concept",
+      "slug": "input-encoder",
+      "canonical_name": "Input encoder",
+      "summary": "Turns key events into the byte sequences a terminal application expects.",
+      "facets": {
+        "root": true,
+        "identity-basis": "terminal mode set",
+        "lifetime-owner": "terminal session",
+        "structural-relations": [
+          "key-event",
+          "escape-sequence"
+        ],
+        "state-facets": [
+          "application cursor mode",
+          "keypad mode"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-common-term:spec/encoding"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "key-event",
+      "canonical_name": "Key event",
+      "summary": "Chord of key and modifiers delivered by the host.",
+      "facets": {
+        "root": true,
+        "identity-basis": "key and modifier set",
+        "lifetime-owner": "host event queue",
+        "structural-relations": [
+          "input-encoder"
+        ],
+        "state-facets": [
+          "modifiers",
+          "repeat flag"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-common-term:spec/keys"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "escape-sequence",
+      "canonical_name": "Escape sequence",
+      "summary": "Byte string that starts with ESC and carries a function key or report.",
+      "facets": {
+        "root": true,
+        "identity-basis": "byte string",
+        "lifetime-owner": "output stream",
+        "structural-relations": [
+          "input-encoder"
+        ],
+        "state-facets": [
+          "parameters",
+          "final byte"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-common-term:spec/escapes"
+      ]
+    },
+    {
+      "meta_kind": "relation",
+      "slug": "encodes",
+      "canonical_name": "Encodes",
+      "facets": {
+        "domain": "key-event",
+        "range": "escape-sequence",
+        "cardinality": "N:1",
+        "mutability": "depends on terminal mode",
+        "inverse-slug": "encoded-from"
+      },
+      "source_anchor_keys": [
+        "mini-common-term:spec/encoding"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-encoder-dispatch",
+      "canonical_name": "Encoder before dispatch",
+      "facets": {
+        "applies-to": [
+          "input-encoder"
+        ],
+        "invariant-family": "dispatch-order",
+        "statement": "A key event reaches the application only after the encoder has applied the current terminal modes."
+      },
+      "source_anchor_keys": [
+        "mini-common-term:spec/encoding"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-key-modifiers",
+      "canonical_name": "Modifier normalization",
+      "facets": {
+        "applies-to": [
+          "key-event"
+        ],
+        "invariant-family": "topology",
+        "statement": "Modifiers are normalized to a fixed order before a chord is looked up."
+      },
+      "source_anchor_keys": [
+        "mini-common-term:spec/keys"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-escape-introducer",
+      "canonical_name": "Escape introducer",
+      "facets": {
+        "applies-to": [
+          "escape-sequence"
+        ],
+        "invariant-family": "topology",
+        "statement": "Every escape sequence starts with ESC and ends with exactly one final byte."
+      },
+      "source_anchor_keys": [
+        "mini-common-term:spec/escapes"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "encode-key",
+      "canonical_name": "Encode key",
+      "facets": {
+        "typed-inputs": [
+          "key-event"
+        ],
+        "mutates": [
+          "input-encoder",
+          "escape-sequence"
+        ],
+        "preserves-invariants": [
+          "inv-encoder-dispatch",
+          "inv-key-modifiers"
+        ],
+        "failure-or-edge-cases": [
+          "An unmapped chord produces no bytes."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-common-term:spec/encoding",
+        "mini-common-term:spec/keys"
+      ]
+    }
+  ],
+  "competency_questions": [
+    {
+      "cq_code": "CQ-SPACE",
+      "not_supported": "The slice has no geometry."
+    },
+    {
+      "cq_code": "CQ-OCCUPANCY",
+      "not_supported": "The slice has no containers."
+    },
+    {
+      "cq_code": "CQ-VIEW-STATE",
+      "not_supported": "The slice has no views."
+    },
+    {
+      "cq_code": "CQ-INPUT",
+      "support": [
+        "encode-key"
+      ]
+    },
+    {
+      "cq_code": "CQ-TYPED-UI",
+      "not_supported": "The slice has no typed output."
+    },
+    {
+      "cq_code": "CQ-PLACEMENT-HISTORY",
+      "not_supported": "The slice has no placement policy."
+    },
+    {
+      "cq_code": "CQ-PROCESS-GEOMETRY",
+      "not_supported": "Process geometry lives in the herdr-core slice."
+    }
+  ],
+  "cq_anchor": "mini-common-term:spec/keys"
+}
