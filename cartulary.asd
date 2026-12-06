@@ -3,7 +3,7 @@
 (in-package #:asdf-user)
 
 (defsystem "cartulary/core"
-  :depends-on ("alexandria" "com.inuoe.jzon" "cl-ppcre" "bordeaux-threads" "uuid")
+  :depends-on ("alexandria" "com.inuoe.jzon" "cl-ppcre" "bordeaux-threads" "uuid" "quri")
   :pathname "src/core/"
   :serial t
   :components ((:file "package")
@@ -16,7 +16,8 @@
                (:file "protocols")
                (:file "normalize")
                (:file "json")
-               (:file "export")))
+               (:file "export")
+               (:file "trig")))
 
 (defsystem "cartulary/jtms"
   :depends-on ("cartulary/core")
@@ -64,7 +65,7 @@
                (:file "resolver")))
 
 (defsystem "cartulary/engine"
-  :depends-on ("cartulary/core" "cartulary/jtms" "lisa" "closer-mop")
+  :depends-on ("cartulary/core" "cartulary/jtms" "lisa")
   :pathname "src/"
   :serial t
   :components ((:module "engine" :serial t

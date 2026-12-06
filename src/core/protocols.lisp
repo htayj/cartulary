@@ -33,13 +33,13 @@
   (:documentation "ROWS: list of (qid text-hash (simple-array single-float (384))). Derived cache, unversioned."))
 
 (defgeneric load-entity-vectors (backend cluster-id model)
-  (:documentation "→ (values qids matrix): MATRIX is a row-major (simple-array single-float (*)) of n×dimension."))
+  (:documentation "→ (values qids matrix text-hashes): MATRIX is a row-major (simple-array single-float (*)) of n×dimension; TEXT-HASHES is a sequence of the stored text-hash strings, parallel to QIDS."))
 
 (defgeneric export-cluster (backend cluster-id format stream)
   (:documentation "Write cluster CLUSTER-ID to STREAM as FORMAT (:jsonl or :trig)."))
 
 (defgeneric write-snapshot (format snapshot stream)
-  (:documentation "Serialize SNAPSHOT. Core provides :jsonl; the Oxigraph codec adds :trig."))
+  (:documentation "Serialize SNAPSHOT. Core provides :jsonl and :trig."))
 
 (defmethod export-cluster ((backend storage-backend) cluster-id format stream)
   (write-snapshot (check-vocab 'export-format format :field "format")

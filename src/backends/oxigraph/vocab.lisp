@@ -1,54 +1,5 @@
 (in-package #:cartulary.oxigraph)
 
-(defparameter +meta+ "urn:cartulary:meta")
-(defparameter +rdf+ "http://www.w3.org/1999/02/22-rdf-syntax-ns#")
-(defparameter +xsd+ "http://www.w3.org/2001/XMLSchema#")
-(defun cat (&rest parts) (apply #'concatenate 'string parts))
-(defun cy (name) (cat "urn:cartulary:v:" name))
-(defun rdf (name) (cat +rdf+ name))
-(defun xsd (name) (cat +xsd+ name))
-(defun entity-iri (qid) (cat "urn:cartulary:e:" qid))
-(defun predicate-iri (slug) (cat "urn:cartulary:p:" slug))
-(defun cluster-iri (id) (cat "urn:cartulary:cluster:" (check-cluster-id id)))
-(defun work-graph (id) (cat "urn:cluster-work:" id))
-(defun prov-graph (id) (cat "urn:cluster-prov:" id))
-(defun vec-graph (id) (cat "urn:cluster-vec:" id))
-(defun main-graph (cluster)
-  (cat "urn:cluster:" (vocab-string (cluster-layer-kind cluster)) ":" (cluster-id cluster)))
-(defun literal (lex &optional datatype language)
-  (list :literal lex datatype language))
-
-;; Terms are IRIs (strings), (:blank label), (:literal lexical datatype lang),
-;; or (:triple subject predicate object). A directional tag includes "--ltr/rtl".
-(defun unicode-scalar (n)
-  (unless (and (<= 0 n #x10ffff) (not (<= #xd800 n #xdfff)))
-    (error "Invalid Unicode scalar U+~X" n))
-  (code-char n))
-
-(defun pn-base-p (c)
-  (and c (let ((n (char-code c)))
-           (or (<= 65 n 90) (<= 97 n 122) (<= #xc0 n #xd6) (<= #xd8 n #xf6)
-               (<= #xf8 n #x2ff) (<= #x370 n #x37d) (<= #x37f n #x1fff)
-               (<= #x200c n #x200d) (<= #x2070 n #x218f) (<= #x2c00 n #x2fef)
-               (<= #x3001 n #xd7ff) (<= #xf900 n #xfdcf) (<= #xfdf0 n #xfffd)
-               (<= #x10000 n #xeffff)))))
-
-(defun blank-char-p (c &optional first)
-  (and c (or (pn-base-p c) (char= c #\_) (char<= #\0 c #\9)
-             (and (not first)
-                  (or (find c "-.") (= (char-code c) #xb7)
-                      (<= #x300 (char-code c) #x36f) (<= #x203f (char-code c) #x2040))))))
-
-;; RFC 5646 language, extlang, script, region, variants, extensions, and
-;; private-use (including the grandfathered tags), with RDF 1.2 base direction.
-(defparameter +lang-tag+
-  (ppcre:create-scanner
-   (cat "^(?i:(?:[a-z]{2,3}(?:-[a-z]{3}){0,3}|[a-z]{4,8})"
-        "(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?(?:-[a-z0-9]{5,8}|-[0-9][a-z0-9]{3})*"
-        "(?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*(?:-x(?:-[a-z0-9]{1,8})+)?"
-        "|x(?:-[a-z0-9]{1,8})+|en-gb-oed|i-(?:ami|bnn|default|enochian|hak|klingon|"
-        "lux|mingo|navajo|pwn|tao|tay|tsu)|sgn-(?:be-fr|be-nl|ch-de))(?:--(?:ltr|rtl))?$")))
-
 (defparameter +iri-scheme+ (ppcre:create-scanner "^[A-Za-z][A-Za-z0-9+.-]*:"))
 (defparameter +bad-percent+ (ppcre:create-scanner "%(?![A-Fa-f0-9]{2})"))
 
@@ -148,41 +99,3 @@ DEFAULT-GRAPH supplies the implicit name for a Graph Store graph response."
                    (push (list g s p o) result))))
         (line-end)
         finally (return (nreverse result))))))
-
-(defun write-rdf-string (value stream iri-p)
-  (write-char (if iri-p #\< #\") stream)
-  (loop for c across value do
-    (cond ((or (< (char-code c) 32) (and iri-p (or (char= c #\Space) (find c "<>\"{}|^\\`"))))
-           (format stream "\\u~4,'0X" (char-code c)))
-          ((and (not iri-p) (find c "\\\"")) (write-char #\\ stream) (write-char c stream))
-          (t (write-char c stream))))
-  (write-char (if iri-p #\> #\") stream))
-
-(defparameter +simple-local+ (ppcre:create-scanner "^[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$"))
-
-(defun write-term (term stream &optional prefix namespace)
-  (cond ((stringp term)
-         (let ((local (and namespace (alexandria:starts-with-subseq namespace term)
-                           (subseq term (length namespace)))))
-           (if (and local (ppcre:scan +simple-local+ local))
-               (format stream "~A:~A" prefix local)
-               (write-rdf-string term stream t))))
-        (t (ecase (first term)
-             (:blank (format stream "_:~A" (second term)))
-             (:literal
-              (write-rdf-string (second term) stream nil)
-              (cond ((fourth term) (format stream "@~A" (fourth term)))
-                    ((third term) (write-string "^^" stream) (write-term (third term) stream))))
-             (:triple
-              (write-string "<<( " stream)
-              (dolist (part (rest term)) (write-term part stream prefix namespace) (write-char #\Space stream))
-              (write-string ")>>" stream))))))
-
-(defun term-text (term)
-  (with-output-to-string (out) (write-term term out)))
-
-(defun write-spo (spo out &optional prefix namespace)
-  (dolist (term spo)
-    (write-term term out prefix namespace)
-    (write-char #\Space out))
-  (write-line "." out))

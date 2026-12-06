@@ -22,19 +22,27 @@
           do (setf (gethash key json) value))
     (json->record class json)))
 
-(defun fork-object-ref (old-id new-id object)
-  (if (entity-object-p object)
-      (json-object "entity" (remap-qid old-id new-id (object-qid object)))
-      (encode-field-value :object-ref object)))
+(defun fork-object-ref (old-id new-id object &optional derivation-map)
+  (cond ((entity-object-p object)
+         (json-object "entity" (remap-qid old-id new-id (object-qid object))))
+        ((and derivation-map (stringp (object-literal-value object)))
+         (let ((new-derivation-id (gethash (object-literal-value object) derivation-map)))
+           (if new-derivation-id
+               (encode-field-value :object-ref (make-literal-object new-derivation-id))
+               (encode-field-value :object-ref object))))
+        (t (encode-field-value :object-ref object))))
 
 (defun fork-revision-records (state new-id)
-  "All records of STATE's synthesis re-keyed into NEW-ID. → (values records-plist fact-id-map)."
+  "All records of STATE's synthesis re-keyed into NEW-ID. → records-plist."
   (let* ((snapshot (state-snapshot state))
          (old-id (state-cluster-id state))
          (fact-map (make-hash-table :test 'equal))
+         (deriv-map (make-hash-table :test 'equal))
          (live (remove-if-not #'live-fact-p (snapshot-facts snapshot))))
     (dolist (fact live)
       (setf (gethash (fact-id fact) fact-map) (make-uuid-v7)))
+    (dolist (derivation (accounting-derivations (state-wm state)))
+      (setf (gethash (derivation-id derivation) deriv-map) (make-uuid-v7)))
     (flet ((qid (qid) (remap-qid old-id new-id qid))
            (qids (list) (coerce (mapcar (lambda (qid) (remap-qid old-id new-id qid)) list) 'vector))
            (new-fact-id (id) (gethash id fact-map id)))
@@ -45,7 +53,9 @@
        :facts (loop for fact in live
                     collect (fork-record 'fact fact "id" (new-fact-id (fact-id fact)) "cluster" new-id
                                                     "subject" (qid (fact-subject fact))
-                                                    "object" (fork-object-ref old-id new-id (fact-object fact))))
+                                                    "object" (fork-object-ref old-id new-id (fact-object fact)
+                                                                              (and (string= "derivation" (fact-predicate fact))
+                                                                                   deriv-map))))
        :justifications (loop for justification in (snapshot-justifications snapshot)
                              when (gethash (justification-fact-id justification) fact-map)
                                collect (fork-record 'justification justification
@@ -57,7 +67,7 @@
                          collect (fork-record 'alignment alignment "id" (make-uuid-v7) "synth_cluster" new-id))
        :derivations (loop for derivation in (accounting-derivations (state-wm state))
                           collect (fork-record 'derivation derivation
-                                               "id" (make-uuid-v7) "synth_cluster" new-id
+                                               "id" (gethash (derivation-id derivation) deriv-map) "synth_cluster" new-id
                                                "target_entities" (qids (derivation-target-qids derivation))
                                                "added_invariants" (qids (derivation-added-invariant-qids derivation))
                                                "by" (qids (derivation-by-qids derivation))
