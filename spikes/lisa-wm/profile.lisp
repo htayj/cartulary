@@ -1,0 +1,11 @@
+;;;; Statistical profile of fact load with zero rules (isolates the WM insert path).
+(require :sb-sprof)
+(defpackage #:spike (:use #:cl))
+(in-package #:spike)
+(defparameter *dir* (make-pathname :name nil :type nil :defaults *load-truename*))
+(defun check (&rest r) (declare (ignore r)))
+(asdf:load-system "lisa")
+(load (merge-pathnames "rules.lisp" *dir*))
+(load (merge-pathnames "lib.lisp" *dir*))
+(let* ((fx (make-fixture (parse-integer (or (uiop:getenv "PROF_N") "6000")))) (e (lisa:make-inference-engine)))
+  (time (load-records e fx)))

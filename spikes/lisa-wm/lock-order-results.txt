@@ -1,0 +1,6 @@
+locked before load: (T T)
+[PASS] asdf:load-system lisa succeeds with both packages pre-locked
+after load: cl locked NIL, cl-user locked NIL
+[PASS] rules run correctly in re-locked image
+[PASS] cl and cl-user still locked at exit
+[PASS] naming a new template symbol in cl-user is rejected at read time while locked
