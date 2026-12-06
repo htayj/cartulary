@@ -1,1 +1,46 @@
 (in-package #:cartulary.gateway)
+
+(defun register-baseline-handlers (registry kb)
+  "Install the baseline tool handlers in REGISTRY. With NIL for KB, use the
+knowledge base supplied to START-SERVER as its context."
+  (flet ((install (name function positional &rest keywords)
+           (register-handler
+            name
+            (lambda (context arguments mode agent-id)
+              (declare (ignore mode)) ; CALL-TOOL has checked visibility and the mode-specific schema.
+              (let ((database (or kb context)))
+                (unless (typep database 'cartulary.engine:knowledge-base)
+                  (error 'backend-error :backend "gateway" :message "No knowledge base configured."))
+                (result->json
+                 (apply function database
+                        (append (loop for key in positional collect (gethash key arguments))
+                                (when (write-tool-p name) (list :agent-id agent-id))
+                                ;; Preserve explicit false and let the engine default omitted keys.
+                                (loop for key in keywords
+                                      for (value present) = (multiple-value-list
+                                                             (gethash (kebab->snake key) arguments))
+                                      when present append (list key value)))))))
+            registry)))
+    (install "list_clusters" #'cartulary.engine:list-clusters nil :layer-kind)
+    (install "create_cluster" #'cartulary.engine:create-cluster nil
+             :id :description :layer-kind :prefix :imports :profile :cq-packs :allow-draft-imports)
+    (install "resolve_entity" #'cartulary.engine:resolve-entity '("cluster" "name")
+             :aliases :type :limit)
+    (install "define_type" #'cartulary.engine:define-type '("cluster" "type")
+             :parent-type :meta-kind :expected-predicates)
+    (install "tell" #'tell '("cluster" "facts")
+             :entities :source-ref :source-anchor-keys :confidence :on-conflict)
+    (install "untell" #'untell '("cluster" "fact_id") :reason)
+    (install "ask" #'ask '("cluster" "pattern") :include-inferred :include-subtypes :include-retracted :limit)
+    (install "list_all" #'list-all '("cluster" "type") :include-subtypes :only-incomplete)
+    (install "get_frontier" #'get-frontier '("cluster"))
+    (install "get_gaps" #'get-gaps '("cluster") :target :kinds)
+    (install "explain" #'explain '("cluster" "fact_id"))
+    (install "get_review_feed" #'cartulary.engine:get-review-feed nil :since :cluster :limit))
+  registry)
+
+(export 'register-baseline-handlers)
+
+;; RUN-GATEWAY passes the KB as the acceptor context and uses the default registry.
+;; GET /api/review-feed invokes the same tool. Export uses the acceptor's backend.
+(register-baseline-handlers *tool-handlers* nil)
