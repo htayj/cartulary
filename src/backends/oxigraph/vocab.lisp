@@ -3,6 +3,35 @@
 (defparameter +iri-scheme+ (ppcre:create-scanner "^[A-Za-z][A-Za-z0-9+.-]*:"))
 (defparameter +bad-percent+ (ppcre:create-scanner "%(?![A-Fa-f0-9]{2})"))
 
+(defun unicode-scalar (n)
+  (unless (and (<= 0 n #x10ffff) (not (<= #xd800 n #xdfff)))
+    (error "Invalid Unicode scalar U+~X" n))
+  (code-char n))
+
+(defun pn-base-p (c)
+  (and c (let ((n (char-code c)))
+           (or (<= 65 n 90) (<= 97 n 122) (<= #xc0 n #xd6) (<= #xd8 n #xf6)
+               (<= #xf8 n #x2ff) (<= #x370 n #x37d) (<= #x37f n #x1fff)
+               (<= #x200c n #x200d) (<= #x2070 n #x218f) (<= #x2c00 n #x2fef)
+               (<= #x3001 n #xd7ff) (<= #xf900 n #xfdcf) (<= #xfdf0 n #xfffd)
+               (<= #x10000 n #xeffff)))))
+
+(defun blank-char-p (c &optional first)
+  (and c (or (pn-base-p c) (char= c #\_) (char<= #\0 c #\9)
+             (and (not first)
+                  (or (find c "-.") (= (char-code c) #xb7)
+                      (<= #x300 (char-code c) #x36f) (<= #x203f (char-code c) #x2040))))))
+
+;; RFC 5646 language, extlang, script, region, variants, extensions, and
+;; private-use (including the grandfathered tags), with RDF 1.2 base direction.
+(defparameter +lang-tag+
+  (ppcre:create-scanner
+   (cat "^(?i:(?:[a-z]{2,3}(?:-[a-z]{3}){0,3}|[a-z]{4,8})"
+        "(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?(?:-[a-z0-9]{5,8}|-[0-9][a-z0-9]{3})*"
+        "(?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*(?:-x(?:-[a-z0-9]{1,8})+)?"
+        "|x(?:-[a-z0-9]{1,8})+|en-gb-oed|i-(?:ami|bnn|default|enochian|hak|klingon|"
+        "lux|mingo|navajo|pwn|tao|tay|tsu)|sgn-(?:be-fr|be-nl|ch-de))(?:--(?:ltr|rtl))?$")))
+
 (defun parse-n-quads (input &optional default-graph)
   "Parse RDF 1.2 N-Quads, returning (graph subject predicate object) lists.
 DEFAULT-GRAPH supplies the implicit name for a Graph Store graph response."
