@@ -1,0 +1,66 @@
+[data-view="hierarchy"] .hierview{display:flex;flex-direction:column;gap:6px}
+[data-view="hierarchy"] .hcontrols{gap:6px;margin-bottom:2px}
+[data-view="hierarchy"] .hcontrols input[type=search]{width:150px}
+[data-view="hierarchy"] .hpred,[data-view="hierarchy"] .hopts{display:inline-flex;gap:6px;align-items:center;font-size:12px}
+[data-view="hierarchy"] .hstatus{font-size:12px;font-family:var(--mono)}
+[data-view="hierarchy"] .hstage{position:relative}
+[data-view="hierarchy"] .hsvg{display:block;width:100%;height:calc(100vh - 270px);min-height:340px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);touch-action:none;user-select:none;cursor:grab}
+[data-view="hierarchy"] .hsvg.panning{cursor:grabbing}
+[data-view="hierarchy"] .hempty{position:absolute;top:40%;left:0;right:0;text-align:center;padding:0 20px}
+[data-view="hierarchy"] .hempty[hidden]{display:none}
+[data-view="hierarchy"] .hdetail{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-height:30px;padding:4px 8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--card);font-size:13px}
+[data-view="hierarchy"] .hsum{color:var(--mut);font-style:italic;max-width:520px}
+[data-view="hierarchy"] .hbox{cursor:pointer;outline:none}
+[data-view="hierarchy"] .hrect{fill:var(--card);stroke:var(--meta-general);stroke-width:1.3}
+[data-view="hierarchy"] .m-concept .hrect{stroke:var(--meta-concept)}
+[data-view="hierarchy"] .m-relation .hrect{stroke:var(--meta-relation)}
+[data-view="hierarchy"] .m-invariant .hrect{stroke:var(--meta-invariant)}
+[data-view="hierarchy"] .m-operation .hrect{stroke:var(--meta-operation)}
+[data-view="hierarchy"] .m-stub .hrect{stroke:var(--meta-stub);stroke-dasharray:3 2}
+[data-view="hierarchy"] .m-type .hrect{fill:var(--code);stroke:var(--fg)}
+[data-view="hierarchy"] .hbox.op .hrect{fill:var(--sel);stroke:var(--acc)}
+[data-view="hierarchy"] .hbox.op.stale .hrect{stroke:var(--warn);stroke-width:2}
+[data-view="hierarchy"] .hbox.imported .hrect{stroke-dasharray:4 2}
+[data-view="hierarchy"] .hbox.ghost{opacity:.45}
+[data-view="hierarchy"] .hbox.dup .hrect{stroke-dasharray:2 2;fill:var(--bg)}
+[data-view="hierarchy"] .hbox.shared .hrect{stroke-width:2.2}
+[data-view="hierarchy"] .hlabel{font:12px var(--sans);fill:var(--fg);pointer-events:none}
+[data-view="hierarchy"] .m-type .hlabel{font-family:var(--mono)}
+[data-view="hierarchy"] .hbadge{font:11px var(--sans);fill:var(--acc);pointer-events:none}
+[data-view="hierarchy"] .hbox:hover .hrect,[data-view="hierarchy"] .hbox:focus .hrect{fill:var(--sel)}
+[data-view="hierarchy"] .hn.selected .hrect{stroke-width:3;stroke:var(--fg)}
+[data-view="hierarchy"] .hn.focus .hrect{fill:var(--hl)}
+[data-view="hierarchy"] .hn.dim,[data-view="hierarchy"] .he.dim,[data-view="hierarchy"] .h-elabels.dim{opacity:.15}
+[data-view="hierarchy"] .hbox.acceptable .hrect{stroke:var(--warn);stroke-width:3}
+[data-view="hierarchy"] .htoggle,[data-view="hierarchy"] .hplus{cursor:pointer;outline:none}
+[data-view="hierarchy"] .htoggle circle{fill:var(--card);stroke:var(--mut);stroke-width:1}
+[data-view="hierarchy"] .htoggle text{font:bold 11px var(--mono);fill:var(--mut);pointer-events:none}
+[data-view="hierarchy"] .htoggle:hover circle,[data-view="hierarchy"] .htoggle:focus circle{stroke:var(--acc);stroke-width:2}
+[data-view="hierarchy"] .hplus circle{fill:var(--acc);stroke:none}
+[data-view="hierarchy"] .hplus text{font:bold 12px var(--mono);fill:var(--card);pointer-events:none}
+[data-view="hierarchy"] .hplus:hover circle,[data-view="hierarchy"] .hplus:focus circle{fill:var(--ok)}
+[data-view="hierarchy"] .he{fill:none;stroke:var(--mut);stroke-width:1.2;opacity:.8}
+[data-view="hierarchy"] .he:hover,[data-view="hierarchy"] .he:focus{stroke:var(--fg);stroke-width:2.2;opacity:1;outline:none}
+[data-view="hierarchy"] .he.align{stroke:var(--acc);stroke-dasharray:6 3}
+[data-view="hierarchy"] .he.schema{stroke-dasharray:2 3}
+[data-view="hierarchy"] .he.ghost{opacity:.35;stroke-dasharray:3 4}
+[data-view="hierarchy"] .he.back{stroke:var(--warn)}
+[data-view="hierarchy"] .he.pending{stroke:var(--warn);stroke-dasharray:5 3;stroke-width:1.8}
+[data-view="hierarchy"] .he.retracting{opacity:.35}
+[data-view="hierarchy"] .arrowhead{fill:var(--mut)}
+[data-view="hierarchy"] .helabel{font:10px var(--mono);fill:var(--mut);paint-order:stroke;stroke:var(--card);stroke-width:3px;pointer-events:none}
+html[data-theme=genera] [data-view="hierarchy"] .hsvg,html[data-theme=genera] [data-view="hierarchy"] .hdetail{border:1px solid #000;border-radius:0;background:#fff}
+html[data-theme=genera] [data-view="hierarchy"] .hrect{fill:#fff;stroke:#000;stroke-width:1}
+html[data-theme=genera] [data-view="hierarchy"] .hbox.op .hrect,html[data-theme=genera] [data-view="hierarchy"] .m-type .hrect{fill:#eee;stroke:#000}
+html[data-theme=genera] [data-view="hierarchy"] .hn.selected .hrect{fill:#000;stroke:#000}
+html[data-theme=genera] [data-view="hierarchy"] .hn.selected .hlabel{fill:#fff}
+html[data-theme=genera] [data-view="hierarchy"] .hn.focus .hrect{stroke-width:3}
+html[data-theme=genera] [data-view="hierarchy"] .hbox:hover .hrect,html[data-theme=genera] [data-view="hierarchy"] .hbox:focus .hrect{fill:#fff;stroke-width:2.5}
+html[data-theme=genera] [data-view="hierarchy"] .hlabel,html[data-theme=genera] [data-view="hierarchy"] .hbadge{fill:#000;font-family:var(--mono)}
+html[data-theme=genera] [data-view="hierarchy"] .he,html[data-theme=genera] [data-view="hierarchy"] .he.align,html[data-theme=genera] [data-view="hierarchy"] .he.back,html[data-theme=genera] [data-view="hierarchy"] .he.pending{stroke:#000}
+html[data-theme=genera] [data-view="hierarchy"] .arrowhead{fill:#000}
+html[data-theme=genera] [data-view="hierarchy"] .htoggle circle{stroke:#000}
+html[data-theme=genera] [data-view="hierarchy"] .htoggle text{fill:#000}
+html[data-theme=genera] [data-view="hierarchy"] .hplus circle{fill:#000}
+html[data-theme=genera] [data-view="hierarchy"] .hplus text{fill:#fff}
+html[data-theme=genera] [data-view="hierarchy"] .helabel{fill:#000;stroke:#fff}

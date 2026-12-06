@@ -1,0 +1,200 @@
+'use strict';
+Cart.lib = Cart.lib || {};
+var L = Cart.lib.layout = Cart.lib.layout || {};
+
+// Mirrors jtms-from-snapshot, relabel and retract-node in src/jtms/jtms.lisp.
+
+function uniq(xs) {
+  var seen = {}, out = [];
+  (xs || []).forEach(function (x) { if (!seen[x]) { seen[x] = 1; out.push(x); } });
+  return out;
+}
+
+function build(model, opts) {
+  opts = opts || {};
+  var nodes = new Map(), links = [];
+  function ensure(id) {
+    var n = nodes.get(id);
+    if (!n) nodes.set(id, n = {id: id, fact: null, links: [], cons: [], retracted: false});
+    return n;
+  }
+  function addLink(consequent, antecedents, info) {
+    var c = ensure(consequent);
+    var link = {index: links.length, id: info.id || null, consequent: consequent, antecedents: uniq(antecedents),
+      support: info.support || null, rule: info.rule || null, just: info.just || null, implicit: !!info.implicit,
+      enabled: info.enabled !== false};
+    link.antecedents.forEach(function (a) { ensure(a).cons.push(link); });
+    c.links.push(link);
+    links.push(link);
+    return link;
+  }
+  model.facts.forEach(function (f) { ensure(f.id).fact = f; });
+  model.justsByFact.forEach(function (js) {
+    js.forEach(function (j) { addLink(j.fact_id, j.antecedents || [], {id: j.id, support: j.support, rule: j.rule_name, just: j}); });
+  });
+  nodes.forEach(function (n) {
+    if (n.fact && !n.links.length) addLink(n.id, [], {support: 'source', implicit: true});
+  });
+  nodes.forEach(function (n) {
+    if (n.id.indexOf('gate:') !== 0 || n.links.length) return;
+    var gate = opts.gate ? opts.gate(n.id.slice(5)) : undefined;
+    if (gate !== undefined) addLink(n.id, [], {support: 'gate', enabled: !!gate});
+  });
+  nodes.forEach(function (n) {
+    var f = n.fact;
+    if (f && f.status === 'retracted' && (!f.retraction_cause || f.retraction_cause === f.id)) n.retracted = true;
+  });
+  return {nodes: nodes, links: links};
+}
+
+function label(net, extra) {
+  extra = extra || new Set();
+  var count = new Int32Array(net.links.length);
+  var enabled = new Uint8Array(net.links.length);
+  var stack = [];
+  net.links.forEach(function (l, i) {
+    var c = net.nodes.get(l.consequent);
+    enabled[i] = l.enabled && !c.retracted && !extra.has(l.consequent) ? 1 : 0;
+    count[i] = l.antecedents.length;
+    if (enabled[i] && !count[i]) stack.push(l);
+  });
+  var inSet = new Set(), support = new Map();
+  while (stack.length) {
+    var link = stack.pop();
+    var id = link.consequent;
+    if (inSet.has(id)) continue;
+    inSet.add(id);
+    support.set(id, link);
+    net.nodes.get(id).cons.forEach(function (cl) {
+      if (--count[cl.index] === 0 && enabled[cl.index]) stack.push(cl);
+    });
+  }
+  return {in: inSet, support: support, extra: extra};
+}
+
+function isFact(net, id) { var n = net.nodes.get(id); return !!(n && n.fact); }
+
+function supportClosure(lab, ids, limit) {
+  var nodesOut = new Set(), linksOut = new Set(), queue = ids.slice();
+  limit = limit || 400;
+  while (queue.length && nodesOut.size < limit) {
+    var id = queue.shift();
+    if (nodesOut.has(id)) continue;
+    nodesOut.add(id);
+    var l = lab.support.get(id);
+    if (!l) continue;
+    linksOut.add(l);
+    l.antecedents.forEach(function (a) { if (!nodesOut.has(a)) queue.push(a); });
+  }
+  return {nodes: nodesOut, links: linksOut};
+}
+
+function simulate(net, retractIds, baseline) {
+  var direct = uniq(retractIds).filter(function (id) { return net.nodes.has(id); });
+  var directSet = new Set(direct);
+  var base = baseline || label(net);
+  var after = direct.length ? label(net, directSet) : base;
+  var cascaded = [], survivors = [], lost = new Map();
+  net.nodes.forEach(function (n, id) {
+    if (!n.fact || directSet.has(id)) return;
+    if (base.in.has(id) && !after.in.has(id)) cascaded.push(id);
+  });
+  var outSet = new Set(direct.concat(cascaded));
+  net.nodes.forEach(function (n, id) {
+    if (!n.fact || directSet.has(id) || !after.in.has(id)) return;
+    var dead = n.links.filter(function (l) { return l.antecedents.some(function (a) { return outSet.has(a); }); });
+    if (dead.length) { survivors.push(id); lost.set(id, dead); }
+  });
+  cascaded.sort(); survivors.sort();
+  var cascadedSet = new Set(cascaded), survivorSet = new Set(survivors);
+  var backup = supportClosure(after, survivors, 600);
+  return {
+    direct: direct, cascaded: cascaded, survivors: survivors, base: base, after: after, lost: lost,
+    backupNodes: backup.nodes, backupLinks: backup.links,
+    state: function (id) {
+      if (directSet.has(id)) return 'retracted';
+      if (cascadedSet.has(id)) return 'cascaded';
+      if (survivorSet.has(id)) return 'survives';
+      if (!net.nodes.has(id)) return 'unknown';
+      return after.in.has(id) ? 'in' : 'out';
+    }
+  };
+}
+
+function upstream(net, id, depth, limit) {
+  var nodesOut = new Map(), linksOut = new Set(), frontier = [id];
+  limit = limit || 300;
+  nodesOut.set(id, 0);
+  for (var d = 0; d < depth && frontier.length; d++) {
+    var next = [];
+    frontier.forEach(function (fid) {
+      var n = net.nodes.get(fid);
+      if (!n) return;
+      n.links.forEach(function (l) {
+        if (nodesOut.size >= limit) return;
+        linksOut.add(l);
+        l.antecedents.forEach(function (a) {
+          if (!nodesOut.has(a) && nodesOut.size < limit) { nodesOut.set(a, d + 1); next.push(a); }
+        });
+      });
+    });
+    frontier = next;
+  }
+  return {nodes: nodesOut, links: linksOut, truncated: nodesOut.size >= limit};
+}
+
+function downstream(net, id, depth, limit) {
+  var nodesOut = new Map(), linksOut = new Set(), frontier = [id];
+  limit = limit || 300;
+  nodesOut.set(id, 0);
+  for (var d = 0; d < depth && frontier.length; d++) {
+    var next = [];
+    frontier.forEach(function (fid) {
+      var n = net.nodes.get(fid);
+      if (!n) return;
+      n.cons.forEach(function (l) {
+        if (nodesOut.size >= limit) return;
+        linksOut.add(l);
+        if (!nodesOut.has(l.consequent)) { nodesOut.set(l.consequent, d + 1); next.push(l.consequent); }
+      });
+    });
+    frontier = next;
+  }
+  return {nodes: nodesOut, links: linksOut, truncated: nodesOut.size >= limit};
+}
+
+function whyTree(net, lab, id, depth, seen) {
+  seen = seen || new Set();
+  var n = net.nodes.get(id);
+  var shared = seen.has(id);
+  seen.add(id);
+  var link = lab.support.get(id) || (n ? n.links.filter(function (l) { return l.enabled; })[0] || n.links[0] : null) || null;
+  return {
+    id: id, fact: n ? n.fact : null, in: lab.in.has(id), link: link, shared: shared,
+    alternatives: n ? n.links.length : 0,
+    children: !shared && link && depth > 0 ? link.antecedents.map(function (a) { return whyTree(net, lab, a, depth - 1, seen); }) : []
+  };
+}
+
+function statusLabel(f) {
+  if (!f) return 'OUT';
+  switch (f.status) {
+    case 'active': case 'human-verified': return 'IN';
+    case 'disputed': return 'DISPUTED';
+    case 'blocked': return 'BLOCKED';
+    default: return 'OUT';
+  }
+}
+
+function sameSet(a, b) {
+  var A = new Set(a), B = new Set(b);
+  var missing = [], extra = [];
+  A.forEach(function (x) { if (!B.has(x)) missing.push(x); });
+  B.forEach(function (x) { if (!A.has(x)) extra.push(x); });
+  return {equal: !missing.length && !extra.length, missing: missing.sort(), extra: extra.sort()};
+}
+
+L.jtms = {
+  build: build, label: label, simulate: simulate, upstream: upstream, downstream: downstream,
+  whyTree: whyTree, supportClosure: supportClosure, statusLabel: statusLabel, compare: sameSet, isFact: isFact
+};
