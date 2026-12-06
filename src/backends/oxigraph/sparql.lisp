@@ -291,8 +291,8 @@
     (length rows)))
 
 (defmethod load-entity-vectors ((backend oxigraph-backend) cluster-id model)
-  (let* ((query (format nil "PREFIX cy: <urn:cartulary:v:> SELECT ?e ?v WHERE {
-                              GRAPH <~A> { ?row cy:entity ?e ; cy:embeddingModel ~A ; cy:embedding ?v }
+  (let* ((query (format nil "PREFIX cy: <urn:cartulary:v:> SELECT ?e ?v ?hash WHERE {
+                              GRAPH <~A> { ?row cy:entity ?e ; cy:embeddingModel ~A ; cy:embedding ?v ; cy:textHash ?hash }
                             } ORDER BY ?e" (vec-graph (check-cluster-id cluster-id)) (term-text (literal model))))
          (rows (gethash "bindings" (gethash "results" (parse-json (query-store backend query)))))
          (matrix (make-array (* 384 (length rows)) :element-type 'single-float)))
@@ -300,4 +300,5 @@
      (loop for row across rows for offset from 0 by 384
            do (unpack-vector (gethash "value" (gethash "v" row)) matrix offset)
            collect (strip-prefix "urn:cartulary:e:" (gethash "value" (gethash "e" row))))
-     matrix)))
+     matrix
+     (map 'simple-vector (lambda (row) (gethash "value" (gethash "hash" row))) rows))))

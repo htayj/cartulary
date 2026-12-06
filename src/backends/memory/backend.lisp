@@ -319,9 +319,9 @@ commit is all-or-nothing under one lock."))
     (let* ((table (gethash (list cluster-id model) (backend-vectors backend)))
            (rows (when table
                    (sort (loop for qid being the hash-keys of table using (hash-value entry)
-                               collect (list qid (second entry)))
+                               collect (list qid (second entry) (copy-seq (first entry))))
                          #'string< :key #'first))))
-      (values (mapcar #'first rows) (pack-vector-rows rows)))))
+      (values (mapcar #'first rows) (pack-vector-rows rows) (map 'simple-vector #'third rows)))))
 
 (defun entity-vector-text-hashes (backend cluster-id model)
   "Alist (qid . text-hash) of the stored vectors, sorted by QID."

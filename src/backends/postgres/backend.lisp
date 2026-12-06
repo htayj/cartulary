@@ -209,10 +209,10 @@ and explicit initargs override the connection settings."
 
 (defmethod load-entity-vectors ((backend postgres-backend) cluster-id model)
   (with-backend (backend)
-    (let* ((rows (pg:query "SELECT qid, embedding::real[] FROM entity_vectors
+    (let* ((rows (pg:query "SELECT qid, embedding::real[], text_hash FROM entity_vectors
                             WHERE cluster_id = $1 AND model = $2 ORDER BY qid" cluster-id model))
            (matrix (make-array (* 384 (length rows)) :element-type 'single-float))
            (qids (loop for (qid embedding) in rows for offset from 0 by 384
                        do (replace matrix embedding :start1 offset)
                        collect qid)))
-      (values qids matrix))))
+      (values qids matrix (map 'simple-vector #'third rows)))))
