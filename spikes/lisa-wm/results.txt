@@ -1,0 +1,185 @@
+=== 5a. package locks around loading LISA
+SBCL 2.6.8, internal-time-units-per-second 1000000
+before loading lisa: (:CL T :CL-USER NIL)
+asdf:load-system lisa: 407.0 ms
+after loading lisa:  (:CL NIL :CL-USER NIL)
+[PASS] lisa load leaves :common-lisp unlocked (re-lock is required)
+[PASS] lisa load leaves :cl-user unlocked
+[PASS] lisa-lisp package exists
+[PASS] lock-package :common-lisp + :cl-user succeed after load -- (:CL T :CL-USER T)
+[PASS] lock enforced: intern new symbol in COMMON-LISP signals
+WARNING: redefining COMMON-LISP:CAR in DEFUN
+[PASS] lock enforced: redefining cl:car signals
+[PASS] lock enforced: intern new symbol in CL-USER signals
+[PASS] lock-package is idempotent
+=== 5b. define rules in cartulary.rules with CL and CL-USER locked
+[PASS] cartulary.rules uses lisa-lisp
+[PASS] assert in cartulary.rules is lisa:assert (shadowed)
+[PASS] cl:assert still reachable by qualification
+[PASS] 14 templates defined as CLOS classes
+template slot counts (direct, own): entity:10 triple:11 schema-card:11 anchor:10 cq-status:10 synth-import:10 alignment:10 derivation:10 derivation-input:10 profile-weight:10 effective-invariant:10 effective-relation:10 conflict-resolution:10 finding:10
+[PASS] every template has >= 10 slots
+=== 3. rules with not/test produce the oracle's findings
+records 975, rules fired 167, oracle findings 167, by kind ((":FRONTIER-STUB"
+                                                             . 124)
+                                                            (":INVARIANT-CONFLICT"
+                                                             . 3)
+                                                            (":MISSING-EXPECTED-FACET"
+                                                             . 25)
+                                                            (":SINGLE-VALUED-CONTRADICTION"
+                                                             . 4)
+                                                            (":UNACCOUNTED-SOURCE-ENTITY"
+                                                             . 11))
+[PASS] five rule kinds all produce findings on the fixture
+[PASS] LISA findings == plain-CL oracle (1k) -- lisa 167 vs oracle 167
+=== 1. two engines in one image
+[PASS] both engines get the 5 rules -- 5 / 5
+[PASS] distinct engine objects
+[PASS] B working memory untouched by loading A -- A has 975 facts, B has 0
+[PASS] running B with empty WM fires nothing
+[PASS] A findings == oracle(A)
+[PASS] B findings == oracle(B)
+[PASS] A findings never mention cluster beta
+[PASS] B findings never mention cluster alpha
+[PASS] retracting every triple in A leaves B's WM size unchanged
+[PASS] rule added to A is absent from B
+[PASS] only-in-a fires 7 times in A and never in B
+[PASS] interleaved asserts into A and B, runs in opposite order: both match oracle
+[PASS] 4 threads, one private engine each, concurrent load+run, all match oracle -- (T T T T)
+=== 2. templates and plain CLOS classes with 10+ slots
+[PASS] template class instances are standard-objects
+[PASS] template slot count (own slots incl. inherited) >= 10
+[PASS] plain defclass (10 slots) asserted via assert-instance matches a rule -- (1 10)
+=== 4. rule-set LINEAR, target 100: 118 facts, 40 reps
+  (warm-up rep: fired 4, findings 4)
+  engine build+rules     p50      6.00 ms   p95      8.00 ms   min      4.00   max      8.00   (n=40)
+  assert facts (load)    p50      2.00 ms   p95      2.00 ms   min      1.00   max      2.00   (n=40)
+  run (fire rules)       p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=40)
+  TOTAL build+load+run   p50      8.00 ms   p95      9.00 ms   min      6.00   max     10.00   (n=40)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=40)
+  consed per rep: median 4.4 MB
+=== 4. rule-set LINEAR, target 500: 491 facts, 40 reps
+  (warm-up rep: fired 70, findings 70)
+  engine build+rules     p50      6.00 ms   p95      7.00 ms   min      5.00   max      8.00   (n=40)
+  assert facts (load)    p50      6.00 ms   p95      7.00 ms   min      5.00   max      8.00   (n=40)
+  run (fire rules)       p50      1.00 ms   p95      1.00 ms   min      0.00   max      1.00   (n=40)
+  TOTAL build+load+run   p50     13.00 ms   p95     15.00 ms   min     11.00   max     16.00   (n=40)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=40)
+  consed per rep: median 9.7 MB
+=== 4. rule-set LINEAR, target 1000: 975 facts, 40 reps
+  (warm-up rep: fired 167, findings 167)
+  engine build+rules     p50      6.00 ms   p95      7.00 ms   min      5.00   max      7.00   (n=40)
+  assert facts (load)    p50      9.00 ms   p95     12.00 ms   min      9.00   max     12.00   (n=40)
+  run (fire rules)       p50      2.00 ms   p95      2.00 ms   min      1.00   max      3.00   (n=40)
+  TOTAL build+load+run   p50     16.00 ms   p95     20.00 ms   min     15.00   max     21.00   (n=40)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=40)
+  consed per rep: median 16.0 MB
+=== 4. rule-set LINEAR, target 2000: 1950 facts, 20 reps
+  (warm-up rep: fired 333, findings 333)
+  engine build+rules     p50      6.00 ms   p95      7.00 ms   min      5.00   max      7.00   (n=20)
+  assert facts (load)    p50     25.00 ms   p95     27.00 ms   min     21.00   max     29.00   (n=20)
+  run (fire rules)       p50      5.00 ms   p95      6.00 ms   min      4.00   max      7.00   (n=20)
+  TOTAL build+load+run   p50     37.00 ms   p95     40.00 ms   min     30.00   max     40.00   (n=20)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=20)
+  consed per rep: median 29.5 MB
+=== 4. rule-set LINEAR, target 4000: 3891 facts, 20 reps
+  (warm-up rep: fired 607, findings 607)
+  engine build+rules     p50      6.00 ms   p95      8.00 ms   min      5.00   max      8.00   (n=20)
+  assert facts (load)    p50     60.00 ms   p95     65.00 ms   min     52.00   max     65.00   (n=20)
+  run (fire rules)       p50     12.00 ms   p95     14.00 ms   min     10.00   max     14.00   (n=20)
+  TOTAL build+load+run   p50     77.00 ms   p95     84.00 ms   min     69.00   max     87.00   (n=20)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=20)
+  consed per rep: median 56.2 MB
+=== 4. rule-set LINEAR, target 10000: 9723 facts, 10 reps
+  (warm-up rep: fired 1865, findings 1865)
+  engine build+rules     p50      7.00 ms   p95      7.00 ms   min      5.00   max      7.00   (n=10)
+  assert facts (load)    p50    282.00 ms   p95    318.00 ms   min    248.00   max    318.00   (n=10)
+  run (fire rules)       p50     83.00 ms   p95    101.00 ms   min     74.00   max    101.00   (n=10)
+  TOTAL build+load+run   p50    376.00 ms   p95    414.00 ms   min    333.00   max    414.00   (n=10)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=10)
+  consed per rep: median 149.4 MB
+=== 4. rule-set ALL, target 100: 118 facts, 30 reps
+  (warm-up rep: fired 4, findings 4)
+  engine build+rules     p50      6.00 ms   p95      7.00 ms   min      6.00   max      7.00   (n=30)
+  assert facts (load)    p50      2.00 ms   p95      2.00 ms   min      1.00   max      3.00   (n=30)
+  run (fire rules)       p50      0.00 ms   p95      1.00 ms   min      0.00   max      1.00   (n=30)
+  TOTAL build+load+run   p50      8.00 ms   p95      9.00 ms   min      7.00   max      9.00   (n=30)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=30)
+  consed per rep: median 4.4 MB
+=== 4. rule-set ALL, target 500: 491 facts, 30 reps
+  (warm-up rep: fired 70, findings 70)
+  engine build+rules     p50      7.00 ms   p95      8.00 ms   min      6.00   max      9.00   (n=30)
+  assert facts (load)    p50     21.00 ms   p95     26.00 ms   min     18.00   max     26.00   (n=30)
+  run (fire rules)       p50      1.00 ms   p95      1.00 ms   min      0.00   max      1.00   (n=30)
+  TOTAL build+load+run   p50     29.00 ms   p95     34.00 ms   min     25.00   max     36.00   (n=30)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=30)
+  consed per rep: median 10.9 MB
+=== 4. rule-set ALL, target 1000: 975 facts, 30 reps
+  (warm-up rep: fired 167, findings 167)
+  engine build+rules     p50      7.00 ms   p95      9.00 ms   min      6.00   max      9.00   (n=30)
+  assert facts (load)    p50     71.00 ms   p95     90.00 ms   min     64.00   max     92.00   (n=30)
+  run (fire rules)       p50      2.00 ms   p95      3.00 ms   min      1.00   max      3.00   (n=30)
+  TOTAL build+load+run   p50     82.00 ms   p95    100.00 ms   min     72.00   max    104.00   (n=30)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=30)
+  consed per rep: median 20.9 MB
+=== 4. rule-set ALL, target 2000: 1950 facts, 10 reps
+  (warm-up rep: fired 333, findings 333)
+  engine build+rules     p50      6.00 ms   p95     11.00 ms   min      6.00   max     11.00   (n=10)
+  assert facts (load)    p50    273.00 ms   p95    296.00 ms   min    265.00   max    296.00   (n=10)
+  run (fire rules)       p50      5.00 ms   p95      5.00 ms   min      4.00   max      5.00   (n=10)
+  TOTAL build+load+run   p50    285.00 ms   p95    306.00 ms   min    276.00   max    306.00   (n=10)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=10)
+  consed per rep: median 50.2 MB
+=== 4. rule-set ALL, target 4000: 3891 facts, 5 reps
+  (warm-up rep: fired 607, findings 607)
+  engine build+rules     p50      7.00 ms   p95      9.00 ms   min      6.00   max      9.00   (n=5)
+  assert facts (load)    p50   1157.99 ms   p95   1257.99 ms   min   1095.99   max   1257.99   (n=5)
+  run (fire rules)       p50     16.00 ms   p95     18.00 ms   min     14.00   max     18.00   (n=5)
+  TOTAL build+load+run   p50   1182.99 ms   p95   1279.99 ms   min   1116.99   max   1279.99   (n=5)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=5)
+  consed per rep: median 140.9 MB
+=== 4. rule-set ALL, target 10000: 9723 facts, 3 reps
+  (warm-up rep: fired 1865, findings 1865)
+  engine build+rules     p50      6.00 ms   p95      7.00 ms   min      5.00   max      7.00   (n=3)
+  assert facts (load)    p50   8702.94 ms   p95   8907.94 ms   min   8118.95   max   8907.94   (n=3)
+  run (fire rules)       p50     98.00 ms   p95    107.00 ms   min     82.00   max    107.00   (n=3)
+  TOTAL build+load+run   p50   8815.94 ms   p95   8996.94 ms   min   8221.95   max   8996.94   (n=3)
+    of which GC time     p50    107.05 ms   p95    117.81 ms   min     92.87   max    117.81   (n=3)
+  consed per rep: median 714.4 MB
+=== 4. rule-set LINEAR, 1,000 ENTITIES: 5935 facts, 15 reps
+  (warm-up rep: fired 1000, findings 1000)
+  engine build+rules     p50      6.00 ms   p95      8.00 ms   min      6.00   max      8.00   (n=15)
+  assert facts (load)    p50    125.00 ms   p95    159.00 ms   min    114.00   max    159.00   (n=15)
+  run (fire rules)       p50     35.00 ms   p95     55.00 ms   min     32.00   max     55.00   (n=15)
+  TOTAL build+load+run   p50    163.00 ms   p95    212.00 ms   min    152.00   max    212.00   (n=15)
+    of which GC time     p50      0.00 ms   p95      0.00 ms   min      0.00   max      0.00   (n=15)
+  consed per rep: median 87.2 MB
+=== 4. rule-set ALL, 1,000 ENTITIES: 5935 facts, 3 reps
+  (warm-up rep: fired 1000, findings 1000)
+  engine build+rules     p50      6.00 ms   p95      9.00 ms   min      6.00   max      9.00   (n=3)
+  assert facts (load)    p50   2824.98 ms   p95   3191.98 ms   min   2679.98   max   3191.98   (n=3)
+  run (fire rules)       p50     34.00 ms   p95     39.00 ms   min     31.00   max     39.00   (n=3)
+  TOTAL build+load+run   p50   2869.98 ms   p95   3231.98 ms   min   2719.98   max   3231.98   (n=3)
+    of which GC time     p50     22.52 ms   p95     27.65 ms   min     19.15   max     27.65   (n=3)
+  consed per rep: median 290.3 MB
+[rule-set LINEAR]
+=== 4b. incremental: 1k loaded engine, tell 10 triples + run
+  tell10+run             p50      0.00 ms   p95      1.00 ms   min      0.00   max      1.00   (n=50)
+=== 4b. incremental: 10k loaded engine, tell 10 triples + run
+  tell10+run             p50      0.00 ms   p95      1.00 ms   min      0.00   max      1.00   (n=20)
+[rule-set ALL]
+=== 4b. incremental: 1k loaded engine, tell 10 triples + run
+  tell10+run             p50      1.00 ms   p95      2.00 ms   min      1.00   max      2.00   (n=50)
+=== 4b. incremental: 10k loaded engine, tell 10 triples + run
+  tell10+run             p50     16.00 ms   p95     28.00 ms   min     11.00   max     28.00   (n=3)
+[PASS] 10k findings == plain-CL oracle (rule-set LINEAR)
+[PASS] 10k findings == plain-CL oracle (rule-set ALL)
+[PASS] linear rule set matches oracle at 1k (seed 7)
+=== 4c. baseline: plain-CL oracle over the same records
+  plain CL 1k            p50      2.00 ms   p95      3.00 ms   min      2.00   max      3.00   (n=20)
+  plain CL 10k           p50     40.00 ms   p95     51.00 ms   min     38.00   max     51.00   (n=10)
+=== 5c. locks still held after the whole run
+[PASS] COMMON-LISP and CL-USER still locked after define+load+run -- (:CL T :CL-USER T)
+[PASS] no symbols were interned into CL-USER by the run
+=== summary
+36 checks, 0 failed
