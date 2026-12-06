@@ -48,7 +48,33 @@
       (fiveam:is (not (search "innerHTML" text)))
       (fiveam:is (not (ppcre:scan "(?i)(src|href)=[\"']?https?://" text)))
       (fiveam:is (not (search "//cdn" text))))
+    (multiple-value-bind (text status headers) (raw-get "/ui" :method :head)
+      (fiveam:is (= 200 status))
+      (fiveam:is (equal "" text))
+      (fiveam:is (equal "text/html; charset=utf-8" (gethash "content-type" headers))))
     (wire-request "/ui" :method :post :status 405)))
+
+(fiveam:test allowed-origins-env-and-lan-post
+  (fiveam:is (equal '("http://192.168.7.152:7070" "https://cartulary.internal")
+                    (gw::parse-allowed-origins " http://192.168.7.152:7070 , https://cartulary.internal ")))
+  (fiveam:is (null (gw::parse-allowed-origins "   ")))
+  (signals-validation ("CARTULARY_ALLOWED_ORIGINS")
+    (gw::parse-allowed-origins "http://192.168.7.152:7070/ui"))
+  (let* ((backend (cartulary.memory:make-memory-backend))
+         (kb (cartulary.engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+    (backend-open backend)
+    (unwind-protect
+         (let* ((server (gw:start-server :port 0 :context kb :backend backend
+                                         :cluster-origins '("http://192.168.7.152:7070")))
+                (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
+           (unwind-protect
+                (progn
+                  (wire-request "/api/tools/list_clusters?mode=general" :body (json-object)
+                                :headers '(("Origin" . "http://192.168.7.152:7070")) :status 200)
+                  (wire-request "/api/tools/list_clusters?mode=general" :body (json-object)
+                                :headers '(("Origin" . "http://evil.example")) :status 403))
+             (gw:stop-server server)))
+      (backend-close backend))))
 
 (fiveam:test ui-backing-routes-are-live
   (with-ui-server

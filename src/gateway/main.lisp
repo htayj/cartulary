@@ -61,9 +61,32 @@
         (invalid "CARTULARY_PORT" "Expected an integer from 0 to 65535."))
       port)))
 
+(defun parse-allowed-origins (value)
+  "Parse a comma-separated list of exact HTTP(S) origins (scheme://host[:port])."
+  (when (and value (plusp (length (string-trim '(#\Space #\Tab #\Newline #\Return) value))))
+    (loop for raw in (uiop:split-string value :separator '(#\,))
+          for origin = (string-trim '(#\Space #\Tab #\Newline #\Return) raw)
+          when (plusp (length origin))
+            collect (let ((uri (ignore-errors (quri:uri origin))))
+                      (unless (and uri
+                                   (member (quri:uri-scheme uri) '("http" "https") :test #'equal)
+                                   (plusp (length (quri:uri-host uri)))
+                                   (null (quri:uri-userinfo uri))
+                                   (let ((path (quri:uri-path uri)))
+                                     (or (null path) (string= path "")))
+                                   (null (quri:uri-query uri))
+                                   (null (quri:uri-fragment uri)))
+                        (invalid "CARTULARY_ALLOWED_ORIGINS"
+                                 "Expected exact HTTP(S) origin without path, query, or fragment: ~S" origin))
+                      origin))))
+
+(defun origins-from-environment ()
+  (parse-allowed-origins (uiop:getenv "CARTULARY_ALLOWED_ORIGINS")))
+
 (defun run-gateway ()
   (let* ((address (or (uiop:getenv "CARTULARY_BIND") "0.0.0.0"))
          (port (port-from-environment))
+         (origins (origins-from-environment))
          (backend (backend-from-environment))
          (resolver (resolver-from-environment))
          (shutdown (sb-thread:make-semaphore))
@@ -80,6 +103,7 @@
            ;; inference engine and tool handlers have been implemented.
            (let ((make-kb (available-function :cartulary.engine "MAKE-KB")))
              (setf server (start-server :port port :address address :backend backend
+                                        :cluster-origins origins
                                         :context (when make-kb
                                                    (funcall make-kb :backend backend :resolver resolver)))))
            (format t "Cartulary listening on ~A:~D~%" address (server-port server))
@@ -98,13 +122,14 @@
          (write-line "Usage: cartulary [--help]
 
 Environment variables
-  CARTULARY_BACKEND       memory (default), postgres, or oxigraph
-  CARTULARY_PG_URL        PostgreSQL connection URL
-  CARTULARY_OXIGRAPH_URL  Oxigraph base URL
-  CARTULARY_RESOLVER      lexical (default), embedding, or union
-  CARTULARY_EMBEDDER_URL  Embedding service base URL
-  CARTULARY_BIND          Listening address (default 0.0.0.0)
-  CARTULARY_PORT          HTTP port (default 7070, 0 assigns a free port)")
+  CARTULARY_BACKEND          memory (default), postgres, or oxigraph
+  CARTULARY_PG_URL           PostgreSQL connection URL
+  CARTULARY_OXIGRAPH_URL     Oxigraph base URL
+  CARTULARY_RESOLVER         lexical (default), embedding, or union
+  CARTULARY_EMBEDDER_URL     Embedding service base URL
+  CARTULARY_BIND             Listening address (default 0.0.0.0)
+  CARTULARY_PORT             HTTP port (default 7070, 0 assigns a free port)
+  CARTULARY_ALLOWED_ORIGINS  Comma-separated exact HTTP(S) browser origins (in addition to loopback)")
          0)
         (arguments
          (format *error-output* "Usage: cartulary [--help]~%")
