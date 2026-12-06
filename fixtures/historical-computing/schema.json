@@ -1,0 +1,376 @@
+{
+  "cluster": {
+    "created_at": "2026-12-06T00:00:01.087Z",
+    "description": "Historical computing hardware, software, standards, organizations, and people.",
+    "gate_status": "draft",
+    "id": "historical-computing",
+    "imports": [],
+    "last_commit": null,
+    "layer_kind": "general",
+    "parent_revision": null,
+    "prefix": "hc",
+    "record": "cluster",
+    "version": 0
+  },
+  "predicate_defs": [
+    {
+      "cardinality": "multi",
+      "cluster": "historical-computing",
+      "description": "Standard the product conforms to.",
+      "inverse": "conformed-to-by",
+      "record": "predicate-def",
+      "slug": "conforms-to",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "multi",
+      "cluster": "historical-computing",
+      "description": "Processor the machine is built around.",
+      "inverse": "cpu-of",
+      "record": "predicate-def",
+      "slug": "cpu",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "multi",
+      "cluster": "historical-computing",
+      "description": "Person or organization that designed it.",
+      "inverse": "designer-of",
+      "record": "predicate-def",
+      "slug": "designed-by",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "multi",
+      "cluster": "historical-computing",
+      "description": "Person or organization that developed it.",
+      "inverse": "developer-of",
+      "record": "predicate-def",
+      "slug": "developed-by",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "Language or system this one is a dialect of.",
+      "inverse": "has-dialect",
+      "record": "predicate-def",
+      "slug": "dialect-of",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "multi",
+      "cluster": "historical-computing",
+      "description": "Employer of the person.",
+      "inverse": "employs",
+      "record": "predicate-def",
+      "slug": "employed-by",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "multi",
+      "cluster": "historical-computing",
+      "description": "Earlier work that shaped this one.",
+      "inverse": "influenced",
+      "record": "predicate-def",
+      "slug": "influenced-by",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "Company that built the product.",
+      "inverse": "manufactures",
+      "record": "predicate-def",
+      "slug": "manufacturer",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "Larger system or family containing this one.",
+      "inverse": "has-part",
+      "record": "predicate-def",
+      "slug": "part-of",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "Body that publishes the standard.",
+      "inverse": "publishes",
+      "record": "predicate-def",
+      "slug": "published-by",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "multi",
+      "cluster": "historical-computing",
+      "description": "Hardware the software runs on.",
+      "inverse": "hosts",
+      "record": "predicate-def",
+      "slug": "runs-on",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "multi",
+      "cluster": "historical-computing",
+      "description": "Operating system the machine runs.",
+      "inverse": "os-of",
+      "record": "predicate-def",
+      "slug": "runs-os",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "The product this one directly succeeds.",
+      "inverse": "predecessor-of",
+      "record": "predicate-def",
+      "slug": "successor-of",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "multi",
+      "cluster": "historical-computing",
+      "description": "Bus standard the machine uses.",
+      "inverse": "bus-of",
+      "record": "predicate-def",
+      "slug": "uses-bus",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "multi",
+      "cluster": "historical-computing",
+      "description": "Language the system is implemented in.",
+      "inverse": "implementation-language-of",
+      "record": "predicate-def",
+      "slug": "written-in",
+      "value_kind": "entity"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "Year of birth.",
+      "inverse": null,
+      "record": "predicate-def",
+      "slug": "birth-year",
+      "value_kind": "literal"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "Year of death.",
+      "inverse": null,
+      "record": "predicate-def",
+      "slug": "death-year",
+      "value_kind": "literal"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "Year the organization was founded.",
+      "inverse": null,
+      "record": "predicate-def",
+      "slug": "founded-year",
+      "value_kind": "literal"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "Headquarters location.",
+      "inverse": null,
+      "record": "predicate-def",
+      "slug": "headquarters",
+      "value_kind": "literal"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "Year of first announcement or shipment.",
+      "inverse": null,
+      "record": "predicate-def",
+      "slug": "introduced-year",
+      "value_kind": "literal"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "Formal designation of the standard.",
+      "inverse": null,
+      "record": "predicate-def",
+      "slug": "standard-id",
+      "value_kind": "literal"
+    },
+    {
+      "cardinality": "single",
+      "cluster": "historical-computing",
+      "description": "Native word size in bits.",
+      "inverse": null,
+      "record": "predicate-def",
+      "slug": "word-size-bits",
+      "value_kind": "literal"
+    }
+  ],
+  "schema_cards": [
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "introduced-year",
+        "manufacturer"
+      ],
+      "meta_kind": "concept",
+      "parent_type": null,
+      "record": "schema-card",
+      "type": "hardware",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [],
+      "meta_kind": "concept",
+      "parent_type": "hardware",
+      "record": "schema-card",
+      "type": "computer",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "word-size-bits"
+      ],
+      "meta_kind": "concept",
+      "parent_type": "computer",
+      "record": "schema-card",
+      "type": "minicomputer",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "word-size-bits"
+      ],
+      "meta_kind": "concept",
+      "parent_type": "computer",
+      "record": "schema-card",
+      "type": "mainframe",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "cpu"
+      ],
+      "meta_kind": "concept",
+      "parent_type": "computer",
+      "record": "schema-card",
+      "type": "microcomputer",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "runs-os"
+      ],
+      "meta_kind": "concept",
+      "parent_type": "computer",
+      "record": "schema-card",
+      "type": "lisp-machine",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "word-size-bits"
+      ],
+      "meta_kind": "concept",
+      "parent_type": "hardware",
+      "record": "schema-card",
+      "type": "cpu",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "introduced-year",
+        "designed-by"
+      ],
+      "meta_kind": "concept",
+      "parent_type": null,
+      "record": "schema-card",
+      "type": "bus-standard",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "introduced-year",
+        "developed-by"
+      ],
+      "meta_kind": "concept",
+      "parent_type": null,
+      "record": "schema-card",
+      "type": "software",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "written-in"
+      ],
+      "meta_kind": "concept",
+      "parent_type": "software",
+      "record": "schema-card",
+      "type": "operating-system",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "introduced-year",
+        "designed-by"
+      ],
+      "meta_kind": "concept",
+      "parent_type": null,
+      "record": "schema-card",
+      "type": "programming-language",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "founded-year",
+        "headquarters"
+      ],
+      "meta_kind": "concept",
+      "parent_type": null,
+      "record": "schema-card",
+      "type": "organization",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "birth-year"
+      ],
+      "meta_kind": "concept",
+      "parent_type": null,
+      "record": "schema-card",
+      "type": "engineer",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    },
+    {
+      "cluster": "historical-computing",
+      "expected_predicates": [
+        "introduced-year",
+        "standard-id",
+        "published-by"
+      ],
+      "meta_kind": "concept",
+      "parent_type": null,
+      "record": "schema-card",
+      "type": "standard",
+      "updated_at": "2026-12-06T00:00:01.087Z"
+    }
+  ]
+}

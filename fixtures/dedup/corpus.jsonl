@@ -1,0 +1,400 @@
+{"aliases":["Xerox 1132"],"cluster":"historical-computing","expected":"historical-computing#xerox-1132-dorado","kind":"syntactic","query":"XEROX 1132 DORADO","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-7094","kind":"syntactic","query":"ibm7094","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.run","kind":"syntactic","query":"terminal run","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-11-45","kind":"syntactic","query":"pdp-11/45","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#machine.rm","kind":"syntactic","query":"machine-rm","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#hewlett-packard","kind":"syntactic","query":"hewlettpackard","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#connection-machine-cm-1","kind":"syntactic","query":"CONNECTION MACHINE CM 1","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-80386","kind":"syntactic","query":"intel-80386","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#templates.list","kind":"syntactic","query":"templates list","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.wait","kind":"syntactic","query":"terminal wait","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#mos-6502","kind":"syntactic","query":"mos technology 6502","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#hp-3000","kind":"syntactic","query":"hp3000","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#cdc-6600","kind":"syntactic","query":"cdc-6600","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#rt-11","kind":"syntactic","query":"rt-11","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.keep","kind":"syntactic","query":"terminal keep","split":"dev"}
+{"aliases":["IEEE Standard for Binary Floating-Point Arithmetic"],"cluster":"historical-computing","expected":"historical-computing#ieee-754","kind":"syntactic","query":"ieee-754","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#file.read","kind":"syntactic","query":"FILE_READ","split":"dev"}
+{"aliases":["VT-100"],"cluster":"historical-computing","expected":"historical-computing#vt100","kind":"syntactic","query":"dec vt100","split":"dev"}
+{"aliases":["MC6800"],"cluster":"historical-computing","expected":"historical-computing#motorola-6800","kind":"syntactic","query":"motorola 6800","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#plan-9","kind":"syntactic","query":"plan-9-from-bell-labs","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.send","kind":"syntactic","query":"terminal send","split":"dev"}
+{"aliases":["9900"],"cluster":"historical-computing","expected":"historical-computing#ti-tms9900","kind":"syntactic","query":"texas-instruments-tms9900","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#q-bus","kind":"syntactic","query":"qbus","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-8088","kind":"syntactic","query":"intel8088","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-8","kind":"syntactic","query":"pdp 8","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#rsx-11","kind":"syntactic","query":"RSX 11","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ole-johan-dahl","kind":"syntactic","query":"olejohan dahl","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#cray-x-mp","kind":"syntactic","query":"crayxmp","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#teletype-asr33","kind":"syntactic","query":"teletype model 33 asr","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-80486","kind":"syntactic","query":"intel-80486","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#server.stop","kind":"syntactic","query":"server-stop","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#macro-11","kind":"syntactic","query":"macro-11","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#burroughs-b5000","kind":"syntactic","query":"burroughsb5000","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#trs-80-model-i","kind":"syntactic","query":"trs-80 model i","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#vax-11-780","kind":"syntactic","query":"vax-11/780","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-709","kind":"syntactic","query":"ibm709","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#iso-c90","kind":"syntactic","query":"iso-c90","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#sparc-v7","kind":"syntactic","query":"sparcv7","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-system-38","kind":"syntactic","query":"ibm system/38","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#sun-3","kind":"syntactic","query":"sun 3","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#macintosh-128k","kind":"syntactic","query":"MACINTOSH 128K","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#sun-1","kind":"syntactic","query":"sun1","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#symbolics-lm-2","kind":"syntactic","query":"symbolics lm2","split":"dev"}
+{"aliases":["Control Program for Microcomputers"],"cluster":"historical-computing","expected":"historical-computing#cp-m","kind":"syntactic","query":"cpm","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#macro-10","kind":"syntactic","query":"macro-10","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#motorola-68020","kind":"syntactic","query":"MOTOROLA 68020","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#dec-alpha-21064","kind":"syntactic","query":"dec alpha 21064","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-4004","kind":"syntactic","query":"INTEL 4004","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#symbolics-xl1200","kind":"syntactic","query":"symbolicsxl1200","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-11-70","kind":"syntactic","query":"pdp-11/70","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#symbolics-3640","kind":"syntactic","query":"symbolics3640","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#rfc-793","kind":"syntactic","query":"rfc-793","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#symbolics-3670","kind":"syntactic","query":"symbolics3670","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#zilog-z80","kind":"syntactic","query":"zilog z80","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ansi-x3-64","kind":"syntactic","query":"ansi x3.64","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-701","kind":"syntactic","query":"ibm701","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.rm","kind":"syntactic","query":"terminal rm","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#sun-2","kind":"syntactic","query":"SUN 2","split":"test"}
+{"aliases":["Interlisp D"],"cluster":"historical-computing","expected":"historical-computing#interlisp-d","kind":"syntactic","query":"interlispd","split":"test"}
+{"aliases":["IBM 360/67"],"cluster":"historical-computing","expected":"historical-computing#ibm-360-model-67","kind":"syntactic","query":"ibm system/360 model 67","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-system-370","kind":"syntactic","query":"ibmsystem370","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#cp-m-86","kind":"syntactic","query":"CP M 86","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#simula-67","kind":"syntactic","query":"simula 67","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-5100","kind":"syntactic","query":"ibm5100","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#vax-11-750","kind":"syntactic","query":"VAX 11 750","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#xerox-1108-dandelion","kind":"syntactic","query":"xerox1108dandelion","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-7","kind":"syntactic","query":"pdp-7","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#richard-gabriel","kind":"syntactic","query":"richard-p.-gabriel","split":"test"}
+{"aliases":["PDP-11/20"],"cluster":"historical-computing","expected":"historical-computing#pdp-11-20","kind":"syntactic","query":"pdp 11 20","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pl-i","kind":"syntactic","query":"pli","split":"test"}
+{"aliases":["Algorithmic Language"],"cluster":"historical-computing","expected":"historical-computing#algol-60","kind":"syntactic","query":"algol 60","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ansi-x3-226","kind":"syntactic","query":"ansi-x3.226","split":"test"}
+{"aliases":["Acorn RISC Machine"],"cluster":"historical-computing","expected":"historical-computing#arm1","kind":"syntactic","query":"arm1","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#david-moon","kind":"syntactic","query":"davidamoon","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.put_abort","kind":"syntactic","query":"terminal put abort","split":"test"}
+{"aliases":["iAPX 86"],"cluster":"historical-computing","expected":"historical-computing#intel-8086","kind":"syntactic","query":"INTEL 8086","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#xerox-1100-dolphin","kind":"syntactic","query":"xerox-1100-dolphin","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ctss","kind":"syntactic","query":"compatible time-sharing system","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-6","kind":"syntactic","query":"pdp6","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-1","kind":"syntactic","query":"pdp1","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#events.subscribe","kind":"syntactic","query":"events subscribe","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#mc6809","kind":"syntactic","query":"motorola-6809","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#motorola-68030","kind":"syntactic","query":"motorola-68030","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#wang-2200","kind":"syntactic","query":"wang-2200","split":"test"}
+{"aliases":["Sun 4/60"],"cluster":"historical-computing","expected":"historical-computing#sparcstation-1","kind":"syntactic","query":"sparcstation1","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#lsi-11","kind":"syntactic","query":"lsi 11","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#rs-232","kind":"syntactic","query":"rs 232","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#os-360","kind":"syntactic","query":"os 360","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-rs-6000","kind":"syntactic","query":"ibm rs/6000","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#vax-8600","kind":"syntactic","query":"vax 8600","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.attach","kind":"syntactic","query":"terminal attach","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#dec-t-11","kind":"syntactic","query":"dec t 11","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#decsystem-20","kind":"syntactic","query":"decsystem-20","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#cp-67","kind":"syntactic","query":"cp-67","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#4-3bsd","kind":"syntactic","query":"4 3BSD","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#macro-32","kind":"syntactic","query":"MACRO 32","split":"test"}
+{"aliases":["Microsoft DOS"],"cluster":"historical-computing","expected":"historical-computing#ms-dos","kind":"syntactic","query":"MS DOS","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-10","kind":"syntactic","query":"pdp 10","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-pc-at","kind":"syntactic","query":"ibm personal computerat","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-704","kind":"syntactic","query":"ibm 704","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#mit-cadr","kind":"semantic","query":"MIT Lisp Machine CADR model","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.keep","kind":"semantic","query":"keep a terminal alive","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#hello","kind":"semantic","query":"protocol handshake greeting","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#server.status","kind":"semantic","query":"server health check","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#cray-1","kind":"semantic","query":"Cray 1 vector supercomputer","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-80386","kind":"semantic","query":"Intel 386DX","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm","kind":"semantic","query":"International Business Machines Corp","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-8086","kind":"semantic","query":"Intel 8086 CPU","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#dec","kind":"semantic","query":"Digital Equipment","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#altair-8800","kind":"semantic","query":"MITS Altair kit computer","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#dennis-ritchie","kind":"semantic","query":"Ritchie, Dennis","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#xerox-star-8010","kind":"semantic","query":"Xerox 8010 Star workstation","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ge-645","kind":"semantic","query":"GE 645 mainframe for Multics","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.list","kind":"semantic","query":"list all terminals","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#zetalisp","kind":"semantic","query":"Symbolics ZetaLisp dialect","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#server.restart","kind":"semantic","query":"restart the server","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#zmacs","kind":"semantic","query":"Zwei Lisp machine editor","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#guy-steele","kind":"semantic","query":"Steele, Guy","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#tenex","kind":"semantic","query":"BBN TENEX operating system","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ethernet","kind":"semantic","query":"Ethernet LAN standard","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#motorola-68000","kind":"semantic","query":"Motorola 68k processor","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ieee-754","kind":"semantic","query":"IEEE floating point standard","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-pc-at","kind":"semantic","query":"IBM AT personal computer","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#zilog-z80","kind":"semantic","query":"Zilog Z80 CPU","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#isa-bus","kind":"semantic","query":"ISA expansion bus","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#machine.rename","kind":"semantic","query":"rename a machine","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#scsi","kind":"semantic","query":"SCSI interface","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#rpc.discover","kind":"semantic","query":"discover rpc methods","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#motorola","kind":"semantic","query":"Motorola Semiconductor Products","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#richard-stallman","kind":"semantic","query":"Stallman, Richard","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#vax-11-780","kind":"semantic","query":"Digital VAX 11/780","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#smalltalk","kind":"semantic","query":"Smalltalk 80 language","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-8080","kind":"semantic","query":"8080 microprocessor","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#symbolics-3600","kind":"semantic","query":"Symbolics Lisp Machine 3600","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#maclisp","kind":"semantic","query":"MacLisp for PDP-10","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.wait","kind":"semantic","query":"wait until terminal is idle","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#fortran","kind":"semantic","query":"IBM FORTRAN language","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#nubus","kind":"semantic","query":"Apple NuBus","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#xerox-alto","kind":"semantic","query":"Xerox Alto computer","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#file.write","kind":"semantic","query":"write a file","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.send","kind":"semantic","query":"send text to a terminal","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#gnu-emacs","kind":"semantic","query":"GNU Emacs editor","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#zilog-z80","kind":"semantic","query":"Z80 microprocessor","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#statice","kind":"semantic","query":"Statice object database","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#symbolics-3600","kind":"semantic","query":"Symbolics 3600 series Lisp machine","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#spacewar","kind":"semantic","query":"Spacewar PDP-1 game","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#smalltalk","kind":"semantic","query":"Xerox Smalltalk system","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#mos-6502","kind":"semantic","query":"MOS 6502 CPU","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#pascal","kind":"semantic","query":"Wirth's Pascal","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#commodore-64","kind":"semantic","query":"Commodore C-64 computer","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#its","kind":"semantic","query":"MIT AI Lab time-sharing operating system","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.keys","kind":"semantic","query":"send key presses","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#dynamic-windows","kind":"semantic","query":"Symbolics Dynamic Windows system","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#cray-1","kind":"semantic","query":"Cray Research Cray-1 supercomputer","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.attach","kind":"semantic","query":"open a raw stream to a terminal","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.label","kind":"semantic","query":"set a terminal label","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#server.stop","kind":"semantic","query":"shut down the server","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.read","kind":"semantic","query":"read terminal output","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#machine.exec","kind":"semantic","query":"execute a command on a machine","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#zx-spectrum","kind":"semantic","query":"Sinclair Spectrum","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#doc.get","kind":"semantic","query":"get a document","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#posix","kind":"semantic","query":"Portable OS Interface","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#c++","kind":"semantic","query":"C Plus Plus language","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#bbc-micro","kind":"semantic","query":"BBC Micro Model B","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#c","kind":"semantic","query":"The C language","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-11","kind":"semantic","query":"Programmed Data Processor 11","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#unix-v6","kind":"semantic","query":"Sixth Edition UNIX","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#interlisp-lang","kind":"semantic","query":"Interlisp Xerox environment","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#common-lisp","kind":"semantic","query":"ANSI Common Lisp language","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#apple","kind":"semantic","query":"Apple Computer Inc","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#q-bus","kind":"semantic","query":"DEC Q-bus","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#genera","kind":"semantic","query":"Symbolics Genera operating system","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.interrupt","kind":"semantic","query":"interrupt the running process","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#lmi","kind":"semantic","query":"Lisp Machines Incorporated","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#posix","kind":"semantic","query":"POSIX 1003.1 standard","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#s-100-bus","kind":"semantic","query":"Altair S-100 backplane","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ken-thompson","kind":"semantic","query":"Thompson, Ken","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#john-mccarthy","kind":"semantic","query":"McCarthy, John","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ascii","kind":"semantic","query":"US ASCII character set","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-pc","kind":"semantic","query":"IBM 5150 personal computer","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#xerox-parc","kind":"semantic","query":"Palo Alto Research Center","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#genera","kind":"semantic","query":"Genera Lisp environment","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#events.subscribe","kind":"semantic","query":"subscribe to events","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#joshua","kind":"semantic","query":"Joshua expert system shell","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#algol-60","kind":"semantic","query":"Algorithmic Language 1960","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.kill","kind":"semantic","query":"kill a terminal","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#multics","kind":"semantic","query":"Multiplexed Information Computing Service","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#microsoft","kind":"semantic","query":"Microsoft Corp","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#prolog","kind":"semantic","query":"Prolog logic language","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-11","kind":"semantic","query":"DEC PDP-11 minicomputer","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#cdc-6600","kind":"semantic","query":"Control Data Corporation 6600","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#macintosh-128k","kind":"semantic","query":"Original Macintosh 1984","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#vax-11-780","kind":"semantic","query":"VAX 11 780 minicomputer","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#clos","kind":"semantic","query":"CLOS object system","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.attach","kind":"semantic","query":"attach stream","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#multibus","kind":"semantic","query":"Intel Multibus backplane","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.get","kind":"semantic","query":"get terminal details","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-system-360","kind":"semantic","query":"IBM 360 mainframe","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-8088","kind":"semantic","query":"iAPX 88","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#unibus","kind":"semantic","query":"DEC Unibus backplane","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#prime-computer","kind":"hard-negative","query":"Prime","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.put","kind":"hard-negative","query":"terminal.put","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#xerox-1132-dorado","kind":"hard-negative","query":"Xerox 1132 Dorado","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#symbolics-lm-2","kind":"hard-negative","query":"LM-2","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-8086","kind":"hard-negative","query":"iAPX 86","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#multibus","kind":"hard-negative","query":"IEEE 796","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.put_finish","kind":"hard-negative","query":"terminal.put_finish","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#emacs-lisp","kind":"hard-negative","query":"Elisp","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-system-360","kind":"hard-negative","query":"System/360","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#interlisp-lang","kind":"hard-negative","query":"INTERLISP","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#bsd","kind":"hard-negative","query":"Berkeley Unix","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#file.write","kind":"hard-negative","query":"file.write","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.list","kind":"hard-negative","query":"terminal.list","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.label","kind":"hard-negative","query":"terminal.label","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#cp-m-86","kind":"hard-negative","query":"CP/M-86","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#cray-x-mp","kind":"hard-negative","query":"Cray X-MP","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#cray-1","kind":"hard-negative","query":"Cray 1","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#symbolics-macivory","kind":"hard-negative","query":"Symbolics MacIvory","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#waits","kind":"hard-negative","query":"WAITS","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.wait","kind":"hard-negative","query":"terminal.wait","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#motorola-68030","kind":"hard-negative","query":"MC68030","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#machine.exec","kind":"hard-negative","query":"machine.exec","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ultrix","kind":"hard-negative","query":"ULTRIX","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#doc.set","kind":"hard-negative","query":"doc.set","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#lisp-machine-lisp","kind":"hard-negative","query":"MIT Lisp Machine OS","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-11","kind":"hard-negative","query":"PDP 11","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#apple","kind":"hard-negative","query":"Apple Computer","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#4-3bsd","kind":"hard-negative","query":"4.3BSD Unix","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.put_begin","kind":"hard-negative","query":"terminal.put_begin","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#xerox-alto","kind":"hard-negative","query":"Xerox Alto","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#xerox-1100-dolphin","kind":"hard-negative","query":"Xerox 1100 Dolphin","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#lmi-lisp-os","kind":"hard-negative","query":"Lambda OS","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.keep","kind":"hard-negative","query":"terminal.keep","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.put_chunk","kind":"hard-negative","query":"terminal.put_chunk","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.get","kind":"hard-negative","query":"terminal.get","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-8088","kind":"hard-negative","query":"Intel 8088","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#sparcstation-1","kind":"hard-negative","query":"Sun 4/60","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#unix","kind":"hard-negative","query":"Research Unix","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#apple-i","kind":"hard-negative","query":"Apple I","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.read","kind":"hard-negative","query":"terminal.read","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#server.restart","kind":"hard-negative","query":"server.restart","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-11-70","kind":"hard-negative","query":"PDP-11/70","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#pascal","kind":"hard-negative","query":"Pascal language","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-10","kind":"hard-negative","query":"PDP-10","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#ms-dos","kind":"hard-negative","query":"MSDOS","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#mit-cadr","kind":"hard-negative","query":"MIT CADR","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#file.read","kind":"hard-negative","query":"file.read","split":"dev"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-8008","kind":"hard-negative","query":"Intel 8008","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.send","kind":"hard-negative","query":"terminal.send","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#server.stop","kind":"hard-negative","query":"server.stop","split":"dev"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.keys","kind":"hard-negative","query":"terminal.keys","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#intel-8080","kind":"hard-negative","query":"Intel 8080","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.interrupt","kind":"hard-negative","query":"terminal.interrupt","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-4","kind":"hard-negative","query":"PDP 4","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#sun-1","kind":"hard-negative","query":"Sun-1","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#sunos","kind":"hard-negative","query":"SunOS","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pci","kind":"hard-negative","query":"PCI","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-8","kind":"hard-negative","query":"PDP-8","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#data-general","kind":"hard-negative","query":"DG","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#gnu-emacs","kind":"hard-negative","query":"Emacs","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#vi","kind":"hard-negative","query":"Vi","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#machine.rm","kind":"hard-negative","query":"machine.rm","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#tops-20","kind":"hard-negative","query":"TOPS20","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#eisa","kind":"hard-negative","query":"Extended Industry Standard Architecture","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-7094","kind":"hard-negative","query":"IBM 7094","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#cdc-6600","kind":"hard-negative","query":"CDC 6600","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.rm","kind":"hard-negative","query":"terminal.rm","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-1","kind":"hard-negative","query":"PDP-1","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#machine.list","kind":"hard-negative","query":"machine.list","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#mit-cons","kind":"hard-negative","query":"MIT CONS Machine","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#motorola-68020","kind":"hard-negative","query":"MC68020","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#microvax-i","kind":"hard-negative","query":"MicroVAX I","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#lisp","kind":"hard-negative","query":"Lisp","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.put_abort","kind":"hard-negative","query":"terminal.put_abort","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#xerox-star-8010","kind":"hard-negative","query":"Xerox Star 8010","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#zilog-z80","kind":"hard-negative","query":"Z-80","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#server.status","kind":"hard-negative","query":"server.status","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#common-lisp","kind":"hard-negative","query":"Common Lisp","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#machine.add","kind":"hard-negative","query":"machine.add","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#its","kind":"hard-negative","query":"ITS","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#machine.rename","kind":"hard-negative","query":"machine.rename","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#wang-laboratories","kind":"hard-negative","query":"Wang Labs","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#symbolics-3600","kind":"hard-negative","query":"3600","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#system-v","kind":"hard-negative","query":"SVR4","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#apple-lisa","kind":"hard-negative","query":"Apple Lisa","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#machine.connect","kind":"hard-negative","query":"machine.connect","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#file.edit","kind":"hard-negative","query":"file.edit","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#motorola-68000","kind":"hard-negative","query":"m68k","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#pdp-7","kind":"hard-negative","query":"PDP-7","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#maclisp","kind":"hard-negative","query":"PDP-10 Lisp","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#dec","kind":"hard-negative","query":"Digital Equipment Corp.","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#tops-10","kind":"hard-negative","query":"DECsystem-10 Monitor","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#c++","kind":"hard-negative","query":"C Plus Plus","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#terminal.kill","kind":"hard-negative","query":"terminal.kill","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#massbus","kind":"hard-negative","query":"MASSBUS","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#commodore","kind":"hard-negative","query":"Commodore Business Machines","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#ibm-709","kind":"hard-negative","query":"709","split":"test"}
+{"cluster":"source/herdr-core","expected":"source/herdr-core#doc.get","kind":"hard-negative","query":"doc.get","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#s-100-bus","kind":"hard-negative","query":"Altair bus","split":"test"}
+{"cluster":"historical-computing","expected":"historical-computing#isa-bus","kind":"hard-negative","query":"AT bus","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"buffer","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"pane","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"PDP-9","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"tile","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"terminal.label","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Commodore VIC-20","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"templates.list","split":"dev"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"Unix","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"file.read","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Symbolics 3650","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"UNIX System III","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"NeXT Cube","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"terminal.keep","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Sun-4","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"server.status","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"machine.add","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Unix V8","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"host","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"IBM 360/91","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"resize","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"machine.exec","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"terminal.put_begin","split":"dev"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"IBM System/360","split":"dev"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"Smalltalk","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Motorola 68010","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"VAX 6000","split":"dev"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"Xerox Alto","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Intel 80186","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Z80000","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"label","split":"dev"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"TOPS-20","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Apple IIc","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"events.subscribe","split":"dev"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"Common Lisp","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Compaq Portable","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"CDC 1604","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"file.edit","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"mirror","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"4.2BSD","split":"dev"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"UNIBUS","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"terminal.interrupt","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"CDC 3600","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"rpc.discover","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Symbolics G-machine","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"MIPS R3000","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"terminal","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"scrollback","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"winsize","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"window","split":"dev"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"IEEE 754","split":"dev"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Multics Honeywell 68/80","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"server.restart","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"ITS","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Xerox 1186","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"PDP-11","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Intel 8051","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"machine.rename","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"PDP-14","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"frame","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"Genera","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"Multics","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"pty","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Cray-3","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"attach","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Apple IIgs","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"alternate screen","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"Motorola 68000","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"Zilog Z80","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"terminal.get","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"focus","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Symbolics 3645","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Macintosh Plus","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Burroughs B6700","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"incarnation","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"terminal.keys","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"PDP-5","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Intel 8048","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"LMI K-machine","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"MIT CADR","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"VAX-11/785","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"VAX-11/780","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"POSIX","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"process","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"DEC Rainbow","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"TI Explorer II","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"Symbolics 3600","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"hello","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"session","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"TRS-80 Model III","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"placement","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"RSTS/E","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"IBM 7080","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"terminal.attach","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"terminal.wait","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"Intel 8086","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Atari ST","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"Amiga 1000","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"doc.set","split":"test"}
+{"cluster":"source/herdr-core","expected":null,"kind":"false-friend","query":"Cray-1","split":"test"}
+{"cluster":"historical-computing","expected":null,"kind":"false-friend","query":"TOPS-30","split":"test"}
