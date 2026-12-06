@@ -166,3 +166,141 @@
     (loop for rest-step in rest for mcp-step in mcp do
       (fiveam:is (equal rest-step mcp-step) "Transport mismatch for ~A: ~S vs ~S"
                  (first rest-step) rest-step mcp-step))))
+
+(defun catalog-mcp-tool (name args &key (actor "cataloguer") condition)
+  (let* ((reply (call-mcp name args :mode "catalog" :agent actor))
+         (result (gethash "result" reply))
+         (content (gethash "structuredContent" result)))
+    (fiveam:is (eq (not (null condition)) (gethash "isError" result :absent)))
+    (fiveam:is (equal (json-string content) (wire-path result "content" 0 "text")))
+    (if condition
+        (progn
+          (fiveam:is (equal condition (wire-path content "error" "condition")))
+          (fiveam:is (= -32010 (wire-path content "error" "code"))))
+        (fiveam:is (null (output-errors name content)) "~A output: ~A" name (json-string content)))
+    content))
+
+(defun run-catalog-mcp-workflow ()
+  (let* ((id "source/key-dispatch")
+         (cluster (json-object "cluster" id))
+         (names (map 'list (lambda (tool) (gethash "name" tool))
+                     (wire-path (wire-request "/mcp?mode=catalog" :body (rpc-request "tools/list"))
+                                "result" "tools"))))
+    (dolist (name '("seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope"
+                    "resolve_competency_question" "check_catalog_gate"))
+      (fiveam:is (member name names :test #'equal)))
+    (dolist (name '("record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis"))
+      (fiveam:is (not (member name names :test #'equal))))
+    (flet ((entity (kind slug anchor facets &rest fields)
+             (catalog-mcp-tool "catalog_entity"
+                               (apply #'json-object "cluster" id "slug" slug "meta_kind" kind
+                                      "facets" facets "source_anchor_keys" (vector anchor) fields)))
+           (gate (status &rest counts)
+             (let ((reply (catalog-mcp-tool "check_catalog_gate" cluster :actor "gatekeeper")))
+               (fiveam:is (equal status (gethash "gate_status" reply)))
+               (fiveam:is (equal counts
+                                 (loop for key in '("uncataloged_anchors" "frontier_stubs"
+                                                    "four_pillar_schema_gaps" "unanswered_competency_questions")
+                                       collect (wire-path reply "counters" key))))
+               (fiveam:is (eq (equal status "ready") (zerop (length (gethash "blocking_samples" reply))))))))
+      (let ((created (catalog-mcp-tool "create_cluster"
+                                       (json-object "id" id "layer_kind" "source-catalog"
+                                                    "description" "Input dispatch manual excerpt"
+                                                    "cq_packs" #("ui-multiplexer-core")))))
+        (fiveam:is (equal "source-catalog" (wire-path created "cluster" "layer_kind"))))
+      (let ((seeded (catalog-mcp-tool "seed_source_anchors"
+                      (json-object "cluster" id "anchors"
+                                   (map 'vector (lambda (key) (json-object "anchor_key" key "kind" "manual-section"
+                                                                           "locator" (concatenate 'string "manual#" key)))
+                                        '("windows" "dispatch" "packaging")))
+                      :actor "seeder")))
+        (fiveam:is (= 3 (gethash "inserted" seeded))))
+      (gate "draft" 3 0 0 7)
+      (catalog-mcp-tool "tell"
+                        (json-object "cluster" id "source_ref" "manual#windows"
+                                     "facts" (j "[{'subject':'pane','predicate':'root','object':{'literal':true}}]"))
+                        :condition "missing-source-anchor")
+      (catalog-mcp-tool "tell"
+                        (json-object "cluster" id "source_ref" "manual#windows" "source_anchor_keys" #("windows")
+                                     "facts" (j "[{'subject':'pane','predicate':'spike-plan','object':{'literal':'prototype'}}]"))
+                        :condition "forbidden-predicate")
+      (let ((pane (entity "concept" "pane" "windows"
+                          (j "{'root':true,'identity-basis':'pane id','lifetime-owner':'window'}")
+                          "canonical_name" "Pane" "aliases" #("input pane") "summary" "Receives input."
+                          "relations" (j "[{'predicate':'structural-relations','target':'window'}]"))))
+        (fiveam:is (equal "Pane" (wire-path pane "entity" "canonical_name")))
+        (fiveam:is (equalp #("input pane") (wire-path pane "entity" "aliases")))
+        (fiveam:is (equalp (vector (make-qid id "window")) (gethash "new_frontier_stubs" pane)))
+        (fiveam:is (equalp #("state-facets") (gethash "missing_pillar_facets" pane))))
+      (gate "draft" 2 1 2 7)
+      (entity "concept" "window" "windows"
+              (j "{'root':true,'identity-basis':'window id','lifetime-owner':'display',
+                   'structural-relations':'pane','state-facets':'focus'}"))
+      (entity "concept" "pane" "windows" (j "{'state-facets':'focus'}"))
+      (let ((operation (entity "operation" "dispatch-key" "dispatch"
+                               (j "{'typed-inputs':'pane','mutates':'window','preserves-invariants':'one-focus',
+                                    'failure-or-edge-cases':'Ignore an unbound key.'}"))))
+        (entity "invariant" "one-focus" "dispatch"
+                (j "{'applies-to':['pane','window'],'invariant-family':'dispatch-order',
+                     'statement':'Deliver a key to the focused pane.'}"))
+        (gate "draft" 1 0 0 7)
+        (let ((scoped (catalog-mcp-tool "mark_anchor_out_of_scope"
+                        (json-object "cluster" id "anchor_keys" #("packaging")
+                                     "rationale" "Packaging instructions do not describe input dispatch.")
+                        :actor "reviewer")))
+          (fiveam:is (= 1 (gethash "updated" scoped)))
+          (fiveam:is (zerop (gethash "remaining_uncataloged" scoped))))
+        (dolist (code '("CQ-SPACE" "CQ-OCCUPANCY" "CQ-VIEW-STATE" "CQ-TYPED-UI"
+                        "CQ-PLACEMENT-HISTORY" "CQ-PROCESS-GEOMETRY"))
+          (let ((reply (catalog-mcp-tool "resolve_competency_question"
+                        (json-object "cluster" id "cq_code" code "source_anchor_keys" #("dispatch")
+                                     "not_supported_rationale" "The excerpt documents only the key dispatch path.")
+                        :actor "assessor")))
+            (fiveam:is (equal "not-supported-in-source" (gethash "status" reply)))
+            (fiveam:is (null (gethash "connected" reply)))))
+        (gate "draft" 0 0 0 1)
+        (let ((answer (catalog-mcp-tool "resolve_competency_question"
+                        (json-object "cluster" id "cq_code" "CQ-INPUT"
+                                     "supporting_fact_ids" (gethash "fact_ids" operation))
+                        :actor "assessor")))
+          (fiveam:is (equal "answered" (gethash "status" answer)))
+          (fiveam:is (eq t (gethash "connected" answer)))
+          (fiveam:is (equalp #() (gethash "missing_meta_kinds" answer)))))
+      (gate "ready" 0 0 0 0)
+      ;; With the questions resolved, isolate each other counter. A new anchor,
+      ;; a frontier stub, and an incomplete pillar must each block readiness alone.
+      (catalog-mcp-tool "seed_source_anchors"
+                        (json-object "cluster" id "anchors"
+                                     (j "[{'anchor_key':'appendix','kind':'manual-section','locator':'manual#appendix'}]"))
+                        :actor "seeder")
+      (gate "draft" 1 0 0 0)
+      (catalog-mcp-tool "mark_anchor_out_of_scope"
+                        (json-object "cluster" id "anchor_keys" #("appendix")
+                                     "rationale" "This appendix contains only copyright notices.")
+                        :actor "reviewer")
+      (entity "concept" "pane" "windows" (j "{'structural-relations':'input-pane'}"))
+      (gate "draft" 0 1 0 0)
+      (entity "concept" "input-pane" "windows"
+              (j "{'supertype':'pane','identity-basis':'pane id','lifetime-owner':'window',
+                   'structural-relations':'window'}"))
+      (gate "draft" 0 0 1 0)
+      (entity "concept" "input-pane" "windows" (j "{'state-facets':'focus'}"))
+      (gate "ready" 0 0 0 0)
+      (let ((listed (catalog-mcp-tool "list_clusters" (json-object "layer_kind" "source-catalog"))))
+        (fiveam:is (equal "ready" (wire-path listed "clusters" 0 "gate_status"))))
+      (let ((events (wire-path (wire-request (format nil "/api/review-feed?cluster=~A" (quri:url-encode id))
+                                             :method :get) "events")))
+        (loop for (kind actor) in '(("anchors-seeded" "seeder") ("tell" "cataloguer") ("anchor-scoped" "reviewer")
+                                    ("cq-resolved" "assessor") ("gate-changed" "gatekeeper"))
+              for event = (find kind events :key (lambda (e) (gethash "kind" e)) :test #'equal)
+              do (fiveam:is (and event (equal actor (gethash "actor" event))) "Actor for ~A" kind))))))
+
+(fiveam:test catalog-tools-over-mcp
+  (let* ((backend (cartulary.memory:make-memory-backend))
+         (kb (cartulary.engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+    (backend-open backend)
+    (unwind-protect
+         (let* ((server (gw:start-server :port 0 :context kb :backend backend))
+                (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
+           (unwind-protect (run-catalog-mcp-workflow) (gw:stop-server server)))
+      (backend-close backend))))
