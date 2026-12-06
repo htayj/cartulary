@@ -21,7 +21,7 @@
   "Nearest-rank percentiles in milliseconds, including the sample count."
   (let* ((sorted (sort (copy-list samples) #'<)) (n (length sorted)))
     (flet ((percentile (p) (if (plusp n) (nth (1- (ceiling (* p n) 100)) sorted) 'null)))
-      (json-object "n" n "p50_ms" (percentile 50) "p95_ms" (percentile 95)))))
+      (json-object "samples_ms" (coerce samples 'vector) "n" n "p50_ms" (percentile 50) "p95_ms" (percentile 95)))))
 
 (defun read-fixture (size id)
   ;; Two fixture sizes share QIDs and fact UUIDs. Give the scaled set its own cluster

@@ -1,8 +1,10 @@
 (in-package #:cartulary.bench)
 
 (defun bench-resolver (embedding &optional threshold)
-  (apply (if embedding #'cartulary.embedding:make-embedding-resolver #'cartulary.lexical:make-lexical-resolver)
-         (when threshold (list :threshold threshold))))
+  (if (eq embedding :union)
+      (make-union-resolver (bench-resolver nil threshold) (bench-resolver t threshold))
+      (apply (if embedding #'cartulary.embedding:make-embedding-resolver #'cartulary.lexical:make-lexical-resolver)
+             (when threshold (list :threshold threshold)))))
 
 (defstruct observation expected kind ranking ms)
 
@@ -48,9 +50,9 @@
           when (>= objective best) do (setf threshold cutoff best objective))
     threshold))
 
-(defun dedup (kb)
+(defun dedup (kb &key union)
   (let ((rows (read-json-lines (project-file "fixtures/dedup/corpus.jsonl")))
-        (embedding (equal "embedding" (resolver-name (engine:kb-resolver kb)))))
+        (embedding (if union :union (equal "embedding" (resolver-name (engine:kb-resolver kb))))))
     (flet ((observe (split cutoff)
              (let ((trial (engine:make-kb :backend (engine:kb-backend kb)
                                           :resolver (bench-resolver embedding cutoff))))

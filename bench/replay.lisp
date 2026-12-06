@@ -79,10 +79,12 @@ CALLER can be a base URL, a knowledge base, or a function of (mode tool argument
                ((not (equal old new)) (differ-at path)))))
     (walk expected actual "" "result" nil)))
 
-(defun replay-session (file target)
-  "Replay FILE sequentially, translating prior generated references and checking every result."
+(defun replay-session (file target &key resolver-varies)
+  "Return matched call count, final reply, and count of differing advisory lists.
+RESOLVER-VARIES permits different possible_duplicates rankings on recorded writes."
   (let ((caller (session-caller target))
-        (bindings (make-hash-table :test 'equal)) (reverse-ids (make-hash-table :test 'equal)))
+        (bindings (make-hash-table :test 'equal)) (reverse-ids (make-hash-table :test 'equal))
+        (last-body nil) (advisory-differences 0))
     (with-open-file (in file :external-format :utf-8)
       (loop for text = (read-line in nil) while text for line from 1
             for row = (parse-json text)
@@ -91,5 +93,15 @@ CALLER can be a base URL, a knowledge base, or a function of (mode tool argument
                             (translate-arguments (gethash "arguments" row) bindings) (gethash "actor" row))
                  (unless (= (or status 200) (gethash "status" row 200))
                    (error "Session line ~D HTTP status differs, received ~A." line status))
-                 (compare-reply (gethash "result" row) body bindings reverse-ids line))
-            count t))))
+                 (setf last-body body)
+                 (let ((expected (gethash "result" row)))
+                   ;; Advisory rankings depend on the configured resolver. Require
+                   ;; the field on both sides and compare all other fields normally.
+                   (when (and resolver-varies (member (gethash "tool" row) '("tell" "catalog_entity") :test #'equal))
+                     (let ((old (gethash "possible_duplicates" expected)) (new (gethash "possible_duplicates" body)))
+                       (assert (and (typep old '(vector t)) (typep new '(vector t))))
+                       (unless (equal (json-string old) (json-string new)) (incf advisory-differences))
+                       (setf (gethash "possible_duplicates" expected) new)))
+                   (compare-reply expected body bindings reverse-ids line)))
+            count t into matched
+            finally (return (values matched last-body advisory-differences))))))

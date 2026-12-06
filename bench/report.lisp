@@ -19,7 +19,10 @@
 (defun prepare-herdr (kb caller)
   (let ((session (project-file "fixtures/sessions/herdr-core.jsonl")))
     (if (probe-file session)
-        (json-object "source" "fixtures/sessions/herdr-core.jsonl" "pilot_session_replayed" t "calls" (replay-session session caller))
+        (multiple-value-bind (calls gate advisory-differences)
+            (replay-session session caller :resolver-varies (equal "embedding" (resolver-name (engine:kb-resolver kb))))
+          (json-object "source" "fixtures/sessions/herdr-core.jsonl" "pilot_session_replayed" t
+                       "calls" calls "final_gate" gate "advisory_differences" advisory-differences))
         ;; The corpus generator publishes the 36 reference operations independently of its query labels.
         (let* ((script (project-file "fixtures/dedup/build-corpus.py"))
                (methods (parse-json
@@ -127,9 +130,10 @@
                    (gethash "herdr_input" report) (prepare-herdr kb client)
                    (gethash "M4" report) (dedup kb)
                    (gethash "M5" report) (diffability backend directory)
-                   (gethash "replay" report) (session-demo client directory)
-                   (gethash "M8" report) (if embedding (embedding-ops kb process runs)
-                                             (json-object "applicable" nil))))
+                   (gethash "replay" report) (session-demo client directory))
+             (when embedding (setf (gethash "M4_union" report) (dedup kb :union t)))
+             (setf (gethash "M8" report)
+                   (if embedding (embedding-ops kb process runs) (json-object "applicable" nil))))
            (write-summary (merge-pathnames (format nil "~A.md" stem) root) report)
            (with-open-file (out json :direction :output :if-exists :error :external-format :utf-8)
              (write-line (json-string report) out))
