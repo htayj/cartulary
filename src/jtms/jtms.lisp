@@ -1,4 +1,297 @@
 (defpackage #:cartulary.jtms
-  (:use #:cl #:cartulary.core))
+  (:use #:cl #:cartulary.core)
+  (:export
+   #:jtms #:make-jtms #:jtms-from-snapshot #:gate-premise-id
+   #:ensure-node #:add-fact-node #:add-justification #:add-justification-record #:add-premise
+   #:set-premise #:retract-node #:relabel
+   #:node-in-p #:node-known-p #:jtms-node-count #:jtms-justification-count
+   #:in-node-ids #:out-node-ids #:projected-status
+   #:status-updates #:note-status-updates #:explain-tree))
 
 (in-package #:cartulary.jtms)
+
+;;; Justification-based TMS (ACTION_PLAN §2.3). Justifications persist; labels never do.
+;;; A node is IN iff some enabled justification has every antecedent IN. RELABEL computes
+;;; the least fixpoint from premises with per-justification countdowns, so cycles cannot
+;;; support themselves and the cost is linear in nodes + antecedent edges.
+
+(defstruct (node (:constructor make-node (id &optional fact)) (:copier nil))
+  (id "" :type string)
+  (fact nil)
+  (status nil)
+  (retracted-p nil)
+  (in nil)
+  (was-in nil)
+  (support nil)
+  (justifications '() :type list)
+  (consequences '() :type list))
+
+(defstruct (link (:constructor make-link (consequent antecedents support rule-name source enabled id))
+                 (:copier nil))
+  (consequent nil :type node)
+  (antecedents '() :type list)
+  (antecedent-count 0 :type fixnum)
+  (out-count 0 :type fixnum)
+  (support nil)
+  (rule-name nil)
+  (source nil)
+  (enabled t)
+  (id nil))
+
+(defclass jtms ()
+  ((nodes :initform (make-hash-table :test 'equal) :reader jtms-nodes)
+   (node-vector :initform (make-array 64 :adjustable t :fill-pointer 0) :reader jtms-node-vector)
+   (link-vector :initform (make-array 64 :adjustable t :fill-pointer 0) :reader jtms-link-vector)))
+
+(defun make-jtms ()
+  (make-instance 'jtms))
+
+(defun jtms-node-count (jtms) (length (jtms-node-vector jtms)))
+(defun jtms-justification-count (jtms) (length (jtms-link-vector jtms)))
+
+(defun gate-premise-id (synth-revision)
+  "Synthetic premise that is IN while SYNTH-REVISION's synthesis gate is ready."
+  (format nil "gate:~A" (check-cluster-id synth-revision :field "synth_revision")))
+
+(defun find-node (jtms id)
+  (gethash id (jtms-nodes jtms)))
+
+(defun require-node (jtms id)
+  (or (find-node jtms id)
+      (error 'fact-not-found :id id :message (format nil "~A is not a JTMS node." id))))
+
+(defun node-known-p (jtms id)
+  (and (find-node jtms id) t))
+
+(defun ensure-node (jtms id)
+  "The node for ID, created OUT with no justifications if absent."
+  (or (find-node jtms id)
+      (let ((node (make-node id)))
+        (vector-push-extend node (jtms-node-vector jtms))
+        (setf (gethash id (jtms-nodes jtms)) node))))
+
+(defun add-fact-node (jtms fact)
+  (let ((node (ensure-node jtms (fact-id fact))))
+    (setf (node-fact node) fact
+          (node-status node) (fact-status fact))
+    node))
+
+(defun add-justification (jtms consequent-id antecedent-ids
+                          &key id support rule-name source (enabled t))
+  "Justify CONSEQUENT-ID by the conjunction of ANTECEDENT-IDS (none for a premise)."
+  (let* ((consequent (ensure-node jtms consequent-id))
+         (antecedents (mapcar (lambda (antecedent-id) (ensure-node jtms antecedent-id))
+                              (remove-duplicates antecedent-ids :test #'string= :from-end t)))
+         (link (make-link consequent antecedents support rule-name source enabled id)))
+    (setf (link-antecedent-count link) (length antecedents))
+    (push link (node-justifications consequent))
+    (dolist (antecedent antecedents)
+      (push link (node-consequences antecedent)))
+    (vector-push-extend link (jtms-link-vector jtms))
+    link))
+
+(defun add-justification-record (jtms justification)
+  (let ((fact-node (find-node jtms (justification-fact-id justification))))
+    (add-justification jtms (justification-fact-id justification)
+                       (justification-antecedents justification)
+                       :id (justification-id justification)
+                       :support (justification-support justification)
+                       :rule-name (justification-rule-name justification)
+                       :source (and fact-node (node-fact fact-node)
+                                    (fact-source-ref (node-fact fact-node))))))
+
+(defun add-premise (jtms id &key (in t) (support nil))
+  "A synthetic premise such as gate:<synth-rev>; IN iff its premise justification is enabled."
+  (add-justification jtms id '() :support support :enabled in))
+
+(defun premise-links (node)
+  (remove-if #'link-antecedents (node-justifications node)))
+
+;;; Labeling
+
+(defun relabel (jtms)
+  "Recompute the well-founded labeling. → (values went-in-ids went-out-ids)."
+  (let ((nodes (jtms-node-vector jtms))
+        (links (jtms-link-vector jtms))
+        (stack '()))
+    (loop for node across nodes
+          do (setf (node-was-in node) (node-in node)
+                   (node-in node) nil
+                   (node-support node) nil))
+    (loop for link across links
+          do (setf (link-out-count link) (link-antecedent-count link))
+             (when (and (link-enabled link) (zerop (link-antecedent-count link)))
+               (push link stack)))
+    (loop while stack
+          do (let* ((link (pop stack))
+                    (node (link-consequent link)))
+               (unless (node-in node)
+                 (setf (node-in node) t
+                       (node-support node) link)
+                 (dolist (consequence (node-consequences node))
+                   (when (and (zerop (decf (link-out-count consequence)))
+                              (link-enabled consequence))
+                     (push consequence stack))))))
+    (let ((went-in '()) (went-out '()))
+      (loop for node across nodes
+            unless (eq (node-in node) (node-was-in node))
+              do (if (node-in node)
+                     (push (node-id node) went-in)
+                     (push (node-id node) went-out)))
+      (values (sort went-in #'string<) (sort went-out #'string<)))))
+
+(defun node-in-p (jtms id)
+  (let ((node (find-node jtms id)))
+    (and node (node-in node))))
+
+(defun fact-node-ids (jtms predicate)
+  (sort (loop for node across (jtms-node-vector jtms)
+              when (and (node-fact node) (funcall predicate node))
+                collect (node-id node))
+        #'string<))
+
+(defun in-node-ids (jtms) (fact-node-ids jtms #'node-in))
+(defun out-node-ids (jtms) (fact-node-ids jtms (complement #'node-in)))
+
+(defun set-premise (jtms id in)
+  "Enable or disable ID's premise justifications (e.g. flip gate:<rev>), then relabel.
+→ (values went-in-ids went-out-ids)."
+  (set-premise-without-relabel jtms id in)
+  (relabel jtms))
+
+(defun retract-node (jtms id)
+  "Untell ID: disable every justification concluding it and relabel.
+→ the ids of other fact nodes that cascaded IN → OUT."
+  (let ((node (require-node jtms id)))
+    (setf (node-retracted-p node) t)
+    (dolist (link (node-justifications node))
+      (setf (link-enabled link) nil))
+    (multiple-value-bind (went-in went-out) (relabel jtms)
+      (declare (ignore went-in))
+      (remove-if (lambda (out-id)
+                   (or (string= out-id id) (null (node-fact (find-node jtms out-id)))))
+                 went-out))))
+
+;;; Status projection
+
+(defun out-cause (node memo)
+  "For an OUT node: :retracted with the smallest retracted root reachable through OUT
+antecedents, else :blocked when only OUT synthetic premises (gates) are reachable."
+  (multiple-value-bind (cached found) (gethash node memo)
+    (when found
+      (return-from out-cause (values (car cached) (cdr cached)))))
+  (setf (gethash node memo) (cons :retracted nil))
+  (let ((root nil) (blocked nil))
+    (cond ((node-retracted-p node) (setf root (node-id node)))
+          ((and (null (node-fact node)) (null (node-justifications node))) (setf blocked t))
+          ((and (null (node-fact node)) (premise-links node)) (setf blocked t))
+          (t
+           (dolist (link (node-justifications node))
+             (when (link-enabled link)
+               (dolist (antecedent (link-antecedents link))
+                 (unless (node-in antecedent)
+                   (multiple-value-bind (kind cause) (out-cause antecedent memo)
+                     (case kind
+                       (:retracted (when (and cause (or (null root) (string< cause root)))
+                                     (setf root cause)))
+                       (:blocked (setf blocked t))))))))))
+    (let ((result (if (or root (not blocked)) (cons :retracted root) (cons :blocked nil))))
+      (setf (gethash node memo) result)
+      (values (car result) (cdr result)))))
+
+(defun project (node memo)
+  (cond ((null (node-fact node)) (values nil nil))
+        ((node-in node)
+         (values (if (member (node-status node) '(:active :disputed :human-verified))
+                     (node-status node)
+                     :active)
+                 nil))
+        (t (out-cause node memo))))
+
+(defun projected-status (jtms id)
+  "→ (values status cause) the fact's status implied by its current label."
+  (project (require-node jtms id) (make-hash-table :test 'eq)))
+
+(defun status-updates (jtms &key (retracted-at (now-timestamp)))
+  "Plists for CHANGESET-UPDATE :fact-status wherever the projection differs from the
+recorded status, sorted by fact id."
+  (let ((memo (make-hash-table :test 'eq))
+        (updates '()))
+    (loop for node across (jtms-node-vector jtms)
+          when (node-fact node)
+            do (multiple-value-bind (status cause) (project node memo)
+                 (unless (eq status (node-status node))
+                   (push (append (list :fact-id (node-id node) :status status)
+                                 (when (eq status :retracted) (list :retracted-at retracted-at))
+                                 (when cause (list :cause cause)))
+                         updates))))
+    (sort updates #'string< :key #'second)))
+
+(defun note-status-updates (jtms updates)
+  "Record committed UPDATES as the nodes' current statuses."
+  (dolist (update updates jtms)
+    (setf (node-status (require-node jtms (getf update :fact-id))) (getf update :status))))
+
+;;; Construction from a snapshot
+
+(defun jtms-from-snapshot (snapshot &key gate-premises)
+  "Build and label a JTMS from SNAPSHOT. GATE-PREMISES: alist (premise-id . in-p).
+A fact without justification records is an implicit :source premise. A :retracted fact
+whose retraction cause is itself (or absent) is a retracted root; others are recomputed."
+  (let ((jtms (make-jtms)))
+    (dolist (fact (snapshot-facts snapshot))
+      (add-fact-node jtms fact))
+    (dolist (justification (snapshot-justifications snapshot))
+      (add-justification-record jtms justification))
+    (loop for node across (copy-seq (jtms-node-vector jtms))
+          when (and (node-fact node) (null (node-justifications node)))
+            do (add-justification jtms (node-id node) '()
+                                  :support :source :source (fact-source-ref (node-fact node))))
+    (loop for (id . in) in gate-premises
+          do (set-premise-without-relabel jtms id in))
+    (loop for node across (jtms-node-vector jtms)
+          for fact = (node-fact node)
+          when (and fact (eq (fact-status fact) :retracted)
+                    (member (fact-retraction-cause fact) (list nil (fact-id fact)) :test #'equal))
+            do (setf (node-retracted-p node) t)
+               (dolist (link (node-justifications node))
+                 (setf (link-enabled link) nil)))
+    (relabel jtms)
+    jtms))
+
+(defun set-premise-without-relabel (jtms id in)
+  (let ((node (ensure-node jtms id)))
+    (if (premise-links node)
+        (dolist (link (premise-links node))
+          (setf (link-enabled link) (and in t)))
+        (add-premise jtms id :in in))))
+
+;;; Explanation (tool #10 tree node)
+
+(defun displayed-link (node)
+  (or (node-support node)
+      (find-if #'link-enabled (node-justifications node))
+      (first (node-justifications node))))
+
+(defun json-or-null (value)
+  (if value value 'null))
+
+(defun explain-tree (jtms id)
+  "Justification tree for ID: the well-founded support of an IN node, otherwise its first
+enabled justification. Cycles among OUT nodes are cut with empty antecedents."
+  (let ((memo (make-hash-table :test 'eq)))
+    (labels ((tree (node path)
+               (let* ((link (displayed-link node))
+                      (status (project node memo)))
+                 (json-object
+                  "fact_id" (node-id node)
+                  "status" (if status (vocab-string status) 'null)
+                  "support" (if (and link (link-support link)) (vocab-string (link-support link)) 'null)
+                  "rule" (json-or-null (and link (link-rule-name link)))
+                  "source" (json-or-null (and link (link-source link)))
+                  "antecedents"
+                  (if (or (null link) (member node path))
+                      (vector)
+                      (map 'vector (lambda (antecedent) (tree antecedent (cons node path)))
+                           (link-antecedents link)))))))
+      (tree (require-node jtms id) '()))))
