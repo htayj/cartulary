@@ -3,9 +3,10 @@
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (export '(*homonym-head-terms* +inheriting-operators+ +disposition-operators+ +promotion-alignment-rels+
             +synthesis-gate-finding-kinds+ +weight-inversion-margin+
-            source-catalog-imports accounting-derivations accounted-source-qids unaccounted-source-entities
+            source-catalog-imports accounting-derivations inherited-source-qids accounted-source-qids
+            unaccounted-source-entities
             effective-invariants invariant-conflicts stale-derivations-to-review
-            high-weight-candidates-to-promote)))
+            high-weight-candidates-to-promote deriving-derivations dangling-disposition-targets)))
 
 ;;; Layer 2 rule pack. Every rule reads the synthesis cluster's wm-index and the indexes of
 ;;; its imported source catalogs; nothing here is persisted.
@@ -29,7 +30,7 @@
 
 (defparameter *homonym-head-terms*
   '("frame" "window" "pane" "buffer" "group" "session" "terminal")
-  "Head nouns that make two entities of different sources a homonym even when their full names differ.")
+  "Head nouns that make two concepts of different sources a homonym even when their full names differ.")
 
 (defun source-catalog-imports (wm)
   "wm-indexes of WM's imported source catalogs, sorted by cluster id."
@@ -42,6 +43,13 @@
                        (alexandria:hash-table-values (wm-derivations wm)))
         #'string< :key #'derivation-id))
 
+(defun deriving-derivations (wm qid)
+  "Accounting derivations that create QID as a target or an added invariant."
+  (remove-if-not (lambda (derivation)
+                   (or (member qid (derivation-target-qids derivation) :test #'string=)
+                       (member qid (derivation-added-invariant-qids derivation) :test #'string=)))
+                 (accounting-derivations wm)))
+
 ;;; Homonyms
 
 (defun homonym-terms (entity)
@@ -49,11 +57,15 @@
          (head (subseq slug (1+ (or (position-if (lambda (char) (find char "-_./*+=!?")) slug :from-end t) -1))))
          (terms (remove "" (list (normalize-term slug) (normalize-term (or (entity-canonical-name entity) "")))
                         :test #'string=)))
-    (remove-duplicates (if (member head *homonym-head-terms* :test #'string=) (cons head terms) terms)
+    (remove-duplicates (if (and (eq :concept (entity-meta-kind entity))
+                                (member head *homonym-head-terms* :test #'string=))
+                           (cons head terms)
+                           terms)
                        :test #'string=)))
 
 (define-finding-rule unaligned-homonyms (wm :pack :synthesis)
-  "Same-meta-kind entities of two imported catalogs sharing a name or a watched head noun, with no alignment."
+  "Same-meta-kind entities of two imported catalogs sharing a name, or concepts sharing a watched head noun,
+with no alignment."
   (let ((by-term (make-hash-table :test 'equal))
         (pairs (make-hash-table :test 'equal))
         (findings '()))
@@ -85,23 +97,28 @@
   (alexandria:when-let ((imported (wm-imported wm (qid-cluster-id source-qid))))
     (mapcar #'invariant-info-qid (wm-invariants-for imported source-qid))))
 
-(defun accounted-source-qids (wm)
-  "Hash set of imported QIDs a live derivation accounts for: its sources, their inherited invariants
-and relations under an inheriting operator, and invariants it drops explicitly."
-  (let ((accounted (make-hash-table :test 'equal)))
-    (dolist (derivation (accounting-derivations wm))
-      (dolist (qid (derivation-dropped-invariant-qids derivation))
-        (setf (gethash qid accounted) t))
-      (dolist (source (derivation-source-qids derivation))
-        (setf (gethash source accounted) t)
-        (when (member (derivation-operator derivation) +inheriting-operators+)
+(defun inherited-source-qids (wm)
+  "Hash set of imported invariants and relations a live inheriting derivation carries over from its
+sources, less the invariants it drops."
+  (let ((inherited (make-hash-table :test 'equal)))
+    (dolist (derivation (accounting-derivations wm) inherited)
+      (when (member (derivation-operator derivation) +inheriting-operators+)
+        (dolist (source (derivation-source-qids derivation))
           (dolist (invariant (inherited-invariant-qids wm source))
-            (setf (gethash invariant accounted) t))
+            (unless (member invariant (derivation-dropped-invariant-qids derivation) :test #'string=)
+              (setf (gethash invariant inherited) t)))
           (alexandria:when-let ((imported (wm-imported wm (qid-cluster-id source))))
             (dolist (info (wm-relations imported))
               (when (or (equal source (relation-info-domain info)) (equal source (relation-info-range info)))
-                (setf (gethash (relation-info-qid info) accounted) t)))))))
-    accounted))
+                (setf (gethash (relation-info-qid info) inherited) t)))))))))
+
+(defun accounted-source-qids (wm)
+  "Hash set of imported QIDs a live derivation accounts for: its sources, their inherited invariants
+and relations under an inheriting operator, and invariants it drops explicitly."
+  (let ((accounted (inherited-source-qids wm)))
+    (dolist (derivation (accounting-derivations wm) accounted)
+      (dolist (qid (append (derivation-dropped-invariant-qids derivation) (derivation-source-qids derivation)))
+        (setf (gethash qid accounted) t)))))
 
 (defun unaccounted-source-entities (wm)
   "Non-stub entities of imported catalogs no live derivation accounts for, sorted by QID."
@@ -269,14 +286,33 @@ within dispatch-order and within lifetime-decoupling."
                                  "source_entities" (coerce (derivation-source-qids derivation) 'vector)
                                  "preferred_counterparts" (coerce preferred 'vector)))))
 
+(defun sources-from-cluster-p (wm qid cluster-id)
+  "True when QID is an entity of CLUSTER-ID, or an own target a live derivation sources from CLUSTER-ID."
+  (if (own-qid-p wm qid)
+      (some (lambda (derivation)
+              (some (lambda (source) (string= cluster-id (qid-cluster-id source)))
+                    (derivation-source-qids derivation)))
+            (deriving-derivations wm qid))
+      (string= cluster-id (qid-cluster-id qid))))
+
+(defun no-op-promotion-p (wm derivation source)
+  "A subsumed SOURCE whose every by target already sources from SOURCE's own catalog is already
+represented by the outweighing source; promoting it would change nothing."
+  (and (eq (derivation-operator derivation) :subsumed)
+       (derivation-by-qids derivation)
+       (every (lambda (by) (sources-from-cluster-p wm by (qid-cluster-id source)))
+              (derivation-by-qids derivation))))
+
 (defun high-weight-candidates-to-promote (wm)
   "Sources set aside (subsumed, deferred, dropped) under an older profile that are aligned with an
-entity of a source they now outweigh.
+entity of a source they now outweigh. A subsumed source whose by targets all derive from its own
+catalog is not a candidate.
 → JSON objects {source_entity, current_operator, aligned_with, alignment_rel, derivation_id}."
   (let ((profile (wm-active-profile wm)))
     (loop for derivation in (accounting-derivations wm)
           when (and (member (derivation-operator derivation) +disposition-operators+) (off-profile-p wm derivation))
             append (loop for source in (derivation-source-qids derivation)
+                         unless (no-op-promotion-p wm derivation source)
                          append (loop for alignment in (sort (copy-list (wm-alignments-of wm source)) #'string<
                                                              :key #'alignment-id)
                                       for other = (if (string= source (alignment-left-qid alignment))
@@ -317,3 +353,25 @@ entity of a source they now outweigh.
                                       (setf (gethash "prompt" detail) "promote")
                                       detail)))
            (high-weight-candidates-to-promote wm))))
+
+;;; Disposition targets
+
+(defun dangling-disposition-targets (wm)
+  "→ list of (derivation by-qid): own by targets of live subsumed derivations that no live derivation
+creates any more."
+  (loop for derivation in (accounting-derivations wm)
+        when (eq (derivation-operator derivation) :subsumed)
+          append (loop for by in (derivation-by-qids derivation)
+                       when (and (own-qid-p wm by) (null (deriving-derivations wm by)))
+                         collect (list derivation by))))
+
+(define-finding-rule dangling-disposition-targets (wm :pack :synthesis)
+  "A subsumed-by target whose deriving derivation was superseded; advisory, the gate does not wait on it."
+  (loop for (derivation by) in (dangling-disposition-targets wm)
+        collect (make-finding* :dangling-disposition-target (wm-cluster-id wm)
+                               (append (copy-list (derivation-source-qids derivation)) (list by))
+                               :severity :advisory
+                               :detail (json-object "derivation_id" (derivation-id derivation)
+                                                    "lineage_id" (derivation-lineage-id derivation)
+                                                    "operator" (vocab-string (derivation-operator derivation))
+                                                    "by" by))))

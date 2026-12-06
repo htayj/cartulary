@@ -14,7 +14,7 @@
 (defclass knowledge-base ()
   ((backend :initarg :backend :reader kb-backend)
    (resolver :initarg :resolver :initform nil :reader kb-resolver)
-   (max-retries :initarg :max-retries :initform 3 :reader kb-max-retries)
+   (max-retries :initarg :max-retries :initform 10 :reader kb-max-retries)
    (retry-count :initform 0 :accessor kb-retry-count)
    (states :initform (make-hash-table :test 'equal) :reader kb-states)
    (locks :initform (make-hash-table :test 'equal) :reader kb-locks)
@@ -22,7 +22,7 @@
   (:documentation "Engine entry point. Every operation on one cluster runs under that cluster's
 recursive lock; cluster states are rebuilt after each commit and never persisted."))
 
-(defun make-kb (&key backend resolver (max-retries 3))
+(defun make-kb (&key backend resolver (max-retries 10))
   (unless (typep backend 'storage-backend)
     (error "MAKE-KB needs a STORAGE-BACKEND, not ~S." backend))
   (make-instance 'knowledge-base :backend backend :resolver resolver :max-retries max-retries))

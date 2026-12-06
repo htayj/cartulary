@@ -85,10 +85,15 @@
   (bt:with-lock-held ((kb-lock kb))
     (incf (kb-retry-count kb))))
 
+(defun retry-backoff ()
+  "Pause 1-5 ms, uniformly jittered, so replicas that lost a compare-and-swap do not retry in lockstep."
+  (sleep (+ 0.001 (random 0.004))))
+
 (defun call-with-cluster-retries (kb cluster-id function)
-  "Run FUNCTION under CLUSTER-ID's lock. A lost compare-and-swap reloads the cluster and
-reruns FUNCTION, at most KB-MAX-RETRIES times; any other non-local exit drops the cached
-state so a half-applied JTMS is never reused."
+  "Run FUNCTION under CLUSTER-ID's lock. A lost compare-and-swap (another replica committed
+first) pauses for a short jittered interval, reloads the cluster and reruns FUNCTION, at most
+KB-MAX-RETRIES times; any other non-local exit drops the cached state so a half-applied JTMS is
+never reused."
   (with-cluster-lock (kb cluster-id)
     (loop for attempt from 0
           do (let ((done nil))
@@ -99,6 +104,7 @@ state so a half-applied JTMS is never reused."
                           (error condition))
                         (note-retry kb)
                         (setf done t)
+                        (retry-backoff)
                         (refresh-cluster-state kb cluster-id)))
                  (unless done (drop-cluster-state kb cluster-id)))))))
 

@@ -320,7 +320,10 @@
         (fiveam:is (member "diff_synthesis" design :test #'equal))
         (fiveam:is (member "tell" design :test #'equal))
         (fiveam:is (not (member "tell" synthesis :test #'equal)))
-        (fiveam:is (not (member "define_type" synthesis :test #'equal)))))))
+        (fiveam:is (not (member "define_type" synthesis :test #'equal)))
+        (fiveam:is (member "define_type" design :test #'equal))
+        (fiveam:is (member "suggest_merge" synthesis :test #'equal))
+        (fiveam:is (member "suggest_merge" design :test #'equal))))))
 
 (defun synthesis-mcp-tool (name arguments &key (mode "synthesize") (agent "planner") condition)
   (let* ((reply (call-mcp name arguments :mode mode :agent agent))
@@ -431,3 +434,166 @@
                   (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
              (unwind-protect (run-synthesis-mcp-workflow) (gw:stop-server server))))
       (backend-close backend))))
+
+(defun run-suggest-merge-workflow ()
+  (let ((rev1 (wire-path (synthesis-mcp-tool "create_cluster"
+                           (j "{'id':'synth/editor','layer_kind':'synthesis','description':'Editor components',
+                                'imports':['source/alpha','source/beta'],
+                                'profile':{'name':'even','source_weights':{'source/alpha':0.5,'source/beta':0.5}}}"))
+                         "cluster" "id")))
+    (flet ((derive (operator sources &rest fields)
+             (synthesis-mcp-tool "apply_derivation"
+                                 (apply #'json-object "synth_cluster" rev1 "operator" operator
+                                        "source_entities" sources "rationale" "test" fields))))
+      (derive "borrow" #("source/alpha#commands") "target" (j "{'slug':'commands','canonical_name':'Commands','meta_kind':'concept'}"))
+      (let ((encoder (derive "borrow" #("source/beta#encoder")
+                             "target" (j "{'slug':'encoder','canonical_name':'Encoder','meta_kind':'concept'}"))))
+        (fiveam:is (= 1 (length (gethash "active_invariant_conflicts" encoder)))))
+      (let* ((suggested (synthesis-mcp-tool "suggest_merge" (json-object "synth_cluster" rev1) :mode "design" :agent nil))
+             (component (wire-path suggested "components" 0))
+             (skeleton (gethash "skeleton" component)))
+        (fiveam:is (= 1 (gethash "open_conflict_count" suggested)))
+        (fiveam:is (equal "merge" (gethash "suggested_operator" component)))
+        (fiveam:is (equalp #("source/alpha#route-order" "source/beta#encode-order") (gethash "invariants" component)))
+        (fiveam:is (equalp #("source/alpha#commands" "source/beta#encoder") (gethash "source_entities" component)))
+        (fiveam:is (equal (json-string suggested)
+                          (json-string (wire-request "/api/tools/suggest_merge?mode=synthesize"
+                                                     :body (json-object "synth_cluster" rev1))))
+                       "REST and MCP agree")
+        (let ((applied (wire-request "/api/tools/apply_derivation?mode=synthesize" :body skeleton
+                                     :headers '(("X-Cartulary-Agent" . "planner")))))
+          (fiveam:is (equalp #() (gethash "active_invariant_conflicts" applied))
+                     "the skeleton applies unchanged and clears the component")))
+      (let ((cleared (synthesis-mcp-tool "suggest_merge" (json-object "synth_cluster" rev1) :agent nil)))
+        (fiveam:is (zerop (gethash "open_conflict_count" cleared)))
+        (fiveam:is (equalp #() (gethash "components" cleared)))))
+    (synthesis-mcp-tool "create_cluster"
+                        (json-object "id" "app/editor" "layer_kind" "app-design" "description" "Editor interface"
+                                     "imports" (vector rev1) "allow_draft_imports" t)
+                        :mode "design" :agent "designer")
+    (synthesis-mcp-tool "define_type"
+                        (j "{'cluster':'app/editor','type':'scenario','meta_kind':'scenario',
+                             'expected_predicates':[{'slug':'realizes','cardinality':'multi','value_kind':'entity'}]}")
+                        :mode "design" :agent "designer")
+    (synthesis-mcp-tool "tell"
+                        (j "{'cluster':'app/editor','source_ref':'design:dispatch',
+                             'entities':[{'slug':'type-a-key','canonical_name':'Type a key','type':'scenario'}],
+                             'facts':[{'subject':'type-a-key','predicate':'realizes',
+                                       'object':{'entity':'synth/editor@rev1#merged-dispatch-order'}}]}")
+                        :mode "design" :agent "designer")
+    (let ((listed (synthesis-mcp-tool "list_all" (j "{'cluster':'app/editor','type':'scenario'}") :mode "design")))
+      (fiveam:is (equal '(("app/editor#type-a-key" "scenario"))
+                        (map 'list (lambda (entity) (list (gethash "qid" entity) (gethash "meta_kind" entity)))
+                             (gethash "entities" listed)))
+                 "define_type in design mode gives scenarios their meta_kind"))))
+
+(fiveam:test suggest-merge-and-design-types-over-the-wire
+  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
+         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+    (unwind-protect
+         (progn
+           (seed-source backend "source/alpha" '(("commands" :concept) ("route-order" :invariant))
+                        (invariant-facts "route-order" :dispatch-order "commands"))
+           (seed-source backend "source/beta" '(("encoder" :concept) ("encode-order" :invariant))
+                        (invariant-facts "encode-order" :dispatch-order "encoder"))
+           (let* ((server (gw:start-server :port 0 :context kb :backend backend))
+                  (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
+             (unwind-protect (run-suggest-merge-workflow) (gw:stop-server server))))
+      (backend-close backend))))
+
+;;; Multi-replica writes against one PostgreSQL database. Each replica is its own KB with its own
+;;; connection pool, as separate gateway processes would be. Run with BACKEND=postgres after
+;;; scripts/services.sh up; BACKEND-RESET clears the store, so the database must be disposable.
+
+(defparameter *replica-cluster* "replicas")
+(defparameter *replica-neighbour* "replicas-neighbour")
+
+(defun replica-kb ()
+  (let ((backend (make-conformance-backend)))
+    (backend-open backend)
+    (engine:make-kb :backend backend)))
+
+(defun replica-tell (kb subject &optional (cluster *replica-cluster*))
+  (tell kb cluster (list (list :subject subject :predicate "note" :object (list :literal subject)))
+        :agent-id "replica" :source-ref "replica-test"))
+
+(defun in-thread (function)
+  "→ a thread running FUNCTION and a function returning (values finished-p error)."
+  (let ((finished nil) (failure nil))
+    (values (bt:make-thread (lambda ()
+                              (handler-case (progn (funcall function) (setf finished t))
+                                (error (condition) (setf failure condition)))))
+            (lambda () (values finished failure)))))
+
+(defun await (predicate &key (seconds 10))
+  (loop repeat (* seconds 100)
+        until (funcall predicate)
+        do (sleep 0.01))
+  (funcall predicate))
+
+(defun check-advisory-lock-queues-commits (a b)
+  (let ((held (bt:make-semaphore)) (release (bt:make-semaphore)))
+    (let ((holder (bt:make-thread
+                   (lambda ()
+                     (let ((postmodern:*database* (cartulary.postgres::connect-backend (engine:kb-backend a))))
+                       (unwind-protect
+                            (postmodern:with-transaction ()
+                              (postmodern:query "SELECT pg_advisory_xact_lock(hashtext($1))" *replica-cluster* :none)
+                              (bt:signal-semaphore held)
+                              (bt:wait-on-semaphore release :timeout 30))
+                         (postmodern:disconnect postmodern:*database*)))))))
+      (bt:wait-on-semaphore held)
+      (multiple-value-bind (writer writer-state) (in-thread (lambda () (replica-tell a "while-locked")))
+        (multiple-value-bind (neighbour neighbour-state)
+            (in-thread (lambda () (replica-tell b "unaffected" *replica-neighbour*)))
+          (fiveam:is (await (lambda () (nth-value 0 (funcall neighbour-state))))
+                     "the lock is per cluster: another cluster commits meanwhile")
+          (bt:join-thread neighbour))
+        (sleep 0.3)
+        (fiveam:is (not (funcall writer-state)) "a commit waits on its cluster's advisory lock")
+        (bt:signal-semaphore release)
+        (bt:join-thread holder)
+        (bt:join-thread writer)
+        (multiple-value-bind (finished failure) (funcall writer-state)
+          (fiveam:is (and finished (null failure)) "the queued commit lands once the lock is released: ~A" failure))))))
+
+(defun run-multi-replica-postgres ()
+  (let ((a (replica-kb)) (b (replica-kb)) (observer (replica-kb)))
+    (unwind-protect
+         (progn
+           (backend-reset (engine:kb-backend a))
+           (dolist (id (list *replica-cluster* *replica-neighbour*))
+             (engine:create-cluster a :id id :description "replicas" :layer-kind :general :agent-id "replica-a")
+             (engine:define-type a id "probe" :expected-predicates (list (list :slug "note" :cardinality :multi
+                                                                               :value-kind :literal))))
+           (let ((start (engine:state-version (engine:ensure-cluster-state a *replica-cluster*))))
+             (engine:ensure-cluster-state b *replica-cluster*)
+             (replica-tell a "a-first")
+             (replica-tell b "b-first")
+             (fiveam:is (<= 1 (engine:kb-retry-count b)) "a replica with a stale cache loses the CAS, reloads and retries")
+             (check-advisory-lock-queues-commits a b)
+             (let ((lock (bt:make-lock)) (failures '()))
+               (mapc #'bt:join-thread
+                     (loop for replica in (list a b)
+                           for name in '("a" "b")
+                           append (loop for thread below 4
+                                        collect (let ((replica replica) (prefix (format nil "~A~D" name thread)))
+                                                  (bt:make-thread
+                                                   (lambda ()
+                                                     (dotimes (i 5)
+                                                       (handler-case (replica-tell replica (format nil "~A-~D" prefix i))
+                                                         (error (condition)
+                                                           (bt:with-lock-held (lock)
+                                                             (push (princ-to-string condition) failures)))))))))))
+               (fiveam:is (null failures) "every concurrent write lands: ~S" failures))
+             (let ((state (engine:ensure-cluster-state observer *replica-cluster*)))
+               (fiveam:is (= (+ start 43) (engine:state-version state)) "one version per commit, none lost or doubled")
+               (fiveam:is (= 43 (getf (ask observer *replica-cluster* (list :predicate "note")) :total))))))
+      (ignore-errors (backend-reset (engine:kb-backend observer)))
+      (dolist (kb (list a b observer))
+        (backend-close (engine:kb-backend kb))))))
+
+(fiveam:test multi-replica-postgres-commits
+  (if (equal "postgres" (uiop:getenv "BACKEND"))
+      (run-multi-replica-postgres)
+      (fiveam:skip "Set BACKEND=postgres with scripts/services.sh up to run the live multi-replica check.")))

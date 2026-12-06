@@ -10,8 +10,7 @@
       "record": "competency-question",
       "required_meta_kinds": [
         "concept",
-        "relation",
-        "invariant"
+        "relation"
       ]
     },
     {
@@ -34,7 +33,6 @@
       "record": "competency-question",
       "required_meta_kinds": [
         "concept",
-        "relation",
         "invariant"
       ]
     },
@@ -46,9 +44,7 @@
       "record": "competency-question",
       "required_meta_kinds": [
         "concept",
-        "operation",
-        "relation",
-        "invariant"
+        "operation"
       ]
     },
     {
@@ -59,8 +55,7 @@
       "record": "competency-question",
       "required_meta_kinds": [
         "concept",
-        "relation",
-        "operation"
+        "invariant"
       ]
     },
     {
@@ -71,8 +66,7 @@
       "record": "competency-question",
       "required_meta_kinds": [
         "concept",
-        "operation",
-        "invariant"
+        "operation"
       ]
     },
     {
@@ -83,7 +77,6 @@
       "record": "competency-question",
       "required_meta_kinds": [
         "concept",
-        "relation",
         "operation",
         "invariant"
       ]

@@ -45,7 +45,8 @@
              :reason :dropped-invariants :added-invariants :supersedes)
     (install "reweight_synthesis_profile" #'cartulary.engine:reweight-synthesis-profile '("synth_cluster")
              :profile-name :source-weights :design-axes)
-    (install "diff_synthesis" #'cartulary.engine:diff-synthesis '("rev_a" "rev_b")))
+    (install "diff_synthesis" #'cartulary.engine:diff-synthesis '("rev_a" "rev_b"))
+    (install "suggest_merge" #'cartulary.engine:suggest-merge '("synth_cluster")))
   registry)
 
 (export 'register-synthesis-handlers)
