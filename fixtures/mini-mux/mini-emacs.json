@@ -1,0 +1,388 @@
+{
+  "cluster": {
+    "id": "mini-emacs",
+    "description": "Mini GNU Emacs slice: frames, windows, buffers, modes and display policy"
+  },
+  "anchors": [
+    {
+      "anchor_key": "mini-emacs:elisp/frames",
+      "kind": "manual-section",
+      "locator": "mini-emacs.texi#frames",
+      "title": "Frames"
+    },
+    {
+      "anchor_key": "mini-emacs:elisp/windows",
+      "kind": "manual-section",
+      "locator": "mini-emacs.texi#windows",
+      "title": "Windows"
+    },
+    {
+      "anchor_key": "mini-emacs:elisp/buffers",
+      "kind": "manual-section",
+      "locator": "mini-emacs.texi#buffers",
+      "title": "Buffers"
+    },
+    {
+      "anchor_key": "mini-emacs:elisp/modes",
+      "kind": "manual-section",
+      "locator": "mini-emacs.texi#modes",
+      "title": "Major and minor modes"
+    },
+    {
+      "anchor_key": "mini-emacs:elisp/window-configurations",
+      "kind": "manual-section",
+      "locator": "mini-emacs.texi#window-configurations",
+      "title": "Window configurations"
+    },
+    {
+      "anchor_key": "mini-emacs:elisp/display-buffer",
+      "kind": "manual-section",
+      "locator": "mini-emacs.texi#display-buffer",
+      "title": "Choosing a window for display"
+    },
+    {
+      "anchor_key": "mini-emacs:elisp/appendix-tips",
+      "kind": "manual-section",
+      "locator": "mini-emacs.texi#appendix-tips",
+      "title": "Tips and conventions"
+    }
+  ],
+  "out_of_scope": {
+    "anchor_keys": [
+      "mini-emacs:elisp/appendix-tips"
+    ],
+    "rationale": "Coding conventions for Lisp packages say nothing about window or buffer semantics."
+  },
+  "entities": [
+    {
+      "meta_kind": "concept",
+      "slug": "frame",
+      "canonical_name": "Frame",
+      "summary": "Operating-system window that contains a tree of Emacs windows and a minibuffer.",
+      "facets": {
+        "root": true,
+        "identity-basis": "frame object",
+        "lifetime-owner": "display server",
+        "structural-relations": [
+          "live-window"
+        ],
+        "state-facets": [
+          "size in characters",
+          "focus"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/frames"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "live-window",
+      "canonical_name": "Live window",
+      "summary": "Leaf of the window tree that displays one buffer.",
+      "facets": {
+        "root": true,
+        "identity-basis": "window object",
+        "lifetime-owner": "frame",
+        "structural-relations": [
+          "buffer",
+          "frame"
+        ],
+        "state-facets": [
+          "point",
+          "window start",
+          "dedicated flag"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/windows"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "buffer",
+      "canonical_name": "Buffer",
+      "summary": "Text container that may be shown in many windows at once.",
+      "facets": {
+        "root": true,
+        "identity-basis": "buffer name",
+        "lifetime-owner": "user",
+        "structural-relations": [
+          "major-mode"
+        ],
+        "state-facets": [
+          "text",
+          "buffer-local variables"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/buffers"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "major-mode",
+      "canonical_name": "Major mode",
+      "summary": "Buffer-local behavior bundle that owns the local keymap.",
+      "facets": {
+        "root": true,
+        "identity-basis": "mode symbol",
+        "lifetime-owner": "buffer",
+        "structural-relations": [
+          "buffer"
+        ],
+        "state-facets": [
+          "local keymap",
+          "syntax table"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/modes"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "window-configuration",
+      "canonical_name": "Window configuration",
+      "summary": "Snapshot of the window layout of a frame.",
+      "facets": {
+        "root": true,
+        "identity-basis": "snapshot object",
+        "lifetime-owner": "caller",
+        "structural-relations": [
+          "frame",
+          "live-window"
+        ],
+        "state-facets": [
+          "window sizes",
+          "displayed buffers"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/window-configurations"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "display-buffer-alist",
+      "canonical_name": "Display buffer alist",
+      "summary": "Ordered rules that choose or create the window used to display a buffer.",
+      "facets": {
+        "root": true,
+        "identity-basis": "variable binding",
+        "lifetime-owner": "user",
+        "structural-relations": [
+          "buffer",
+          "live-window"
+        ],
+        "state-facets": [
+          "rules",
+          "action functions"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/display-buffer"
+      ]
+    },
+    {
+      "meta_kind": "relation",
+      "slug": "window-shows",
+      "canonical_name": "Window shows buffer",
+      "facets": {
+        "domain": "live-window",
+        "range": "buffer",
+        "cardinality": "N:1",
+        "mutability": "changes on switch-to-buffer",
+        "inverse-slug": "buffer-shown-in"
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/windows"
+      ]
+    },
+    {
+      "meta_kind": "relation",
+      "slug": "frame-contains",
+      "canonical_name": "Frame contains window",
+      "facets": {
+        "domain": "frame",
+        "range": "live-window",
+        "cardinality": "1:N",
+        "mutability": "changes on split and delete",
+        "inverse-slug": "window-frame"
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/frames"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-multi-view",
+      "canonical_name": "Multi-view buffers",
+      "facets": {
+        "applies-to": [
+          "buffer",
+          "live-window"
+        ],
+        "invariant-family": "cardinality-sharing",
+        "statement": "A buffer may be displayed in any number of windows and each window keeps its own point and start."
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/buffers",
+        "mini-emacs:elisp/windows"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-mode-dispatch",
+      "canonical_name": "Mode keymap dispatch",
+      "facets": {
+        "applies-to": [
+          "major-mode"
+        ],
+        "invariant-family": "dispatch-order",
+        "statement": "Key lookup consults minor mode maps, then the major mode local map, then the global map."
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/modes"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-config-undo",
+      "canonical_name": "Layout restore",
+      "facets": {
+        "applies-to": [
+          "window-configuration",
+          "frame"
+        ],
+        "invariant-family": "topology",
+        "statement": "Restoring a window configuration rebuilds the window tree of its frame."
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/window-configurations"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-first-match",
+      "canonical_name": "First matching display rule",
+      "facets": {
+        "applies-to": [
+          "display-buffer-alist"
+        ],
+        "invariant-family": "exclusivity",
+        "statement": "The first matching rule of the alist chooses the window; later rules are not consulted."
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/display-buffer"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "display-buffer",
+      "canonical_name": "Display buffer",
+      "facets": {
+        "typed-inputs": [
+          "buffer",
+          "display-buffer-alist"
+        ],
+        "mutates": [
+          "live-window"
+        ],
+        "preserves-invariants": [
+          "inv-multi-view",
+          "inv-first-match"
+        ],
+        "failure-or-edge-cases": [
+          "Falls back to the selected window when no rule matches."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/display-buffer"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "set-window-configuration",
+      "canonical_name": "Set window configuration",
+      "facets": {
+        "typed-inputs": [
+          "window-configuration"
+        ],
+        "mutates": [
+          "frame",
+          "live-window"
+        ],
+        "preserves-invariants": [
+          "inv-config-undo"
+        ],
+        "failure-or-edge-cases": [
+          "Windows whose buffers were killed show a fallback buffer."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/window-configurations"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "set-major-mode",
+      "canonical_name": "Set major mode",
+      "facets": {
+        "typed-inputs": [
+          "major-mode"
+        ],
+        "mutates": [
+          "buffer"
+        ],
+        "preserves-invariants": [
+          "inv-mode-dispatch"
+        ],
+        "failure-or-edge-cases": [
+          "Buffer-local variables survive unless the mode kills all local variables."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-emacs:elisp/modes"
+      ]
+    }
+  ],
+  "competency_questions": [
+    {
+      "cq_code": "CQ-SPACE",
+      "not_supported": "The excerpt does not describe the leaf realization of windows."
+    },
+    {
+      "cq_code": "CQ-OCCUPANCY",
+      "support": [
+        "window-shows",
+        "inv-multi-view"
+      ]
+    },
+    {
+      "cq_code": "CQ-VIEW-STATE",
+      "support": [
+        "inv-multi-view"
+      ]
+    },
+    {
+      "cq_code": "CQ-INPUT",
+      "not_supported": "The excerpt does not describe the display event pipeline."
+    },
+    {
+      "cq_code": "CQ-TYPED-UI",
+      "not_supported": "The excerpt does not describe typed output."
+    },
+    {
+      "cq_code": "CQ-PLACEMENT-HISTORY",
+      "support": [
+        "display-buffer"
+      ]
+    },
+    {
+      "cq_code": "CQ-PROCESS-GEOMETRY",
+      "not_supported": "The excerpt does not describe process window sizes."
+    }
+  ],
+  "cq_anchor": "mini-emacs:elisp/windows"
+}

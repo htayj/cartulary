@@ -1,0 +1,364 @@
+{
+  "cluster": {
+    "id": "mini-stumpwm",
+    "description": "Mini StumpWM slice: groups, heads, tile frames and frame preferences"
+  },
+  "anchors": [
+    {
+      "anchor_key": "mini-stumpwm:manual/frames",
+      "kind": "manual-section",
+      "locator": "mini-stumpwm.texi#frames",
+      "title": "Frames"
+    },
+    {
+      "anchor_key": "mini-stumpwm:manual/groups",
+      "kind": "manual-section",
+      "locator": "mini-stumpwm.texi#groups",
+      "title": "Groups"
+    },
+    {
+      "anchor_key": "mini-stumpwm:manual/heads",
+      "kind": "manual-section",
+      "locator": "mini-stumpwm.texi#heads",
+      "title": "Multiple monitors"
+    },
+    {
+      "anchor_key": "mini-stumpwm:manual/placement",
+      "kind": "manual-section",
+      "locator": "mini-stumpwm.texi#placement",
+      "title": "Frame preferences"
+    },
+    {
+      "anchor_key": "mini-stumpwm:manual/keymaps",
+      "kind": "manual-section",
+      "locator": "mini-stumpwm.texi#keymaps",
+      "title": "Key maps"
+    },
+    {
+      "anchor_key": "mini-stumpwm:manual/appendix-faq",
+      "kind": "manual-section",
+      "locator": "mini-stumpwm.texi#appendix-faq",
+      "title": "Frequently asked questions"
+    }
+  ],
+  "out_of_scope": {
+    "anchor_keys": [
+      "mini-stumpwm:manual/appendix-faq"
+    ],
+    "rationale": "Installation troubleshooting answers do not describe window management semantics."
+  },
+  "entities": [
+    {
+      "meta_kind": "concept",
+      "slug": "tile-frame",
+      "canonical_name": "Frame",
+      "summary": "Rectangle of a group tiling tree that holds at most one window at a time.",
+      "facets": {
+        "root": true,
+        "identity-basis": "frame number within group",
+        "lifetime-owner": "group",
+        "structural-relations": [
+          "frame-tree"
+        ],
+        "state-facets": [
+          "geometry",
+          "window stack"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/frames"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "group",
+      "canonical_name": "Group",
+      "summary": "Named workspace that owns a frame tree and a window list.",
+      "facets": {
+        "root": true,
+        "identity-basis": "group number and name",
+        "lifetime-owner": "screen",
+        "structural-relations": [
+          "frame-tree",
+          "head"
+        ],
+        "state-facets": [
+          "name",
+          "window list"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/groups"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "head",
+      "canonical_name": "Head",
+      "summary": "Physical monitor area that a group tiles.",
+      "facets": {
+        "root": true,
+        "identity-basis": "head number",
+        "lifetime-owner": "screen",
+        "structural-relations": [
+          "group"
+        ],
+        "state-facets": [
+          "geometry",
+          "mode line"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/heads"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "frame-preference",
+      "canonical_name": "Frame preference",
+      "summary": "Rule that sends a newly mapped window to a named group and frame.",
+      "facets": {
+        "root": true,
+        "identity-basis": "rule position",
+        "lifetime-owner": "configuration",
+        "structural-relations": [
+          "group",
+          "tile-frame"
+        ],
+        "state-facets": [
+          "window class matchers",
+          "target frame number"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/placement"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "keymap",
+      "canonical_name": "Key map",
+      "summary": "Table from key chords to commands with a prefix key.",
+      "facets": {
+        "root": true,
+        "identity-basis": "map object",
+        "lifetime-owner": "configuration",
+        "structural-relations": [
+          "group"
+        ],
+        "state-facets": [
+          "bindings",
+          "prefix key"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/keymaps"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "frame-tree",
+      "canonical_name": "Frame tree",
+      "summary": "Binary split tree whose leaves are tile frames.",
+      "facets": {
+        "root": true,
+        "identity-basis": "group",
+        "lifetime-owner": "group",
+        "structural-relations": [
+          "tile-frame"
+        ],
+        "state-facets": [
+          "split ratios"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/frames"
+      ]
+    },
+    {
+      "meta_kind": "relation",
+      "slug": "group-frames",
+      "canonical_name": "Group frames",
+      "facets": {
+        "domain": "group",
+        "range": "tile-frame",
+        "cardinality": "1:N",
+        "mutability": "changes on split and remove",
+        "inverse-slug": "frame-group"
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/groups",
+        "mini-stumpwm:manual/frames"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-exclusive-window",
+      "canonical_name": "One window per tile",
+      "facets": {
+        "applies-to": [
+          "tile-frame",
+          "frame-tree"
+        ],
+        "invariant-family": "exclusivity",
+        "statement": "A tile frame shows exactly one window and a window is shown in exactly one frame."
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/frames"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-single-focus",
+      "canonical_name": "Single focus",
+      "facets": {
+        "applies-to": [
+          "group",
+          "head"
+        ],
+        "invariant-family": "focus-vs-control",
+        "statement": "Each group has exactly one focused frame on exactly one head and keyboard input follows it."
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/groups",
+        "mini-stumpwm:manual/heads"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-first-match-rule",
+      "canonical_name": "First matching preference",
+      "facets": {
+        "applies-to": [
+          "frame-preference"
+        ],
+        "invariant-family": "exclusivity",
+        "statement": "The first frame preference that matches a new window decides its group and frame."
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/placement"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-keymap-nesting",
+      "canonical_name": "Key map nesting",
+      "facets": {
+        "applies-to": [
+          "keymap"
+        ],
+        "invariant-family": "topology",
+        "statement": "A prefix key opens a nested key map that is searched until a binding or an unbound chord ends the lookup."
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/keymaps"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "pull-window",
+      "canonical_name": "Pull window",
+      "facets": {
+        "typed-inputs": [
+          "group",
+          "tile-frame"
+        ],
+        "mutates": [
+          "tile-frame",
+          "frame-tree"
+        ],
+        "preserves-invariants": [
+          "inv-exclusive-window"
+        ],
+        "failure-or-edge-cases": [
+          "Does nothing when the window is already in the current frame."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/groups"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "place-window",
+      "canonical_name": "Place window",
+      "facets": {
+        "typed-inputs": [
+          "frame-preference",
+          "group"
+        ],
+        "mutates": [
+          "group",
+          "head"
+        ],
+        "preserves-invariants": [
+          "inv-first-match-rule"
+        ],
+        "failure-or-edge-cases": [
+          "Uses the current group when no preference matches."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/placement"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "invoke-binding",
+      "canonical_name": "Invoke binding",
+      "facets": {
+        "typed-inputs": [
+          "keymap"
+        ],
+        "mutates": [
+          "group"
+        ],
+        "preserves-invariants": [
+          "inv-keymap-nesting",
+          "inv-single-focus"
+        ],
+        "failure-or-edge-cases": [
+          "An unbound chord is reported and the prefix state is cleared."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-stumpwm:manual/keymaps"
+      ]
+    }
+  ],
+  "competency_questions": [
+    {
+      "cq_code": "CQ-SPACE",
+      "support": [
+        "group-frames"
+      ]
+    },
+    {
+      "cq_code": "CQ-OCCUPANCY",
+      "not_supported": "The excerpt does not describe content held by frames beyond the single window."
+    },
+    {
+      "cq_code": "CQ-VIEW-STATE",
+      "not_supported": "A frame never shows the same window as another frame."
+    },
+    {
+      "cq_code": "CQ-INPUT",
+      "not_supported": "The excerpt does not describe the full event dispatch chain."
+    },
+    {
+      "cq_code": "CQ-TYPED-UI",
+      "not_supported": "The excerpt does not describe typed output."
+    },
+    {
+      "cq_code": "CQ-PLACEMENT-HISTORY",
+      "support": [
+        "place-window"
+      ]
+    },
+    {
+      "cq_code": "CQ-PROCESS-GEOMETRY",
+      "not_supported": "The excerpt does not describe subprocess sizing."
+    }
+  ],
+  "cq_anchor": "mini-stumpwm:manual/frames"
+}

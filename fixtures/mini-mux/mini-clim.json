@@ -1,0 +1,354 @@
+{
+  "cluster": {
+    "id": "mini-clim",
+    "description": "Mini CLIM II slice: frames, sheets, presentations and command tables"
+  },
+  "anchors": [
+    {
+      "anchor_key": "mini-clim:spec/frames",
+      "kind": "manual-section",
+      "locator": "mini-clim.texi#frames",
+      "title": "Application frames"
+    },
+    {
+      "anchor_key": "mini-clim:spec/sheets",
+      "kind": "manual-section",
+      "locator": "mini-clim.texi#sheets",
+      "title": "Sheets"
+    },
+    {
+      "anchor_key": "mini-clim:spec/commands",
+      "kind": "manual-section",
+      "locator": "mini-clim.texi#commands",
+      "title": "Commands and command tables"
+    },
+    {
+      "anchor_key": "mini-clim:spec/presentations",
+      "kind": "manual-section",
+      "locator": "mini-clim.texi#presentations",
+      "title": "Presentations"
+    },
+    {
+      "anchor_key": "mini-clim:spec/output-records",
+      "kind": "manual-section",
+      "locator": "mini-clim.texi#output-records",
+      "title": "Output records"
+    },
+    {
+      "anchor_key": "mini-clim:spec/translators",
+      "kind": "manual-section",
+      "locator": "mini-clim.texi#translators",
+      "title": "Presentation translators"
+    },
+    {
+      "anchor_key": "mini-clim:spec/appendix-changes",
+      "kind": "manual-section",
+      "locator": "mini-clim.texi#appendix-changes",
+      "title": "Changes from CLIM I"
+    }
+  ],
+  "out_of_scope": {
+    "anchor_keys": [
+      "mini-clim:spec/appendix-changes"
+    ],
+    "rationale": "Revision history of the specification describes no runtime behavior."
+  },
+  "entities": [
+    {
+      "meta_kind": "concept",
+      "slug": "application-frame",
+      "canonical_name": "Application frame",
+      "summary": "Top-level object that owns a command table and a tree of panes.",
+      "facets": {
+        "root": true,
+        "identity-basis": "frame instance",
+        "lifetime-owner": "frame manager",
+        "structural-relations": [
+          "sheet",
+          "command-table"
+        ],
+        "state-facets": [
+          "current layout",
+          "pointer documentation"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/frames"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "sheet",
+      "canonical_name": "Sheet",
+      "summary": "Node of the window hierarchy with its own coordinate system.",
+      "facets": {
+        "root": true,
+        "identity-basis": "sheet object",
+        "lifetime-owner": "parent sheet",
+        "structural-relations": [
+          "sheet",
+          "output-record"
+        ],
+        "state-facets": [
+          "region",
+          "transformation"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/sheets"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "command-table",
+      "canonical_name": "Command table",
+      "summary": "Named table mapping command names and gestures to commands.",
+      "facets": {
+        "root": true,
+        "identity-basis": "table name",
+        "lifetime-owner": "application frame",
+        "structural-relations": [
+          "application-frame",
+          "presentation-translator"
+        ],
+        "state-facets": [
+          "inherited tables",
+          "menu items"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/commands"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "presentation",
+      "canonical_name": "Presentation",
+      "summary": "Output record that remembers the object and presentation type it displays.",
+      "facets": {
+        "supertype": "output-record",
+        "identity-basis": "output record plus object",
+        "lifetime-owner": "output history",
+        "structural-relations": [
+          "output-record"
+        ],
+        "state-facets": [
+          "object",
+          "presentation type"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/presentations"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "output-record",
+      "canonical_name": "Output record",
+      "summary": "Retained description of drawn output.",
+      "facets": {
+        "root": true,
+        "identity-basis": "record instance",
+        "lifetime-owner": "output history",
+        "structural-relations": [
+          "sheet"
+        ],
+        "state-facets": [
+          "bounding rectangle",
+          "parent record"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/output-records"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "presentation-translator",
+      "canonical_name": "Presentation translator",
+      "summary": "Converts a presented object into a command argument for a gesture.",
+      "facets": {
+        "root": true,
+        "identity-basis": "translator name",
+        "lifetime-owner": "command table",
+        "structural-relations": [
+          "presentation",
+          "command-table"
+        ],
+        "state-facets": [
+          "gesture",
+          "tester"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/translators"
+      ]
+    },
+    {
+      "meta_kind": "relation",
+      "slug": "sheet-parent",
+      "canonical_name": "Sheet parent",
+      "facets": {
+        "domain": "sheet",
+        "range": "sheet",
+        "cardinality": "N:1",
+        "mutability": "reparentable",
+        "inverse-slug": "sheet-children"
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/sheets"
+      ]
+    },
+    {
+      "meta_kind": "relation",
+      "slug": "presents-object",
+      "canonical_name": "Presents object",
+      "facets": {
+        "domain": "presentation",
+        "range": "output-record",
+        "cardinality": "N:1",
+        "mutability": "fixed at creation",
+        "inverse-slug": "presented-by"
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/presentations"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-command-dispatch",
+      "canonical_name": "Command dispatch order",
+      "facets": {
+        "applies-to": [
+          "command-table",
+          "presentation-translator"
+        ],
+        "invariant-family": "dispatch-order",
+        "statement": "A gesture is resolved through the frame command table before the presentation translators run."
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/commands",
+        "mini-clim:spec/translators"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-sheet-tree",
+      "canonical_name": "Sheet tree",
+      "facets": {
+        "applies-to": [
+          "sheet",
+          "output-record"
+        ],
+        "invariant-family": "topology",
+        "statement": "Every sheet except the graft has exactly one parent, the hierarchy is acyclic, and output records hang off one sheet."
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/sheets",
+        "mini-clim:spec/output-records"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-presentation-scope",
+      "canonical_name": "Presentation scope",
+      "facets": {
+        "applies-to": [
+          "application-frame",
+          "presentation"
+        ],
+        "invariant-family": "topology",
+        "statement": "Every presentation belongs to the output history of exactly one application frame."
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/presentations",
+        "mini-clim:spec/frames"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "execute-command",
+      "canonical_name": "Execute command",
+      "facets": {
+        "typed-inputs": [
+          "command-table",
+          "presentation",
+          "presentation-translator"
+        ],
+        "mutates": [
+          "application-frame"
+        ],
+        "preserves-invariants": [
+          "inv-command-dispatch"
+        ],
+        "failure-or-edge-cases": [
+          "Signals command-not-accessible when the table does not list the command."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/commands"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "present",
+      "canonical_name": "Present",
+      "facets": {
+        "typed-inputs": [
+          "output-record",
+          "presentation"
+        ],
+        "mutates": [
+          "sheet"
+        ],
+        "preserves-invariants": [
+          "inv-sheet-tree"
+        ],
+        "failure-or-edge-cases": [
+          "Output outside the viewport is recorded but not drawn."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-clim:spec/presentations",
+        "mini-clim:spec/output-records"
+      ]
+    }
+  ],
+  "competency_questions": [
+    {
+      "cq_code": "CQ-SPACE",
+      "support": [
+        "sheet-parent"
+      ]
+    },
+    {
+      "cq_code": "CQ-OCCUPANCY",
+      "not_supported": "The excerpt does not describe how content is held by containers."
+    },
+    {
+      "cq_code": "CQ-VIEW-STATE",
+      "not_supported": "The excerpt does not describe views sharing content."
+    },
+    {
+      "cq_code": "CQ-INPUT",
+      "support": [
+        "execute-command"
+      ]
+    },
+    {
+      "cq_code": "CQ-TYPED-UI",
+      "support": [
+        "inv-presentation-scope"
+      ]
+    },
+    {
+      "cq_code": "CQ-PLACEMENT-HISTORY",
+      "not_supported": "The excerpt does not describe automatic placement or histories."
+    },
+    {
+      "cq_code": "CQ-PROCESS-GEOMETRY",
+      "not_supported": "The excerpt does not describe subprocesses or terminal geometry."
+    }
+  ],
+  "cq_anchor": "mini-clim:spec/frames"
+}

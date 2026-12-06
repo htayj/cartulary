@@ -1,0 +1,294 @@
+{
+  "cluster": {
+    "id": "mini-herdr-core",
+    "description": "Mini herdr-core slice: terminals, observers and the single window size"
+  },
+  "anchors": [
+    {
+      "anchor_key": "mini-herdr-core:src/terminal",
+      "kind": "source-file",
+      "locator": "mini-herdr-core/terminal.rs",
+      "title": "Terminal"
+    },
+    {
+      "anchor_key": "mini-herdr-core:src/attach",
+      "kind": "source-file",
+      "locator": "mini-herdr-core/attach.rs",
+      "title": "Attach protocol"
+    },
+    {
+      "anchor_key": "mini-herdr-core:src/resize",
+      "kind": "source-file",
+      "locator": "mini-herdr-core/resize.rs",
+      "title": "Resize law"
+    },
+    {
+      "anchor_key": "mini-herdr-core:src/respawn",
+      "kind": "source-file",
+      "locator": "mini-herdr-core/respawn.rs",
+      "title": "Respawn"
+    },
+    {
+      "anchor_key": "mini-herdr-core:src/bench",
+      "kind": "source-file",
+      "locator": "mini-herdr-core/bench.rs",
+      "title": "Benchmarks"
+    }
+  ],
+  "out_of_scope": {
+    "anchor_keys": [
+      "mini-herdr-core:src/bench"
+    ],
+    "rationale": "Benchmark harness code does not define terminal attachment semantics."
+  },
+  "entities": [
+    {
+      "meta_kind": "concept",
+      "slug": "terminal",
+      "canonical_name": "Terminal",
+      "summary": "Pseudo-terminal pair with one screen state and exactly one window size.",
+      "facets": {
+        "root": true,
+        "identity-basis": "terminal id",
+        "lifetime-owner": "core daemon",
+        "structural-relations": [
+          "observer",
+          "incarnation"
+        ],
+        "state-facets": [
+          "screen grid",
+          "window size"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-herdr-core:src/terminal"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "observer",
+      "canonical_name": "Observer",
+      "summary": "Attached client that renders a terminal and may request a size.",
+      "facets": {
+        "root": true,
+        "identity-basis": "attach id",
+        "lifetime-owner": "client connection",
+        "structural-relations": [
+          "terminal"
+        ],
+        "state-facets": [
+          "requested size",
+          "controller flag"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-herdr-core:src/attach"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "winsize",
+      "canonical_name": "Window size",
+      "summary": "Rows and columns the child process sees.",
+      "facets": {
+        "root": true,
+        "identity-basis": "terminal",
+        "lifetime-owner": "terminal",
+        "structural-relations": [
+          "terminal"
+        ],
+        "state-facets": [
+          "rows",
+          "cols"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-herdr-core:src/resize"
+      ]
+    },
+    {
+      "meta_kind": "concept",
+      "slug": "incarnation",
+      "canonical_name": "Incarnation",
+      "summary": "One run of the child process behind a terminal.",
+      "facets": {
+        "root": true,
+        "identity-basis": "terminal and generation",
+        "lifetime-owner": "terminal",
+        "structural-relations": [
+          "terminal"
+        ],
+        "state-facets": [
+          "generation",
+          "exit status"
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-herdr-core:src/respawn"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-single-winsize",
+      "canonical_name": "Single window size",
+      "facets": {
+        "applies-to": [
+          "terminal",
+          "winsize"
+        ],
+        "invariant-family": "geometry-authority",
+        "statement": "A terminal has exactly one window size that all observers must render at."
+      },
+      "source_anchor_keys": [
+        "mini-herdr-core:src/resize",
+        "mini-herdr-core:src/terminal"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-respawn",
+      "canonical_name": "Respawn keeps identity",
+      "facets": {
+        "applies-to": [
+          "incarnation"
+        ],
+        "invariant-family": "lifetime-decoupling",
+        "statement": "A respawned incarnation keeps the terminal id and the attached observers."
+      },
+      "source_anchor_keys": [
+        "mini-herdr-core:src/respawn"
+      ]
+    },
+    {
+      "meta_kind": "invariant",
+      "slug": "inv-observer-attach",
+      "canonical_name": "Observer attachment",
+      "facets": {
+        "applies-to": [
+          "observer"
+        ],
+        "invariant-family": "topology",
+        "statement": "An observer is attached to exactly one terminal at a time."
+      },
+      "source_anchor_keys": [
+        "mini-herdr-core:src/attach"
+      ]
+    },
+    {
+      "meta_kind": "relation",
+      "slug": "terminal-observers",
+      "canonical_name": "Terminal observers",
+      "facets": {
+        "domain": "terminal",
+        "range": "observer",
+        "cardinality": "1:N",
+        "mutability": "changes on attach and detach",
+        "inverse-slug": "observer-terminal"
+      },
+      "source_anchor_keys": [
+        "mini-herdr-core:src/attach"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "attach-terminal",
+      "canonical_name": "Attach terminal",
+      "facets": {
+        "typed-inputs": [
+          "terminal",
+          "observer"
+        ],
+        "mutates": [
+          "terminal"
+        ],
+        "preserves-invariants": [
+          "inv-single-winsize",
+          "inv-observer-attach"
+        ],
+        "failure-or-edge-cases": [
+          "A second controller request is queued until the lease is released."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-herdr-core:src/attach"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "resize-terminal",
+      "canonical_name": "Resize terminal",
+      "facets": {
+        "typed-inputs": [
+          "winsize"
+        ],
+        "mutates": [
+          "terminal"
+        ],
+        "preserves-invariants": [
+          "inv-single-winsize"
+        ],
+        "failure-or-edge-cases": [
+          "A resize from a non-controller observer is ignored."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-herdr-core:src/resize"
+      ]
+    },
+    {
+      "meta_kind": "operation",
+      "slug": "respawn-terminal",
+      "canonical_name": "Respawn terminal",
+      "facets": {
+        "typed-inputs": [
+          "incarnation"
+        ],
+        "mutates": [
+          "terminal"
+        ],
+        "preserves-invariants": [
+          "inv-respawn"
+        ],
+        "failure-or-edge-cases": [
+          "The previous incarnation exit status is kept for the next attach."
+        ]
+      },
+      "source_anchor_keys": [
+        "mini-herdr-core:src/respawn"
+      ]
+    }
+  ],
+  "competency_questions": [
+    {
+      "cq_code": "CQ-SPACE",
+      "not_supported": "The slice has no geometry hierarchy above the terminal."
+    },
+    {
+      "cq_code": "CQ-OCCUPANCY",
+      "not_supported": "The slice has no containers for terminals."
+    },
+    {
+      "cq_code": "CQ-VIEW-STATE",
+      "not_supported": "The slice does not describe per-observer view state."
+    },
+    {
+      "cq_code": "CQ-INPUT",
+      "not_supported": "Input encoding lives in the common-term slice."
+    },
+    {
+      "cq_code": "CQ-TYPED-UI",
+      "not_supported": "The slice has no typed output."
+    },
+    {
+      "cq_code": "CQ-PLACEMENT-HISTORY",
+      "not_supported": "The slice has no placement policy."
+    },
+    {
+      "cq_code": "CQ-PROCESS-GEOMETRY",
+      "support": [
+        "attach-terminal"
+      ]
+    }
+  ],
+  "cq_anchor": "mini-herdr-core:src/attach"
+}
