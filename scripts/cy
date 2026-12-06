@@ -14,19 +14,12 @@ else
   arg="{}"
 fi
 
-if [[ "$arg" == "-" ]]; then
-  payload="$(cat)"
-elif [[ "$arg" == @* ]]; then
-  payload="$(cat "${arg#@}")"
-else
-  payload="$arg"
-fi
-
 url="${CARTULARY_URL:-http://127.0.0.1:7070}"
 agent="${CARTULARY_AGENT:-operator}"
 record_file="${CARTULARY_SESSION_LOG:-}"
 
-python3 - "$url" "$mode" "$tool" "$agent" "$record_file" <<'PY' "$payload"
+run_py() {
+  python3 - "$url" "$mode" "$tool" "$agent" "$record_file" <<'PY'
 import json
 import os
 import sys
@@ -34,7 +27,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-url, mode, tool, agent, record_file, payload = sys.argv[1:7]
+url, mode, tool, agent, record_file = sys.argv[1:6]
+payload = sys.stdin.read()
 args = json.loads(payload)
 body = json.dumps(args, separators=(",", ":"), sort_keys=True).encode("utf-8")
 endpoint = f"{url.rstrip('/')}/api/tools/{urllib.parse.quote(tool, safe='')}?mode={urllib.parse.quote(mode, safe='')}"
@@ -76,3 +70,12 @@ print(json.dumps(parsed, indent=2, sort_keys=True))
 if status >= 400:
     sys.exit(1)
 PY
+}
+
+if [[ "$arg" == "-" ]]; then
+  run_py
+elif [[ "$arg" == @* ]]; then
+  run_py < "${arg#@}"
+else
+  printf '%s' "$arg" | run_py
+fi
