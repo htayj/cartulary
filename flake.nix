@@ -3,7 +3,7 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504";
 
-  outputs = { nixpkgs, ... }:
+  outputs = { self, nixpkgs, ... }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
@@ -32,6 +32,13 @@
         pkgs.util-linux
       ];
     in {
+      packages.${system} = rec {
+        image = import ./deploy/nix/image.nix {
+          inherit pkgs;
+          revision = self.rev or self.dirtyRev or "unknown";
+        };
+        default = image;
+      };
       devShells.${system} = {
         default = pkgs.mkShell { packages = tools; };
         embeddings = pkgs.mkShell { packages = tools ++ [ embeddings ]; };
