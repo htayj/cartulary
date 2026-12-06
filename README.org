@@ -1,0 +1,31 @@
+#+title: Cartulary
+
+Cartulary is a Common Lisp ontology and expert-system memory project. The initial scaffold supplies the ASDF systems, test runner, and local storage services.
+
+* Development
+
+The default Nix shell provides SBCL 2.6.8, PostgreSQL 18 with pgvector, and Oxigraph. Use =nix develop .#embeddings= for the shell that also includes Python and FastEmbed.
+
+#+begin_src sh
+agent-job -- nix develop -c scripts/sbcl --non-interactive --eval '(asdf:load-system "cartulary")'
+agent-job -- nix develop -c scripts/test.sh contract
+agent-job -- nix develop -c scripts/sbcl --non-interactive --eval '(asdf:test-system "cartulary")'
+#+end_src
+
+=scripts/test.sh <suite>= runs a named FiveAM suite and inherits =BACKEND= and =RESOLVER= from the environment. The =contract= suite checks that both Common Lisp packages are locked after loading Lisa through Cartulary. Define additional suites in =CARTULARY.TESTS= with =:in cartulary= to include them in the top-level ASDF test operation.
+
+* Local storage
+
+Run =scripts/services.sh up= inside the development shell to start both stores and =scripts/services.sh status= to check their readiness. Run =scripts/services.sh down= to stop both processes. Data and logs are kept in =.state/= in the current worktree for subsequent runs.
+
+| Service    | Loopback endpoint            | Database or protocol                       |
+|------------+------------------------------+--------------------------------------------|
+| PostgreSQL | =127.0.0.1:55432=            | =cartulary= database and role, local trust |
+| Oxigraph   | =http://127.0.0.1:7878/query= | SPARQL HTTP                                |
+
+#+begin_src sh
+agent-job -- nix develop -c bash -c '
+  trap "scripts/services.sh down" EXIT
+  scripts/services.sh up && scripts/services.sh status
+'
+#+end_src

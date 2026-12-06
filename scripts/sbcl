@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export CARTULARY_REPO_ROOT
+CARTULARY_REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+# The Nix SBCL wrapper supplies the dependency registry and FASL translations.
+unset CL_SOURCE_REGISTRY ASDF_OUTPUT_TRANSLATIONS
+
+exec sbcl --noinform --no-userinit --no-sysinit --eval '(require :asdf)' \
+  --eval '(pushnew (uiop:ensure-directory-pathname (uiop:getenv "CARTULARY_REPO_ROOT")) asdf:*central-registry* :test (function equal))' \
+  "$@"
