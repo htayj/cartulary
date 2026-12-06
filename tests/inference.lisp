@@ -453,8 +453,9 @@
   "synth/mux@rev1 with one component, and app/mux importing it."
   (let ((kb (ikb)))
     (engine:create-cluster kb :id "synth/mux" :description "mux" :layer-kind :synthesis)
-    (tell kb "synth/mux@rev1" (list (list :subject "pane" :predicate "summary" :object (list :literal "a pane")))
-          :entities (list (list :slug "pane" :canonical-name "Pane")) :source-ref "derivation" :agent-id "synth")
+    (let ((engine:*derivation-context* '(:operator :borrow)))
+      (tell kb "synth/mux@rev1" (list (list :subject "pane" :predicate "summary" :object (list :literal "a pane")))
+            :entities (list (list :slug "pane" :canonical-name "Pane")) :source-ref "derivation" :agent-id "synth"))
     (unless (eq gate :draft)
       (let* ((state (engine:ensure-cluster-state kb "synth/mux@rev1"))
              (changeset (make-changeset :cluster-id "synth/mux@rev1" :expected-version (engine:state-version state))))
@@ -474,12 +475,14 @@
     (engine:create-cluster kb :id "synth/mux@rev2" :description "reweighted" :layer-kind :synthesis)
     (dolist (attempt (list (lambda () (engine:define-type kb "synth/mux@rev1" "thing"
                                                           :expected-predicates (list (ipredicate "x" :multi :literal))))
-                           (lambda () (tell kb "synth/mux@rev1" (list (iassert "pane" "note" 1)) :source-ref "late"))
+                           (lambda () (let ((engine:*derivation-context* '(:operator :borrow)))
+                                        (tell kb "synth/mux@rev1" (list (iassert "pane" "note" 1)) :source-ref "late")))
                            (lambda () (untell kb "synth/mux@rev1" (make-uuid-v7) :reason "late"))))
       (let ((condition (signals-condition (revision-immutable) (funcall attempt))))
         (fiveam:is (typep condition 'revision-immutable))
         (fiveam:is (equal "synth/mux@rev2" (and condition (revision-immutable-superseded-by condition))))))
-    (fiveam:is (= 1 (length (getf (tell kb "synth/mux@rev2" (list (iassert "pane" "note" 1)) :source-ref "ok")
+    (fiveam:is (= 1 (length (getf (let ((engine:*derivation-context* '(:operator :borrow)))
+                                    (tell kb "synth/mux@rev2" (list (iassert "pane" "note" 1)) :source-ref "ok"))
                                   :fact-ids))))))
 
 (fiveam:test app-design-guards-require-traceability
