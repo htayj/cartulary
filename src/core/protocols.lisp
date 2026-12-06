@@ -1,1 +1,159 @@
 (in-package #:cartulary.core)
+
+;;; storage-backend (ACTION_PLAN §2.1)
+
+(defclass storage-backend () ()
+  (:documentation "Durable store for clusters. Methods must be safe to call from any gateway thread."))
+
+(defgeneric backend-open (backend)
+  (:documentation "Connect and ensure schema/vocabulary. Idempotent."))
+
+(defgeneric backend-close (backend))
+
+(defgeneric backend-reset (backend)
+  (:documentation "Drop all data. Tests and benchmarks only."))
+
+(defgeneric list-cluster-records (backend &key layer)
+  (:documentation "→ list of CLUSTER, optionally restricted to LAYER (a layer-kind)."))
+
+(defgeneric load-cluster-snapshot (backend cluster-id)
+  (:documentation "→ CLUSTER-SNAPSHOT, or signal CLUSTER-NOT-FOUND."))
+
+(defgeneric commit-changeset (backend changeset)
+  (:documentation "Apply CHANGESET atomically with a compare-and-swap on the cluster version.
+→ the new version, or signal STALE-CLUSTER-VERSION without writing anything."))
+
+(defgeneric ensure-competency-pack (backend pack)
+  (:documentation "Idempotently upsert the global questions of COMPETENCY-PACK."))
+
+(defgeneric list-events (backend &key since cluster-id limit)
+  (:documentation "→ EVENTs created after timestamp SINCE, oldest first."))
+
+(defgeneric store-entity-vectors (backend cluster-id model rows)
+  (:documentation "ROWS: list of (qid text-hash (simple-array single-float (384))). Derived cache, unversioned."))
+
+(defgeneric load-entity-vectors (backend cluster-id model)
+  (:documentation "→ (values qids matrix): MATRIX is a row-major (simple-array single-float (*)) of n×dimension."))
+
+(defgeneric export-cluster (backend cluster-id format stream)
+  (:documentation "Write cluster CLUSTER-ID to STREAM as FORMAT (:jsonl or :trig)."))
+
+(defgeneric write-snapshot (format snapshot stream)
+  (:documentation "Serialize SNAPSHOT. Core provides :jsonl; the Oxigraph codec adds :trig."))
+
+(defmethod export-cluster ((backend storage-backend) cluster-id format stream)
+  (write-snapshot (check-vocab 'export-format format :field "format")
+                  (load-cluster-snapshot backend cluster-id)
+                  stream))
+
+;;; entity-resolver (ACTION_PLAN §2.2)
+
+(defclass entity-resolver () ()
+  (:documentation "Ranks fuzzy duplicate candidates; exact matches are the engine's job."))
+
+(defgeneric resolver-name (resolver)
+  (:documentation "→ \"lexical\", \"embedding\" or \"union\"."))
+
+(defgeneric index-cluster (resolver backend snapshot)
+  (:documentation "Full (re)build of the per-cluster index when a cluster-state loads."))
+
+(defgeneric note-entities (resolver backend cluster-id entities)
+  (:documentation "Incremental index update after a commit."))
+
+(defgeneric drop-cluster-index (resolver cluster-id))
+
+(defgeneric resolve-candidates (resolver cluster-id query &key aliases type-slug limit)
+  (:documentation "→ (values list-of-CANDIDATE degraded-p), best first."))
+
+(define-record candidate () (:wire-name "candidate" :key (qid))
+  (qid :qid :required t)
+  (score :unit-interval :required t)
+  (match-kind (:keyword match-kind) :required t)
+  (matched-text :string))
+
+(defclass union-resolver (entity-resolver)
+  ((members :initarg :members :reader union-resolver-members))
+  (:documentation "Hybrid escape hatch: queries every member and keeps each QID's best score."))
+
+(defun make-union-resolver (&rest members)
+  (make-instance 'union-resolver :members members))
+
+(defmethod resolver-name ((resolver union-resolver)) "union")
+
+(defmethod index-cluster ((resolver union-resolver) backend snapshot)
+  (dolist (member (union-resolver-members resolver))
+    (index-cluster member backend snapshot)))
+
+(defmethod note-entities ((resolver union-resolver) backend cluster-id entities)
+  (dolist (member (union-resolver-members resolver))
+    (note-entities member backend cluster-id entities)))
+
+(defmethod drop-cluster-index ((resolver union-resolver) cluster-id)
+  (dolist (member (union-resolver-members resolver))
+    (drop-cluster-index member cluster-id)))
+
+(defmethod resolve-candidates ((resolver union-resolver) cluster-id query
+                               &key aliases type-slug (limit 5))
+  (let ((best (make-hash-table :test 'equal))
+        (degraded nil))
+    (dolist (member (union-resolver-members resolver))
+      (multiple-value-bind (candidates member-degraded)
+          (resolve-candidates member cluster-id query
+                              :aliases aliases :type-slug type-slug :limit limit)
+        (when member-degraded (setf degraded t))
+        (dolist (candidate candidates)
+          (let ((current (gethash (candidate-qid candidate) best)))
+            (when (or (null current) (> (candidate-score candidate) (candidate-score current)))
+              (setf (gethash (candidate-qid candidate) best) candidate))))))
+    (let ((ranked (sort (alexandria:hash-table-values best)
+                        (lambda (a b)
+                          (or (> (candidate-score a) (candidate-score b))
+                              (and (= (candidate-score a) (candidate-score b))
+                                   (string< (candidate-qid a) (candidate-qid b))))))))
+      (values (subseq ranked 0 (min limit (length ranked))) degraded))))
+
+;;; Findings (rule output; recomputed, never persisted)
+
+(define-record finding () (:wire-name "finding" :key (kind cluster-id))
+  (kind (:keyword finding-kind) :required t)
+  (cluster-id :cluster-id :wire-key "cluster" :required t)
+  (severity (:keyword severity) :initform :blocking :required t)
+  (subjects (:list :qid))
+  (detail :json))
+
+;;; Protocol of Inference (ACTION_PLAN §2.3)
+
+(defgeneric tell (kb cluster assertions &key agent-id source-ref source-anchor-keys confidence on-conflict entities)
+  (:documentation "Assert ASSERTIONS into CLUSTER. Guards are :before methods specialized on the cluster's layer class."))
+
+(defgeneric untell (kb cluster fact-id &key agent-id reason)
+  (:documentation "Retract premise FACT-ID and cascade through the JTMS."))
+
+(defgeneric ask (kb cluster pattern &key include-inferred include-subtypes include-retracted limit)
+  (:documentation "Exhaustive fact retrieval; no truncation unless LIMIT."))
+
+(defgeneric list-all (kb cluster type-slug &key include-subtypes only-incomplete))
+
+(defgeneric explain (kb cluster fact-id)
+  (:documentation "→ the justification tree of FACT-ID."))
+
+(defgeneric get-gaps (kb cluster &key target kinds))
+
+(defgeneric get-frontier (kb cluster))
+
+(defgeneric derive-findings (kb cluster state)
+  (:documentation "→ list of FINDING; each layer's rule pack contributes a method.")
+  (:method-combination append :most-specific-last))
+
+(defgeneric rule-packs (cluster)
+  (:documentation "→ rule pack keywords loaded into CLUSTER's rule engine.")
+  (:method-combination append :most-specific-last))
+
+(defmethod rule-packs append ((cluster cluster))
+  '(:baseline))
+
+;;; Wire encoding
+
+(defgeneric wire-form (object)
+  (:documentation "→ jzon-ready JSON value. NIL encodes as [], :NULL as null, :FALSE as false,
+other keywords as their kebab-case strings, records by their declared fields."))

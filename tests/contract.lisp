@@ -1,5 +1,6 @@
 (defpackage #:cartulary.tests
-  (:use #:cl)
+  (:use #:cl #:cartulary.core)
+  (:local-nicknames (#:gw #:cartulary.gateway))
   (:export #:run-suite))
 
 (in-package #:cartulary.tests)
@@ -8,14 +9,662 @@
 (fiveam:def-suite contract :in cartulary)
 (fiveam:in-suite contract)
 
-#+sbcl
-(fiveam:test lisp-packages-locked-after-load
-  (fiveam:is (sb-ext:package-locked-p :common-lisp))
-  (fiveam:is (sb-ext:package-locked-p :cl-user)))
-
 (defun run-suite (name)
   "Run a registered Cartulary FiveAM suite and return true if it passes."
   (let ((suite (find-symbol (string-upcase name) :cartulary.tests)))
     (unless (and suite (fiveam:get-test suite))
       (error "Unknown Cartulary test suite ~S." name))
     (fiveam:run! suite)))
+
+(defun j (text)
+  "Parse JSON written with single quotes for readability."
+  (parse-json (substitute #\" #\' text)))
+
+(defmacro signals-validation ((&optional field) &body body)
+  `(fiveam:is (eq :signalled
+                  (handler-case (progn ,@body nil)
+                    (validation-error (condition)
+                      (declare (ignorable condition))
+                      ,(if field
+                           `(if (equal (validation-error-field condition) ,field) :signalled condition)
+                           :signalled))))))
+
+;;; Package locks
+
+#+sbcl
+(fiveam:test lisp-packages-locked-after-load
+  (fiveam:is (sb-ext:package-locked-p :common-lisp))
+  (fiveam:is (sb-ext:package-locked-p :cl-user)))
+
+;;; Protocol lambda lists (ACTION_PLAN §2.1–2.3)
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (require :sb-introspect))
+
+(defparameter *expected-lambda-lists*
+  '((backend-open (backend))
+    (backend-close (backend))
+    (backend-reset (backend))
+    (list-cluster-records (backend &key layer))
+    (load-cluster-snapshot (backend cluster-id))
+    (commit-changeset (backend changeset))
+    (ensure-competency-pack (backend pack))
+    (list-events (backend &key since cluster-id limit))
+    (store-entity-vectors (backend cluster-id model rows))
+    (load-entity-vectors (backend cluster-id model))
+    (export-cluster (backend cluster-id format stream))
+    (resolver-name (resolver))
+    (index-cluster (resolver backend snapshot))
+    (note-entities (resolver backend cluster-id entities))
+    (drop-cluster-index (resolver cluster-id))
+    (resolve-candidates (resolver cluster-id query &key aliases type-slug limit))
+    (tell (kb cluster assertions &key agent-id source-ref source-anchor-keys confidence on-conflict entities))
+    (untell (kb cluster fact-id &key agent-id reason))
+    (ask (kb cluster pattern &key include-inferred include-subtypes include-retracted limit))
+    (list-all (kb cluster type-slug &key include-subtypes only-incomplete))
+    (explain (kb cluster fact-id))
+    (get-gaps (kb cluster &key target kinds))
+    (get-frontier (kb cluster))
+    (derive-findings (kb cluster state))
+    (rule-packs (cluster))
+    (wire-form (object))))
+
+(defun lambda-list-names (lambda-list)
+  (mapcar (lambda (item) (symbol-name (if (consp item) (first item) item))) lambda-list))
+
+(fiveam:test protocol-generic-lambda-lists
+  (loop for (name expected) in *expected-lambda-lists*
+        for symbol = (find-symbol (symbol-name name) :cartulary.core)
+        do (fiveam:is (eq :external (nth-value 1 (find-symbol (symbol-name name) :cartulary.core)))
+                      "~A is not exported from CARTULARY.CORE" name)
+           (fiveam:is (typep (fdefinition symbol) 'generic-function) "~A is not generic" name)
+           (fiveam:is (equal (lambda-list-names expected)
+                             (lambda-list-names (sb-introspect:function-lambda-list (fdefinition symbol))))
+                      "~A lambda list is ~S" name
+                      (sb-introspect:function-lambda-list (fdefinition symbol)))))
+
+(defclass probe-catalog-cluster (source-catalog-cluster) ())
+
+(defmethod rule-packs append ((cluster probe-catalog-cluster))
+  '(:probe))
+
+(defmethod derive-findings append (kb (cluster probe-catalog-cluster) state)
+  (declare (ignore kb state))
+  (list :probe-finding))
+
+(fiveam:test rule-packs-and-findings-append
+  (let ((general (make-cluster-instance :layer-kind :general :id "historical-computing"))
+        (probe (make-instance 'probe-catalog-cluster :id "source/probe")))
+    (fiveam:is (equal '(:baseline) (rule-packs general)))
+    (fiveam:is (equal '(:baseline :probe) (rule-packs probe)))
+    (fiveam:is (equal '(:probe-finding) (derive-findings nil probe nil)))))
+
+(fiveam:test contract-version
+  (fiveam:is (string= "1.0.0" +contract-version+)))
+
+;;; Identity & vocabulary
+
+(fiveam:test uuid-v7-format-and-monotonicity
+  (let ((ids (loop repeat 5000 collect (make-uuid-v7)))
+        (now (unix-time-ms)))
+    (fiveam:is (every #'uuid-v7-p ids))
+    (fiveam:is (every #'valid-uuid-p ids))
+    (fiveam:is (= 5000 (length (remove-duplicates ids :test #'string=))))
+    (fiveam:is (loop for (a b) on ids while b always (string< a b)))
+    (fiveam:is (<= (abs (- now (uuid-v7-unix-ms (car (last ids))))) 5000))
+    (fiveam:is (char= #\7 (char (first ids) 14)))
+    (fiveam:is (find (char (first ids) 19) "89ab"))))
+
+(fiveam:test cluster-id-slug-qid-validation
+  (dolist (id '("historical-computing" "source/herdr-core" "source/clim-2" "synth/common-mux@rev2" "books"))
+    (fiveam:is (valid-cluster-id-p id) "~S should be a cluster id" id))
+  (dolist (id '("" "Source/x" "a/b/c" "synth/x@rev0" "synth/x@rev" "x#y" "a b"))
+    (fiveam:is (not (valid-cluster-id-p id)) "~S should not be a cluster id" id))
+  (dolist (slug '("pdp-11" "*top-map*" "window-dedicated-p" "1+" "set-process-window-size" "terminal.attach" "a_b"))
+    (fiveam:is (valid-slug-p slug) "~S should be a slug" slug))
+  (dolist (slug (list "" "PDP-11" "a b" "a/b" "a#b" "<x>" "a%b" (make-string 129 :initial-element #\a)))
+    (fiveam:is (not (valid-slug-p slug)) "~S should not be a slug" slug))
+  (fiveam:is (valid-qid-p "source/clim-2#presentation"))
+  (fiveam:is (valid-qid-p "synth/common-mux@rev2#buffer"))
+  (fiveam:is (not (valid-qid-p "presentation")))
+  (fiveam:is (not (valid-qid-p "source/clim-2#")))
+  (fiveam:is (equal '("source/clim-2" "presentation")
+                    (multiple-value-list (parse-qid "source/clim-2#presentation"))))
+  (fiveam:is (string= "books#soul-of-a-new-machine" (make-qid "books" "soul-of-a-new-machine")))
+  (fiveam:is (string= "books#x" (resolve-ref "x" "books")))
+  (fiveam:is (string= "other#x" (resolve-ref "other#x" "books")))
+  (fiveam:is (= 2 (cluster-id-revision "synth/common-mux@rev2")))
+  (fiveam:is (null (cluster-id-revision "synth/common-mux")))
+  (fiveam:is (string= "synth/common-mux@rev3" (cluster-id-at-revision "synth/common-mux@rev2" 3)))
+  (signals-validation ("qid") (check-qid "nope"))
+  (signals-validation ("cluster") (check-cluster-id "Nope"))
+  (signals-validation ("slug") (make-qid "books" "Bad Slug")))
+
+(fiveam:test closed-vocabularies
+  (fiveam:is (eq :source-catalog (parse-vocab 'layer-kind "source-catalog")))
+  (fiveam:is (eq :bridge-new (parse-vocab 'derivation-operator "bridge-new")))
+  (fiveam:is (eq :human-verified (parse-vocab 'fact-status "human-verified")))
+  (fiveam:is (equal '("general" "source-catalog" "synthesis" "app-design") (vocabulary-strings 'layer-kind)))
+  (fiveam:is (= 9 (length +derivation-operators+)))
+  (fiveam:is (= 15 (length +finding-kinds+)))
+  (fiveam:is (= 7 (length +invariant-families+)))
+  (fiveam:is (null (find-symbol "ZZ-NOT-A-LAYER" :keyword)))
+  (signals-validation ("layer_kind") (parse-vocab 'layer-kind "zz-not-a-layer"))
+  (signals-validation () (parse-vocab 'layer-kind "SOURCE-CATALOG"))
+  (signals-validation () (parse-vocab 'layer-kind 42))
+  (fiveam:is (null (find-symbol "ZZ-NOT-A-LAYER" :keyword)))
+  (fiveam:is (eq :ready (check-vocab 'gate-status :ready)))
+  (signals-validation () (check-vocab 'gate-status :general)))
+
+(fiveam:test normalize-term-and-slugify
+  (fiveam:is (string= (normalize-term "PDP-11") (normalize-term "pdp 11")))
+  (fiveam:is (string= "pdp11" (normalize-term "PDP-11")))
+  (fiveam:is (string= "pdp11" (normalize-term "ＰＤＰ－１１")))
+  (fiveam:is (string= "vax11780" (normalize-term "VAX-11/780")))
+  (fiveam:is (string= (normalize-term "terminal.attach") (normalize-term "Terminal Attach")))
+  (fiveam:is (string= "*top-map*" (slugify "*TOP-MAP*")))
+  (fiveam:is (string= "frame-tree-leaf" (slugify "  Frame Tree / Leaf  ")))
+  (fiveam:is (string= "retry-geometry" (slugify "RETRY-GEOMETRY")))
+  (fiveam:is (valid-slug-p (slugify (make-string 300 :initial-element #\x))))
+  (signals-validation () (slugify "///")))
+
+;;; Model, changeset, snapshot export
+
+(defun sample-snapshot (&key reverse)
+  (let* ((cluster-id "source/herdr-core")
+         (cluster (make-cluster-instance :layer-kind :source-catalog :id cluster-id
+                                         :description "Herdr core" :prefix "hc" :version 7
+                                         :gate-status :draft :created-at "2026-12-06T00:00:00.000Z"))
+         (terminal (make-entity :cluster-id cluster-id :slug "terminal" :canonical-name "Terminal"
+                                :aliases '("hc terminal") :meta-kind :concept :type-slug "concept"))
+         (attach (make-entity :cluster-id cluster-id :slug "terminal.attach" :meta-kind :operation))
+         (stub (make-entity :cluster-id cluster-id :slug "channel" :stub-p t))
+         (fact-a (make-instance 'fact :id "01a24a3d-4a32-7352-b1d4-cc5c71d9ef80" :cluster-id cluster-id
+                                      :subject (entity-qid attach) :predicate "mutates"
+                                      :object (make-entity-object (entity-qid terminal))
+                                      :anchor-ids '("01a24a3d-4a32-7352-b1d4-cc5c71d9ef81")
+                                      :asserted-by "cat-hc" :source-ref "hc-schema:0.1.22"))
+         (fact-b (make-instance 'fact :id "01a24a3d-4a32-7352-b1d4-cc5c71d9ef82" :cluster-id cluster-id
+                                      :subject (entity-qid terminal) :predicate "identity-basis"
+                                      :object (make-literal-object "terminal id string" :string)
+                                      :confidence 0.75d0 :status :disputed))
+         (justification (make-instance 'justification :id "01a24a3d-4a32-7352-b1d4-cc5c71d9ef83"
+                                                      :fact-id (fact-id fact-a) :support :source
+                                                      :detail (json-object "anchor" "rpc:terminal.attach")))
+         (card (make-instance 'schema-card :cluster-id cluster-id :type-slug "concept"
+                                           :meta-kind :concept
+                                           :expected-predicates '("supertype" "identity-basis")))
+         (predicate (make-instance 'predicate-def :cluster-id cluster-id :slug "identity-basis"
+                                                  :cardinality :single :value-kind :literal))
+         (anchor (make-instance 'source-anchor :id "01a24a3d-4a32-7352-b1d4-cc5c71d9ef81"
+                                               :cluster-id cluster-id :anchor-key "rpc:terminal.attach"
+                                               :kind :cli-schema :locator "hc-schema:0.1.22#/methods/13"
+                                               :coverage-status :cataloged))
+         (cq (make-instance 'cq-resolution :cluster-id cluster-id :cq-code "CQ-PROCESS-GEOMETRY"
+                                           :status :answered :supporting-fact-ids (list (fact-id fact-a))))
+         (alignment (make-instance 'alignment :id "01a24a3d-4a32-7352-b1d4-cc5c71d9ef84"
+                                              :synth-cluster-id "synth/common-mux@rev1"
+                                              :left-qid "source/clim-2#application-frame"
+                                              :right-qid "source/gnu-emacs#frame"
+                                              :alignment-rel :partial-analog))
+         (profile (make-instance 'synthesis-profile :id "01a24a3d-4a32-7352-b1d4-cc5c71d9ef85"
+                                                    :synth-cluster-id "synth/common-mux@rev1"
+                                                    :profile-name "balanced"
+                                                    :source-weights '(("source/clim-2" . 0.34d0)
+                                                                      ("source/herdr-core"))))
+         (derivation (make-instance 'derivation :id "01a24a3d-4a32-7352-b1d4-cc5c71d9ef86"
+                                                :lineage-id "01a24a3d-4a32-7352-b1d4-cc5c71d9ef86"
+                                                :synth-cluster-id "synth/common-mux@rev1"
+                                                :profile-id (synthesis-profile-id profile)
+                                                :operator :defer :until "multi-monitor"
+                                                :source-qids '("source/stumpwm#head")
+                                                :rationale "Single-head first.")))
+    (flet ((order (list) (if reverse (reverse list) list)))
+      (make-cluster-snapshot :cluster cluster
+                             :entities (order (list terminal attach stub))
+                             :facts (order (list fact-a fact-b))
+                             :justifications (list justification)
+                             :schema-cards (list card)
+                             :predicate-defs (list predicate)
+                             :anchors (list anchor)
+                             :cq-resolutions (list cq)
+                             :alignments (list alignment)
+                             :profiles (list profile)
+                             :derivations (list derivation)))))
+
+(fiveam:test cluster-instances-by-layer
+  (loop for (layer class) in '((:general general-cluster) (:source-catalog source-catalog-cluster)
+                               (:synthesis synthesis-cluster) (:app-design app-design-cluster))
+        for cluster = (make-cluster-instance :layer-kind layer :id "x")
+        do (fiveam:is (typep cluster class))
+           (fiveam:is (eq layer (cluster-layer-kind cluster))))
+  (signals-validation ("layer_kind") (make-cluster-instance :layer-kind :nope :id "x"))
+  (signals-validation ("gate_status") (make-cluster-instance :layer-kind :general :id "x" :gate-status :nope)))
+
+(fiveam:test record-validation
+  (signals-validation ("qid") (make-instance 'entity :qid "x#a" :cluster-id "x" :slug "b"))
+  (signals-validation ("cluster") (make-entity :cluster-id "Bad" :slug "a"))
+  (signals-validation ("object")
+    (make-instance 'fact :id (make-uuid-v7) :cluster-id "x" :subject "x#a" :predicate "p" :object '(:entity "nope")))
+  (signals-validation ("confidence")
+    (make-instance 'fact :id (make-uuid-v7) :cluster-id "x" :subject "x#a" :predicate "p"
+                         :object (make-literal-object 1) :confidence 2))
+  (signals-validation ("lineage_id")
+    (make-instance 'derivation :id (make-uuid-v7) :synth-cluster-id "s@rev1" :profile-id (make-uuid-v7)
+                               :operator :borrow :rationale "r"))
+  (fiveam:is (string= "x#a" (entity-qid (make-entity :cluster-id "x" :slug "a")))))
+
+(fiveam:test changeset-closed-operations
+  (let ((changeset (make-changeset :cluster-id "x" :expected-version 3 :agent-id "a"))
+        (entity (make-entity :cluster-id "x" :slug "a")))
+    (fiveam:is (changeset-empty-p changeset))
+    (fiveam:is (uuid-v7-p (changeset-commit-id changeset)))
+    (changeset-insert changeset entity)
+    (changeset-upsert changeset (make-instance 'predicate-def :cluster-id "x" :slug "p"))
+    (changeset-update changeset :fact-status :fact-id (make-uuid-v7) :status :retracted
+                                             :retracted-at (now-timestamp))
+    (changeset-update changeset :cluster-gate :cluster-id "x" :gate-status :ready)
+    (fiveam:is (equal (list entity) (changeset-inserts changeset)))
+    (fiveam:is (= 1 (length (changeset-upserts changeset))))
+    (fiveam:is (equal '(:fact-status :cluster-gate) (mapcar #'first (changeset-updates changeset))))
+    (fiveam:is (not (changeset-empty-p changeset)))
+    (signals-validation () (changeset-insert changeset (make-instance 'schema-card :cluster-id "x" :type-slug "t")))
+    (signals-validation () (changeset-upsert changeset entity))
+    (signals-validation () (changeset-update changeset :rename-cluster :cluster-id "x"))
+    (signals-validation () (changeset-update changeset :fact-status :fact-id (make-uuid-v7)))
+    (signals-validation () (changeset-update changeset :fact-status :fact-id (make-uuid-v7) :status :ready))
+    (signals-validation () (changeset-update changeset :cluster-gate :cluster-id "x" :gate-status :ready :extra 1)))
+  (signals-validation () (make-changeset :cluster-id "x" :expected-version 0))
+  (fiveam:is (typep (make-changeset :cluster-id "x" :expected-version 0
+                                    :cluster-record (make-cluster-instance :layer-kind :general :id "x"))
+                    'changeset)))
+
+(fiveam:test snapshot-jsonl-round-trip-determinism
+  (let* ((export (snapshot->jsonl-string (sample-snapshot)))
+         (lines (remove "" (uiop:split-string export :separator '(#\Newline)) :test #'string=))
+         (reread (jsonl->snapshot export)))
+    (fiveam:is (string= export (snapshot->jsonl-string reread)))
+    (fiveam:is (string= export (snapshot->jsonl-string (sample-snapshot :reverse t))))
+    (fiveam:is (string= export (with-output-to-string (out) (write-snapshot :jsonl (sample-snapshot) out))))
+    (fiveam:is (= 14 (length lines)))
+    (fiveam:is (equal '("cluster" "entity" "fact" "justification" "schema-card" "predicate-def"
+                        "source-anchor" "cq-resolution" "alignment" "synthesis-profile" "derivation")
+                      (remove-duplicates (mapcar (lambda (line) (gethash "record" (parse-json line))) lines)
+                                         :test #'string= :from-end t)))
+    (fiveam:is (equal '("source/herdr-core#channel" "source/herdr-core#terminal" "source/herdr-core#terminal.attach")
+                      (mapcar #'entity-qid (snapshot-entities reread))))
+    (dolist (line lines)
+      (fiveam:is (string= line (json-string (parse-json line))) "Line is not canonical: ~A" line))
+    (fiveam:is (eq :source-catalog (cluster-layer-kind (snapshot-cluster reread))))
+    (fiveam:is (= 7 (snapshot-version reread)))
+    (fiveam:is (equal '(("source/clim-2" . 0.34d0) ("source/herdr-core"))
+                      (synthesis-profile-source-weights (first (snapshot-profiles reread)))))
+    (fiveam:is (eq :string (object-literal-datatype
+                            (fact-object (find "identity-basis" (snapshot-facts reread)
+                                               :key #'fact-predicate :test #'string=)))))
+    (signals-validation ("surprise")
+      (jsonl->snapshot (substitute #\" #\' (format nil "{'record':'cluster','id':'x','layer_kind':'general','gate_status':'draft','version':1}~%{'record':'entity','qid':'x#a','cluster':'x','slug':'a','meta_kind':'general','surprise':1}~%"))))))
+
+;;; Conditions
+
+(fiveam:test condition-hierarchy-codes-and-statuses
+  (loop for (class parent code status) in
+        '((validation-error cartulary-error -32602 400)
+          (duplicate-entity validation-error -32602 400)
+          (cluster-not-found not-found -32004 404)
+          (entity-not-found not-found -32004 404)
+          (fact-not-found not-found -32004 404)
+          (missing-source-anchor layer-boundary-violation -32010 422)
+          (forbidden-predicate layer-boundary-violation -32010 422)
+          (cross-layer-reference layer-boundary-violation -32010 422)
+          (phantom-import layer-boundary-violation -32010 422)
+          (freehand-target-noun layer-boundary-violation -32010 422)
+          (untraceable-design-entity layer-boundary-violation -32010 422)
+          (single-valued-conflict cartulary-error -32011 409)
+          (gate-not-ready cartulary-error -32012 409)
+          (stale-cluster-version cartulary-error -32013 409)
+          (revision-immutable cartulary-error -32014 409)
+          (backend-error cartulary-error -32603 503))
+        for condition = (make-condition class)
+        do (fiveam:is (typep condition parent) "~A is not a ~A" class parent)
+           (fiveam:is (typep condition 'error))
+           (fiveam:is (= code (condition-json-rpc-code condition)) "~A code" class)
+           (fiveam:is (= status (condition-rest-status condition)) "~A status" class))
+  (let ((condition (make-condition 'phantom-import :cluster-id "synth/common-mux@rev2"
+                                                   :offending "source/gnu-emacs#major-mode-phantom"
+                                                   :message "not cataloged")))
+    (fiveam:is (string= "phantom-import" (layer-boundary-violation-rule condition)))
+    (let ((wire (parse-json (json-string (wire-form condition)))))
+      (fiveam:is (= -32010 (gethash "code" wire)))
+      (fiveam:is (string= "phantom-import" (gethash "condition" wire)))
+      (fiveam:is (string= "source/gnu-emacs#major-mode-phantom"
+                          (gethash "offending" (gethash "data" wire))))))
+  (fiveam:is (string= "cluster" (not-found-kind (make-condition 'cluster-not-found :id "x"))))
+  (fiveam:is (equal '(:kind "fact" :id "f") (condition-data (make-condition 'fact-not-found :id "f")))))
+
+;;; Union resolver
+
+(defclass fixed-resolver (entity-resolver)
+  ((candidates :initarg :candidates :reader fixed-candidates)
+   (degraded :initarg :degraded :initform nil :reader fixed-degraded)))
+
+(defmethod resolve-candidates ((resolver fixed-resolver) cluster-id query &key aliases type-slug limit)
+  (declare (ignore cluster-id query aliases type-slug limit))
+  (values (fixed-candidates resolver) (fixed-degraded resolver)))
+
+(defun candidate* (qid score kind)
+  (make-instance 'candidate :qid qid :score score :match-kind kind))
+
+(fiveam:test union-resolver-merges-by-max-score
+  (let* ((lexical (make-instance 'fixed-resolver
+                                 :candidates (list (candidate* "h#pdp-11" 0.9 :trigram)
+                                                   (candidate* "h#pdp-10" 0.6 :trigram))))
+         (embedding (make-instance 'fixed-resolver :degraded t
+                                   :candidates (list (candidate* "h#pdp-10" 0.7 :embedding)
+                                                     (candidate* "h#dec" 0.4 :embedding))))
+         (union (make-union-resolver lexical embedding)))
+    (fiveam:is (string= "union" (resolver-name union)))
+    (multiple-value-bind (candidates degraded) (resolve-candidates union "h" "PDP 11" :limit 2)
+      (fiveam:is-true degraded)
+      (fiveam:is (equal '("h#pdp-11" "h#pdp-10") (mapcar #'candidate-qid candidates)))
+      (fiveam:is (eq :embedding (candidate-match-kind (second candidates)))))))
+
+;;; Tool schemas (ACTION_PLAN §2.4)
+
+(defparameter *expected-tools*
+  '("list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "ask" "list_all"
+    "get_frontier" "get_gaps" "explain" "get_review_feed"
+    "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
+    "check_catalog_gate"
+    "record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis"))
+
+(defparameter *expected-mode-matrix*
+  '((:general "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "ask"
+     "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed")
+    (:catalog "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "ask"
+     "list_all" "get_frontier" "get_gaps" "explain"
+     "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
+     "check_catalog_gate")
+    (:synthesize "list_clusters" "create_cluster" "resolve_entity" "untell" "ask" "list_all"
+     "get_frontier" "get_gaps" "explain"
+     "record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis")
+    (:design "list_clusters" "create_cluster" "resolve_entity" "tell" "untell" "ask" "list_all"
+     "get_gaps" "explain" "diff_synthesis")))
+
+(defparameter *schema-keywords*
+  '("$schema" "$defs" "$ref" "type" "enum" "const" "pattern" "minLength" "format" "minimum" "maximum"
+    "default" "properties" "required" "additionalProperties" "propertyNames" "items" "prefixItems"
+    "minItems" "maxItems" "contains" "anyOf" "oneOf" "allOf" "not" "if" "then" "else" "description"))
+
+(defparameter *json-types* '("string" "integer" "number" "boolean" "object" "array" "null"))
+
+(defun json-array-p (value) (and (vectorp value) (not (stringp value))))
+
+(defun schema-structure-errors (schema root path)
+  "Structural check of SCHEMA against the JSON Schema 2020-12 keywords Cartulary uses."
+  (let ((errors '()))
+    (labels ((fail (control &rest arguments)
+               (push (format nil "~A: ~?" path control arguments) errors))
+             (sub (subschema suffix)
+               (setf errors (append (schema-structure-errors subschema root (format nil "~A/~A" path suffix))
+                                    errors)))
+             (sub-array (value key)
+               (if (and (json-array-p value) (plusp (length value)))
+                   (loop for subschema across value for i from 0 do (sub subschema (format nil "~A/~D" key i)))
+                   (fail "~A must be a non-empty array" key)))
+             (non-negative-integer (key value)
+               (unless (and (integerp value) (>= value 0)) (fail "~A must be a non-negative integer" key))))
+      (cond
+        ((member schema '(t nil)))
+        ((not (hash-table-p schema)) (fail "schema is not an object or boolean"))
+        (t
+         (maphash
+          (lambda (key value)
+            (cond
+              ((not (member key *schema-keywords* :test #'string=)) (fail "unknown keyword ~S" key))
+              ((string= key "$schema")
+               (unless (and (eq schema root) (equal value "https://json-schema.org/draft/2020-12/schema"))
+                 (fail "$schema must be the 2020-12 dialect at the root")))
+              ((string= key "$defs")
+               (if (hash-table-p value)
+                   (maphash (lambda (name subschema) (sub subschema (format nil "$defs/~A" name))) value)
+                   (fail "$defs must be an object")))
+              ((string= key "$ref")
+               (let ((name (and (stringp value) (> (length value) 8) (string= "#/$defs/" value :end2 8)
+                                (subseq value 8))))
+                 (unless (and name (gethash "$defs" root) (nth-value 1 (gethash name (gethash "$defs" root))))
+                   (fail "unresolvable $ref ~S" value))))
+              ((string= key "type")
+               (unless (if (json-array-p value)
+                           (every (lambda (type) (member type *json-types* :test #'equal)) value)
+                           (member value *json-types* :test #'equal))
+                 (fail "bad type ~S" value)))
+              ((string= key "enum")
+               (unless (and (json-array-p value) (plusp (length value))) (fail "enum must be a non-empty array")))
+              ((string= key "pattern")
+               (handler-case (ppcre:create-scanner value)
+                 (error () (fail "pattern ~S does not compile" value))))
+              ((member key '("minLength" "minItems" "maxItems") :test #'string=) (non-negative-integer key value))
+              ((member key '("minimum" "maximum") :test #'string=)
+               (unless (realp value) (fail "~A must be a number" key)))
+              ((member key '("format" "description") :test #'string=)
+               (unless (stringp value) (fail "~A must be a string" key)))
+              ((string= key "properties")
+               (if (hash-table-p value)
+                   (maphash (lambda (name subschema) (sub subschema (format nil "properties/~A" name))) value)
+                   (fail "properties must be an object")))
+              ((string= key "required")
+               (unless (and (json-array-p value) (every #'stringp value)
+                            (= (length value) (length (remove-duplicates value :test #'string=))))
+                 (fail "required must be an array of unique strings"))
+               (alexandria:when-let ((properties (and (equal (gethash "type" schema) "object")
+                                                      (gethash "properties" schema))))
+                 (loop for name across value
+                       unless (nth-value 1 (gethash name properties))
+                         do (fail "required ~S is not a property" name))))
+              ((member key '("additionalProperties" "propertyNames" "items" "contains" "not" "if" "then" "else")
+                       :test #'string=)
+               (sub value key))
+              ((string= key "prefixItems") (sub-array value key))
+              ((member key '("anyOf" "oneOf" "allOf") :test #'string=) (sub-array value key))))
+          schema)
+         (when (equal (gethash "type" schema) "object")
+           (multiple-value-bind (additional present) (gethash "additionalProperties" schema)
+             (cond ((not present) (fail "object schema without explicit additionalProperties"))
+                   ((and (gethash "properties" schema) additional)
+                    (fail "object schema with properties must set additionalProperties:false"))))))))
+    errors))
+
+(defun json-type-p (type value)
+  (cond ((string= type "string") (stringp value))
+        ((string= type "integer") (integerp value))
+        ((string= type "number") (realp value))
+        ((string= type "boolean") (or (eq value t) (null value)))
+        ((string= type "null") (eq value 'null))
+        ((string= type "object") (hash-table-p value))
+        ((string= type "array") (json-array-p value))))
+
+(defun json-equal (a b) (string= (json-string a) (json-string b)))
+
+(defun instance-errors (instance schema &optional (root schema) (path "$"))
+  "Validate INSTANCE against SCHEMA for the keywords listed in *SCHEMA-KEYWORDS*."
+  (let ((errors '()))
+    (labels ((fail (control &rest arguments)
+               (push (format nil "~A: ~?" path control arguments) errors))
+             (check (value subschema suffix)
+               (instance-errors value subschema root (if suffix (format nil "~A/~A" path suffix) path)))
+             (valid-p (value subschema) (null (check value subschema nil)))
+             (sub (value subschema suffix)
+               (setf errors (append (check value subschema suffix) errors))))
+      (cond
+        ((eq schema t))
+        ((null schema) (fail "false schema"))
+        (t
+         (macrolet ((with-key ((var key) &body body)
+                      `(multiple-value-bind (,var present) (gethash ,key schema)
+                         (when present ,@body))))
+           (with-key (ref "$ref") (sub instance (gethash (subseq ref 8) (gethash "$defs" root)) nil))
+           (with-key (type "type")
+             (unless (some (lambda (one) (json-type-p one instance))
+                           (if (json-array-p type) (coerce type 'list) (list type)))
+               (fail "expected ~A, got ~S" type instance)))
+           (with-key (enum "enum")
+             (unless (find instance enum :test #'equal) (fail "~S not in enum" instance)))
+           (with-key (const "const")
+             (unless (json-equal instance const) (fail "~S is not const ~S" instance const)))
+           (when (stringp instance)
+             (with-key (pattern "pattern")
+               (unless (ppcre:scan pattern instance) (fail "~S does not match ~A" instance pattern)))
+             (with-key (min "minLength")
+               (when (< (length instance) min) (fail "shorter than ~D" min))))
+           (when (and (realp instance) (not (eq instance t)))
+             (with-key (min "minimum") (when (< instance min) (fail "below ~A" min)))
+             (with-key (max "maximum") (when (> instance max) (fail "above ~A" max))))
+           (when (hash-table-p instance)
+             (let ((properties (gethash "properties" schema)))
+               (with-key (required "required")
+                 (loop for name across required
+                       unless (nth-value 1 (gethash name instance))
+                         do (fail "missing required ~S" name)))
+               (maphash
+                (lambda (key value)
+                  (multiple-value-bind (property-schema declared)
+                      (if properties (gethash key properties) (values nil nil))
+                    (if declared
+                        (sub value property-schema key)
+                        (with-key (additional "additionalProperties")
+                          (if additional
+                              (sub value additional key)
+                              (fail "unexpected property ~S" key))))
+                    (with-key (names "propertyNames") (sub key names (format nil "~A(name)" key)))))
+                instance)))
+           (when (json-array-p instance)
+             (let ((prefix (gethash "prefixItems" schema #())))
+               (loop for item across instance
+                     for i from 0
+                     do (if (< i (length prefix))
+                            (sub item (aref prefix i) i)
+                            (with-key (items "items") (sub item items i)))))
+             (with-key (min "minItems") (when (< (length instance) min) (fail "fewer than ~D items" min)))
+             (with-key (max "maxItems") (when (> (length instance) max) (fail "more than ~D items" max)))
+             (with-key (contains "contains")
+               (unless (some (lambda (item) (valid-p item contains)) instance)
+                 (fail "no item matches contains"))))
+           (with-key (any "anyOf")
+             (unless (some (lambda (subschema) (valid-p instance subschema)) any) (fail "matches no anyOf")))
+           (with-key (one "oneOf")
+             (unless (= 1 (count-if (lambda (subschema) (valid-p instance subschema)) one))
+               (fail "matches ~D oneOf branches" (count-if (lambda (subschema) (valid-p instance subschema)) one))))
+           (with-key (all "allOf") (loop for subschema across all do (sub instance subschema nil)))
+           (with-key (negated "not") (when (valid-p instance negated) (fail "matches not")))
+           (with-key (condition "if")
+             (if (valid-p instance condition)
+                 (with-key (then "then") (sub instance then nil))
+                 (with-key (else "else") (sub instance else nil))))))))
+    errors))
+
+(defun tool (name) (gw::find-tool name))
+
+(defun input-valid-p (tool-name json-text &optional mode)
+  (null (instance-errors (j json-text) (gw::tool-input-schema (tool tool-name) mode))))
+
+(defun output-errors (tool-name value)
+  (let ((schema (gw::tool-output-schema (tool tool-name))))
+    (append (instance-errors value schema)
+            (instance-errors (parse-json (json-string value)) schema))))
+
+(fiveam:test twenty-one-tools-in-table-order
+  (fiveam:is (equal *expected-tools* (gw::all-tool-names)))
+  (fiveam:is (= 21 (length (gw::all-tool-names)))))
+
+(fiveam:test mode-visibility-matrix
+  (loop for (mode . names) in *expected-mode-matrix*
+        do (fiveam:is (equal names (gw::tool-names-for-mode mode)) "~A mode: ~S" mode (gw::tool-names-for-mode mode))
+           (fiveam:is (equal names (map 'list (lambda (d) (gethash "name" d))
+                                        (gethash "tools" (gw::tools-list-result mode))))))
+  (fiveam:is (gw::find-tool "tell" :catalog))
+  (fiveam:is (null (gw::find-tool "tell" :synthesize)))
+  (fiveam:is (null (gw::find-tool "apply_derivation" :catalog)))
+  (fiveam:is (null (gw::find-tool "nonexistent"))))
+
+(fiveam:test create-cluster-layer-narrowed-per-mode
+  (loop for (mode layer) in '((:general "general") (:catalog "source-catalog")
+                              (:synthesize "synthesis") (:design "app-design"))
+        for enum = (gethash "enum" (gethash "layer_kind" (gethash "properties" (gw::tool-input-schema (tool "create_cluster") mode))))
+        do (fiveam:is (equalp (vector layer) enum) "~A: ~S" mode enum))
+  (fiveam:is (input-valid-p "create_cluster" "{'id':'source/clim-2','description':'CLIM II','layer_kind':'source-catalog','prefix':'clim','cq_packs':['ui-multiplexer-core']}" :catalog))
+  (fiveam:is (not (input-valid-p "create_cluster" "{'id':'books','description':'Books','layer_kind':'general'}" :catalog)))
+  (fiveam:is (input-valid-p "create_cluster" "{'id':'synth/common-mux','description':'mux','layer_kind':'synthesis','imports':['source/clim-2'],'profile':{'name':'balanced','source_weights':{'source/clim-2':0.34,'source/herdr-core':null}}}" :synthesize)))
+
+(fiveam:test all-schemas-are-well-formed-2020-12
+  (dolist (tool (gw::all-tools))
+    (dolist (mode (cons nil +tool-modes+))
+      (let ((input (gw::tool-input-schema tool mode)))
+        (fiveam:is (null (schema-structure-errors input input "input"))
+                   "~A input: ~S" (gw::tool-name tool) (schema-structure-errors input input "input"))
+        (fiveam:is (equal "object" (gethash "type" input)))))
+    (let ((output (gw::tool-output-schema tool)))
+      (fiveam:is (null (schema-structure-errors output output "output"))
+                 "~A output: ~S" (gw::tool-name tool) (schema-structure-errors output output "output"))
+      (fiveam:is (equal "object" (gethash "type" output))))
+    (dolist (mode (gw::tool-modes tool))
+      (let* ((descriptor (gw::tool-descriptor tool mode))
+             (text (json-string descriptor)))
+        (fiveam:is (string= text (json-string (parse-json text))) "~A does not round-trip" (gw::tool-name tool))
+        (fiveam:is (equal '("description" "inputSchema" "name" "outputSchema")
+                          (sort (alexandria:hash-table-keys descriptor) #'string<)))))))
+
+(fiveam:test tool-input-schemas-accept-and-reject
+  (fiveam:is (input-valid-p "tell" "{'cluster':'historical-computing','source_ref':'wikipedia','facts':[{'subject':'pdp-11','predicate':'made-by','object':{'entity':'dec'}},{'subject':'pdp-11','predicate':'release-year','object':{'literal':1970,'datatype':'integer'}}]}"))
+  (fiveam:is (not (input-valid-p "tell" "{'cluster':'historical-computing','facts':[{'subject':'pdp-11','predicate':'made-by','object':{'entity':'dec'}}]}")))
+  (fiveam:is (not (input-valid-p "tell" "{'cluster':'historical-computing','source_ref':'x','facts':[]}")))
+  (fiveam:is (not (input-valid-p "tell" "{'cluster':'historical-computing','source_ref':'x','facts':[{'subject':'a','predicate':'b','object':{'entity':'c','literal':1}}]}")))
+  (fiveam:is (not (input-valid-p "tell" "{'cluster':'historical-computing','source_ref':'x','agent':'me','facts':[{'subject':'a','predicate':'b','object':{'entity':'c'}}]}")))
+  (fiveam:is (input-valid-p "apply_derivation" "{'synth_cluster':'synth/common-mux@rev1','operator':'borrow','source_entities':['source/clim-2#presentation'],'rationale':'core','target':{'slug':'presentation','meta_kind':'concept','canonical_name':'Presentation'}}"))
+  (fiveam:is (not (input-valid-p "apply_derivation" "{'synth_cluster':'synth/common-mux@rev1','operator':'borrow','source_entities':['source/clim-2#presentation'],'rationale':'core'}")))
+  (fiveam:is (input-valid-p "apply_derivation" "{'synth_cluster':'synth/common-mux@rev2','operator':'merge','source_entities':['source/clim-2#command-table','source/gnu-emacs#major-mode'],'rationale':'one dispatch chain','target':{'slug':'command-table','meta_kind':'concept','canonical_name':'Command table'},'added_invariants':[{'slug':'inv-dispatch-order','statement':'prefix then mode then frame','invariant_family':'dispatch-order','applies_to':['command-table'],'resolves':['source/clim-2#inv-a','source/gnu-emacs#inv-b']}]}"))
+  (fiveam:is (not (input-valid-p "apply_derivation" "{'synth_cluster':'synth/common-mux@rev2','operator':'merge','source_entities':['source/clim-2#command-table','source/gnu-emacs#major-mode'],'rationale':'r','target':{'slug':'command-table','meta_kind':'concept','canonical_name':'Command table'},'added_invariants':[{'slug':'i','statement':'s','invariant_family':'dispatch-order','applies_to':['command-table']}]}")))
+  (fiveam:is (not (input-valid-p "apply_derivation" "{'synth_cluster':'synth/common-mux@rev2','operator':'merge','source_entities':['source/clim-2#command-table'],'rationale':'r','target':{'slug':'c','meta_kind':'concept','canonical_name':'C'},'added_invariants':[{'slug':'i','statement':'s','invariant_family':'dispatch-order','applies_to':['c'],'resolves':['a#b','a#c']}]}")))
+  (fiveam:is (input-valid-p "apply_derivation" "{'synth_cluster':'synth/common-mux@rev2','operator':'defer','source_entities':['source/stumpwm#head'],'rationale':'later','until':'multi-monitor'}"))
+  (fiveam:is (input-valid-p "apply_derivation" "{'synth_cluster':'synth/common-mux@rev2','operator':'drop','source_entities':['source/stumpwm#x11-window-reparenting'],'rationale':'r','reason':'wrong-paradigm'}"))
+  (fiveam:is (not (input-valid-p "apply_derivation" "{'synth_cluster':'synth/common-mux@rev2','operator':'drop','source_entities':['source/stumpwm#x'],'rationale':'r','reason':'because'}")))
+  (fiveam:is (not (input-valid-p "apply_derivation" "{'synth_cluster':'synth/common-mux@rev2','operator':'adapt','source_entities':['source/gnu-emacs#buffer'],'rationale':'r','target':{'slug':'buffer','meta_kind':'concept','canonical_name':'Buffer'}}")))
+  (fiveam:is (input-valid-p "resolve_competency_question" "{'cluster':'source/herdr-core','cq_code':'CQ-SPACE','supporting_fact_ids':['01a24a3d-4a32-7352-b1d4-cc5c71d9ef80']}"))
+  (fiveam:is (input-valid-p "resolve_competency_question" "{'cluster':'source/herdr-core','cq_code':'CQ-SPACE','not_supported_rationale':'no geometry','source_anchor_keys':['rpc:terminal.get']}"))
+  (fiveam:is (not (input-valid-p "resolve_competency_question" "{'cluster':'source/herdr-core','cq_code':'CQ-SPACE'}")))
+  (fiveam:is (not (input-valid-p "resolve_competency_question" "{'cluster':'source/herdr-core','cq_code':'CQ-SPACE','not_supported_rationale':'no geometry'}")))
+  (fiveam:is (not (input-valid-p "resolve_competency_question" "{'cluster':'source/herdr-core','cq_code':'CQ-SPACE','supporting_fact_ids':['01a24a3d-4a32-7352-b1d4-cc5c71d9ef80'],'not_supported_rationale':'x','source_anchor_keys':['k']}")))
+  (fiveam:is (input-valid-p "catalog_entity" "{'cluster':'source/herdr-core','meta_kind':'operation','slug':'terminal.attach','facets':{'typed-input':['terminal','caller'],'mutates':'terminal','failure-or-edge-case':'not_found'},'source_anchor_keys':['rpc:terminal.attach']}"))
+  (fiveam:is (not (input-valid-p "catalog_entity" "{'cluster':'source/herdr-core','meta_kind':'scenario','slug':'x','facets':{},'source_anchor_keys':['k']}")))
+  (fiveam:is (not (input-valid-p "catalog_entity" "{'cluster':'source/herdr-core','meta_kind':'concept','slug':'x','facets':{'Bad Key':1},'source_anchor_keys':['k']}")))
+  (fiveam:is (not (input-valid-p "mark_anchor_out_of_scope" "{'cluster':'source/x','anchor_keys':['k'],'rationale':'too short'}")))
+  (fiveam:is (input-valid-p "ask" "{'cluster':'historical-computing','pattern':{'subject_type':'computer'}}"))
+  (fiveam:is (input-valid-p "list_clusters" "{}")))
+
+(fiveam:test wire-forms-satisfy-output-schemas
+  (let* ((snapshot (sample-snapshot))
+         (finding (make-instance 'finding :kind :frontier-stub :cluster-id "source/herdr-core"
+                                          :subjects '("source/herdr-core#channel")
+                                          :detail (json-object "referenced_by" (vector "x"))))
+         (event (make-instance 'event :id (make-uuid-v7) :cluster-id "source/herdr-core" :kind :tell
+                                      :actor "cat-hc" :created-at (now-timestamp))))
+    (fiveam:is (null (output-errors "list_clusters" (result->json (list :clusters (list (snapshot-cluster snapshot)))))))
+    (fiveam:is (null (output-errors "ask" (result->json (list :facts (snapshot-facts snapshot) :total 2)))))
+    (fiveam:is (null (output-errors "get_gaps" (result->json (list :findings (list finding)
+                                                                   :counts (json-object "frontier-stub" 1))))))
+    (fiveam:is (null (output-errors "resolve_entity"
+                                    (result->json (list :exact :null
+                                                        :candidates (list (candidate* "h#pdp-11" 0.9 :trigram))
+                                                        :resolver "lexical" :degraded :false)))))
+    (fiveam:is (null (output-errors "get_review_feed" (result->json (list :events (list event) :next-since :null)))))
+    (let ((entity (wire-form (first (snapshot-entities snapshot)))))
+      (setf (gethash "missing_facets" entity) (vector "supertype"))
+      (fiveam:is (null (output-errors "list_all" (result->json (list :entities (list entity) :total 1))))))
+    (fiveam:is (null (output-errors "explain"
+                                    (result->json
+                                     (list :fact (first (snapshot-facts snapshot))
+                                           :tree (json-object "fact_id" "01a24a3d-4a32-7352-b1d4-cc5c71d9ef80"
+                                                              "status" "active" "support" "source"
+                                                              "rule" 'null "source" "hc-schema"
+                                                              "antecedents" (vector)))))))
+    (fiveam:is (output-errors "ask" (result->json (list :facts (snapshot-facts snapshot)))))))

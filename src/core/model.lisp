@@ -1,1 +1,335 @@
 (in-package #:cartulary.core)
+
+;;; Records carry a declared wire shape: each field has a wire key and a kind.
+;;; Scalar kinds: :string :timestamp :cluster-id :slug :qid :uuid :integer :number
+;;; :unit-interval :boolean :json :object-ref (:keyword <vocabulary>).
+;;; Compound kinds: (:list <scalar-kind>) and :weights (cluster-id → number or NIL).
+
+(defclass record () ()
+  (:documentation "Mixin for persisted records whose wire shape is declared by DEFINE-RECORD."))
+
+(defstruct (field (:copier nil))
+  (slot nil :type symbol)
+  (accessor nil :type symbol)
+  (wire-key "" :type string)
+  (kind nil)
+  (required nil :type boolean))
+
+(defstruct (record-spec (:copier nil))
+  (name nil :type symbol)
+  (wire-name "" :type string)
+  (key-slots '() :type list)
+  (fields '() :type list))
+
+(defvar *record-specs* (make-hash-table :test 'eq))
+(defvar *record-specs-by-wire-name* (make-hash-table :test 'equal))
+
+(defun register-record-spec (class-name wire-name key-slots fields)
+  (let ((spec (make-record-spec :name class-name :wire-name wire-name
+                                :key-slots key-slots :fields fields)))
+    (setf (gethash class-name *record-specs*) spec
+          (gethash wire-name *record-specs-by-wire-name*) spec)))
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun kebab->snake (name)
+    (substitute #\_ #\- (string-downcase (string name)))))
+
+(defmacro define-record (name (&rest superclasses) (&key wire-name key documentation) &body field-forms)
+  (flet ((parse (form)
+           (destructuring-bind (slot kind &key (initform nil) wire-key required accessor) form
+             (list slot kind initform wire-key required
+                   (or accessor (alexandria:symbolicate name '#:- slot))))))
+    (let ((fields (mapcar #'parse field-forms)))
+      `(progn
+         (defclass ,name (,@superclasses record)
+           ,(loop for (slot nil initform nil nil accessor) in fields
+                  collect `(,slot :initarg ,(alexandria:make-keyword slot)
+                                  :initform ,initform
+                                  :accessor ,accessor))
+           ,@(when documentation `((:documentation ,documentation))))
+         (register-record-spec
+          ',name ,wire-name ',key
+          (list ,@(loop for (slot kind nil wire-key required accessor) in fields
+                        collect `(make-field :slot ',slot :accessor ',accessor
+                                             :wire-key ,(or wire-key (kebab->snake slot))
+                                             :kind ',kind :required ,required))))
+         ',name))))
+
+(defun record-spec-named (class-name)
+  (or (gethash class-name *record-specs*)
+      (error "~S is not a Cartulary record class." class-name)))
+
+(defun record-spec-for (record)
+  (loop for class in (sb-mop:class-precedence-list (class-of record))
+        for spec = (gethash (class-name class) *record-specs*)
+        when spec return spec
+        finally (error "~S is not a Cartulary record." record)))
+
+(defun record-spec-by-wire-name (wire-name)
+  (or (gethash wire-name *record-specs-by-wire-name*)
+      (invalid "record" "~S is not a record type." wire-name)))
+
+(defun record-wire-name (record)
+  (record-spec-wire-name (record-spec-for record)))
+
+(defun record-sort-key (record)
+  (format nil "~{~A~^ ~}"
+          (mapcar (lambda (slot) (or (slot-value record slot) ""))
+                  (record-spec-key-slots (record-spec-for record)))))
+
+;;; Object refs: (:entity qid) | (:literal json-value datatype-or-nil)
+
+(defun make-entity-object (qid)
+  (list :entity (check-qid qid :field "object.entity")))
+
+(defun make-literal-object (value &optional datatype)
+  (when datatype
+    (check-vocab 'literal-datatype datatype :field "object.datatype"))
+  (list :literal value datatype))
+
+(defun entity-object-p (object) (and (consp object) (eq (first object) :entity)))
+(defun literal-object-p (object) (and (consp object) (eq (first object) :literal)))
+(defun object-qid (object) (and (entity-object-p object) (second object)))
+(defun object-literal-value (object) (and (literal-object-p object) (second object)))
+(defun object-literal-datatype (object) (and (literal-object-p object) (third object)))
+
+(defun object-ref-p (object)
+  (or (and (entity-object-p object) (= (length object) 2) (valid-qid-p (second object)))
+      (and (literal-object-p object) (= (length object) 3)
+           (or (null (third object)) (vocab-member-p 'literal-datatype (third object))))))
+
+;;; Field validation, run on every record construction
+
+(defun weights-p (value)
+  (and (listp value)
+       (every (lambda (pair)
+                (and (consp pair) (valid-cluster-id-p (car pair))
+                     (or (null (cdr pair)) (realp (cdr pair)))))
+              value)))
+
+(defun scalar-kind-valid-p (kind value)
+  (if (consp kind)
+      (ecase (first kind)
+        (:keyword (vocab-member-p (second kind) value)))
+      (ecase kind
+        ((:string :timestamp) (stringp value))
+        (:cluster-id (valid-cluster-id-p value))
+        (:slug (valid-slug-p value))
+        (:qid (valid-qid-p value))
+        (:uuid (valid-uuid-p value))
+        (:integer (integerp value))
+        (:number (realp value))
+        (:unit-interval (and (realp value) (<= 0 value 1)))
+        (:boolean t)
+        (:json t)
+        (:object-ref (object-ref-p value)))))
+
+(defun list-kind-p (kind) (and (consp kind) (eq (first kind) :list)))
+
+(defun field-value-valid-p (kind value)
+  (cond ((list-kind-p kind)
+         (and (listp value) (every (lambda (item) (scalar-kind-valid-p (second kind) item)) value)))
+        ((eq kind :weights) (weights-p value))
+        ((eq kind :boolean) t)
+        ((null value) t)
+        (t (scalar-kind-valid-p kind value))))
+
+(defun validate-record (record)
+  (let ((spec (record-spec-for record)))
+    (dolist (field (record-spec-fields spec) record)
+      (let ((value (slot-value record (field-slot field)))
+            (kind (field-kind field)))
+        (when (and (field-required field) (null value))
+          (invalid (field-wire-key field) "~A requires ~A."
+                   (record-spec-wire-name spec) (field-wire-key field)))
+        (unless (field-value-valid-p kind value)
+          (invalid (field-wire-key field) "~S is not a valid ~(~A~) for ~A."
+                   value kind (record-spec-wire-name spec)))))))
+
+(defmethod initialize-instance :after ((record record) &key)
+  (validate-record record))
+
+;;; Clusters
+
+(define-record cluster () (:wire-name "cluster" :key (id))
+  (id :cluster-id :required t)
+  (description :string)
+  (prefix :string)
+  (gate-status (:keyword gate-status) :initform :draft :required t)
+  (version :integer :initform 0 :required t)
+  (parent-revision-id :cluster-id :wire-key "parent_revision")
+  (imported-cluster-ids (:list :cluster-id) :wire-key "imports")
+  (last-commit :uuid)
+  (created-at :timestamp))
+
+(defclass general-cluster (cluster) ())
+(defclass source-catalog-cluster (cluster) ())
+(defclass synthesis-cluster (cluster) ())
+(defclass app-design-cluster (cluster) ())
+
+(defgeneric cluster-layer-kind (cluster)
+  (:method ((cluster general-cluster)) :general)
+  (:method ((cluster source-catalog-cluster)) :source-catalog)
+  (:method ((cluster synthesis-cluster)) :synthesis)
+  (:method ((cluster app-design-cluster)) :app-design))
+
+(defun layer-kind-cluster-class (layer-kind)
+  (ecase (check-vocab 'layer-kind layer-kind :field "layer_kind")
+    (:general 'general-cluster)
+    (:source-catalog 'source-catalog-cluster)
+    (:synthesis 'synthesis-cluster)
+    (:app-design 'app-design-cluster)))
+
+(defun make-cluster-instance (&rest initargs &key layer-kind &allow-other-keys)
+  "Construct the cluster subclass that dispatches the Layer 1/2/3 guards for LAYER-KIND."
+  (apply #'make-instance (layer-kind-cluster-class layer-kind)
+         (alexandria:remove-from-plist initargs :layer-kind)))
+
+;;; Ontology records
+
+(define-record entity () (:wire-name "entity" :key (qid))
+  (qid :qid :required t)
+  (cluster-id :cluster-id :wire-key "cluster" :required t)
+  (slug :slug :required t)
+  (canonical-name :string)
+  (aliases (:list :string))
+  (summary :string)
+  (type-slug :slug :wire-key "type")
+  (meta-kind (:keyword meta-kind) :initform :general :required t)
+  (stub-p :boolean :wire-key "is_stub")
+  (created-by :string)
+  (created-at :timestamp))
+
+(defmethod initialize-instance :before ((entity entity) &key qid cluster-id slug)
+  (when (and qid cluster-id slug (string/= qid (make-qid cluster-id slug)))
+    (invalid "qid" "~S does not equal ~A#~A." qid cluster-id slug)))
+
+(defun make-entity (&rest initargs &key cluster-id slug &allow-other-keys)
+  "Construct an entity, deriving its QID from CLUSTER-ID and SLUG."
+  (apply #'make-instance 'entity :qid (make-qid cluster-id slug) initargs))
+
+(define-record fact () (:wire-name "fact" :key (id))
+  (id :uuid :required t)
+  (cluster-id :cluster-id :wire-key "cluster" :required t)
+  (subject :qid :required t)
+  (predicate :slug :required t)
+  (object :object-ref :required t)
+  (status (:keyword fact-status) :initform :active :required t)
+  (asserted-by :string)
+  (source-ref :string)
+  (anchor-ids (:list :uuid))
+  (confidence :unit-interval :initform 1 :required t)
+  (created-at :timestamp)
+  (retracted-at :timestamp)
+  (retraction-cause :uuid))
+
+(define-record justification () (:wire-name "justification" :key (id))
+  (id :uuid :required t)
+  (fact-id :uuid :required t)
+  (support (:keyword support-type) :required t)
+  (rule-name :string)
+  (antecedents (:list :string))
+  (detail :json)
+  (created-at :timestamp))
+
+(define-record schema-card () (:wire-name "schema-card" :key (cluster-id type-slug))
+  (cluster-id :cluster-id :wire-key "cluster" :required t)
+  (type-slug :slug :wire-key "type" :required t)
+  (parent-type-slug :slug :wire-key "parent_type")
+  (meta-kind (:keyword meta-kind) :initform :general :required t)
+  (expected-predicates (:list :slug))
+  (updated-at :timestamp))
+
+(define-record predicate-def () (:wire-name "predicate-def" :key (cluster-id slug))
+  (cluster-id :cluster-id :wire-key "cluster" :required t)
+  (slug :slug :required t)
+  (cardinality (:keyword cardinality) :initform :multi :required t)
+  (value-kind (:keyword value-kind) :initform :entity :required t)
+  (inverse-slug :slug :wire-key "inverse")
+  (description :string))
+
+;;; Layer 1 records
+
+(define-record source-anchor () (:wire-name "source-anchor" :key (cluster-id anchor-key))
+  (id :uuid :required t)
+  (cluster-id :cluster-id :wire-key "cluster" :required t)
+  (anchor-key :string :required t)
+  (kind (:keyword anchor-kind) :required t)
+  (locator :string :required t)
+  (title :string)
+  (coverage-status (:keyword coverage-status) :initform :uncataloged :required t)
+  (scope-rationale :string))
+
+(define-record competency-question () (:wire-name "competency-question" :key (cq-code))
+  (id :uuid :required t)
+  (domain-pack :string :required t)
+  (cq-code :string :required t)
+  (question-text :string :required t)
+  (required-meta-kinds (:list (:keyword meta-kind))))
+
+(defclass competency-pack ()
+  ((name :initarg :name :reader competency-pack-name)
+   (questions :initarg :questions :initform '() :reader competency-pack-questions))
+  (:documentation "A named, global set of competency questions attached to clusters by name."))
+
+(define-record cq-resolution () (:wire-name "cq-resolution" :key (cluster-id cq-code))
+  (cluster-id :cluster-id :wire-key "cluster" :required t)
+  (cq-code :string :required t)
+  (status (:keyword cq-status) :initform :unanswered :required t)
+  (supporting-fact-ids (:list :uuid))
+  (rationale :string)
+  (source-anchor-keys (:list :string))
+  (updated-at :timestamp))
+
+;;; Layer 2 records
+
+(define-record alignment () (:wire-name "alignment" :key (id))
+  (id :uuid :required t)
+  (synth-cluster-id :cluster-id :wire-key "synth_cluster" :required t)
+  (left-qid :qid :wire-key "left" :required t)
+  (right-qid :qid :wire-key "right" :required t)
+  (alignment-rel (:keyword alignment-rel) :required t)
+  (distinguishing-invariant-qids (:list :qid) :wire-key "distinguishing_invariants")
+  (notes :string)
+  (asserted-by :string)
+  (created-at :timestamp))
+
+(define-record synthesis-profile () (:wire-name "synthesis-profile" :key (id))
+  (id :uuid :required t)
+  (synth-cluster-id :cluster-id :wire-key "synth_cluster" :required t)
+  (profile-name :string :wire-key "name" :required t)
+  (source-weights :weights)
+  (design-axes :json)
+  (active-p :boolean :wire-key "active" :initform t)
+  (created-at :timestamp))
+
+(define-record derivation () (:wire-name "derivation" :key (id))
+  (id :uuid :required t)
+  (lineage-id :uuid :required t)
+  (synth-cluster-id :cluster-id :wire-key "synth_cluster" :required t)
+  (profile-id :uuid :required t)
+  (operator (:keyword derivation-operator) :required t)
+  (source-qids (:list :qid) :wire-key "source_entities")
+  (target-qids (:list :qid) :wire-key "target_entities")
+  (dropped-invariant-qids (:list :qid) :wire-key "dropped_invariants")
+  (added-invariant-qids (:list :qid) :wire-key "added_invariants")
+  (by-qids (:list :qid) :wire-key "by")
+  (connects-qids (:list :qid) :wire-key "connects")
+  (until :string)
+  (drop-reason (:keyword drop-reason) :wire-key "reason")
+  (rationale :string :required t)
+  (jtms-fact-id :uuid)
+  (supersedes-id :uuid :wire-key "supersedes")
+  (status (:keyword derivation-status) :initform :active :required t)
+  (created-by :string)
+  (created-at :timestamp))
+
+;;; Review feed
+
+(define-record event () (:wire-name "event" :key (id))
+  (id :uuid :required t)
+  (cluster-id :cluster-id :wire-key "cluster" :required t)
+  (kind (:keyword event-kind) :required t)
+  (actor :string)
+  (payload :json)
+  (created-at :timestamp))
