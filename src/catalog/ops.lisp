@@ -28,7 +28,7 @@
   (when defined-subject-p
     (dolist (key anchor-keys)
       (let ((anchor (wm-anchor wm key)))
-        (when (and anchor (eq (source-anchor-coverage-status anchor) :uncataloged))
+        (when (and anchor (not (eq (source-anchor-coverage-status anchor) :cataloged)))
           (changeset-update changeset :anchor-coverage :anchor-id (source-anchor-id anchor) :status :cataloged))))))
 
 (defun pillar-envelope-entries (findings subjects)

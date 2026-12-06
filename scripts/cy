@@ -18,30 +18,22 @@ url="${CARTULARY_URL:-http://127.0.0.1:7070}"
 agent="${CARTULARY_AGENT:-operator}"
 record_file="${CARTULARY_SESSION_LOG:-}"
 
-run_py() {
-  python3 - "$url" "$mode" "$tool" "$agent" "$record_file" <<'PY'
-import json
-import os
-import sys
-import urllib.error
-import urllib.parse
-import urllib.request
+py_code='
+import json, os, sys, urllib.error, urllib.parse, urllib.request
 
 url, mode, tool, agent, record_file = sys.argv[1:6]
-payload = sys.stdin.read()
-args = json.loads(payload)
+args = json.loads(sys.stdin.read())
 body = json.dumps(args, separators=(",", ":"), sort_keys=True).encode("utf-8")
-endpoint = f"{url.rstrip('/')}/api/tools/{urllib.parse.quote(tool, safe='')}?mode={urllib.parse.quote(mode, safe='')}"
+base = url.rstrip("/")
+t_q = urllib.parse.quote(tool, safe="")
+m_q = urllib.parse.quote(mode, safe="")
+endpoint = f"{base}/api/tools/{t_q}?mode={m_q}"
 req = urllib.request.Request(
     endpoint,
     data=body,
     method="POST",
-    headers={
-        "Content-Type": "application/json",
-        "X-Cartulary-Agent": agent,
-    },
+    headers={"Content-Type": "application/json", "X-Cartulary-Agent": agent},
 )
-
 status = 200
 try:
     with urllib.request.urlopen(req, timeout=120) as resp:
@@ -50,32 +42,21 @@ try:
 except urllib.error.HTTPError as exc:
     status = exc.code
     raw = exc.read().decode("utf-8")
-
 parsed = json.loads(raw) if raw.strip() else {}
-
 if record_file:
     os.makedirs(os.path.dirname(os.path.abspath(record_file)), exist_ok=True)
-    entry = {
-        "actor": agent,
-        "arguments": args,
-        "mode": mode,
-        "result": parsed,
-        "status": status,
-        "tool": tool,
-    }
+    entry = {"actor": agent, "arguments": args, "mode": mode, "result": parsed, "status": status, "tool": tool}
     with open(record_file, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, separators=(",", ":"), sort_keys=True) + "\n")
-
 print(json.dumps(parsed, indent=2, sort_keys=True))
 if status >= 400:
     sys.exit(1)
-PY
-}
+'
 
 if [[ "$arg" == "-" ]]; then
-  run_py
+  python3 -c "$py_code" "$url" "$mode" "$tool" "$agent" "$record_file"
 elif [[ "$arg" == @* ]]; then
-  run_py < "${arg#@}"
+  python3 -c "$py_code" "$url" "$mode" "$tool" "$agent" "$record_file" < "${arg#@}"
 else
-  printf '%s' "$arg" | run_py
+  printf '%s' "$arg" | python3 -c "$py_code" "$url" "$mode" "$tool" "$agent" "$record_file"
 fi
