@@ -1,0 +1,322 @@
+'use strict';
+var A = Cart.api;
+
+// Mirrors +pillar-facets+ and facet-satisfied-p in src/catalog/pillars.lisp.
+var PILLAR_FACETS = {
+  concept: [['supertype', 'root'], ['identity-basis'], ['lifetime-owner'], ['structural-relations'], ['state-facets']],
+  relation: [['domain'], ['range'], ['cardinality'], ['mutability'], ['inverse-slug']],
+  invariant: [['applies-to'], ['invariant-family'], ['statement']],
+  operation: [['typed-inputs'], ['mutates'], ['preserves-invariants'], ['failure-or-edge-cases']]
+};
+var PILLARS = ['concept', 'relation', 'invariant', 'operation'];
+var LIVE = {'active': 1, 'disputed': 1, 'human-verified': 1};
+
+function isLive(fact) { return !!(fact && LIVE[fact.status]); }
+function objectQid(fact) { return fact && fact.object && typeof fact.object.entity === 'string' ? fact.object.entity : null; }
+function factValue(fact) { var q = objectQid(fact); return q !== null ? q : (fact.object ? fact.object.literal : undefined); }
+function push(map, key, value) {
+  var list = map.get(key);
+  if (!list) map.set(key, list = []);
+  list.push(value);
+}
+function byId(a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; }
+
+function Model(snap, info) {
+  var m = this;
+  var R = snap.records;
+  m.cluster = snap.cluster;
+  m.info = info || {};
+  m.id = snap.cluster.id;
+  m.version = snap.cluster.version;
+  m.layer = m.info.layer_kind || 'general';
+  m.mode = A.MODE_FOR[m.layer] || 'general';
+  m.entities = new Map(); m.facts = new Map();
+  m.bySubject = new Map(); m.byObject = new Map(); m.byPredicate = new Map();
+  m.retractedBySubject = new Map();
+  m.justsByFact = new Map(); m.consequents = new Map();
+  m.schema = new Map(); m.preds = new Map();
+  m.anchors = new Map(); m.anchorsById = new Map(); m.cqs = new Map();
+  m.alignments = (R['alignment'] || []).slice();
+  m.derivations = (R['derivation'] || []).slice();
+  m.profiles = (R['synthesis-profile'] || []).slice();
+  m.imports = new Map();
+  m.findings = []; m.findingsBySubject = new Map(); m.findingsError = null;
+  m.memo = {};
+  (R['entity'] || []).forEach(function (e) { m.entities.set(e.qid, e); });
+  (R['fact'] || []).forEach(function (f) {
+    m.facts.set(f.id, f);
+    if (isLive(f)) {
+      push(m.bySubject, f.subject, f);
+      push(m.byPredicate, f.predicate, f);
+      var q = objectQid(f);
+      if (q) push(m.byObject, q, f);
+    } else {
+      push(m.retractedBySubject, f.subject, f);
+    }
+  });
+  (R['justification'] || []).forEach(function (j) {
+    push(m.justsByFact, j.fact_id, j);
+    (j.antecedents || []).forEach(function (a) { push(m.consequents, a, j.fact_id); });
+  });
+  (R['schema-card'] || []).forEach(function (c) { m.schema.set(c.type, c); });
+  (R['predicate-def'] || []).forEach(function (p) { m.preds.set(p.slug, p); });
+  (R['source-anchor'] || []).forEach(function (a) { m.anchors.set(a.anchor_key, a); m.anchorsById.set(a.id, a); });
+  (R['cq-resolution'] || []).forEach(function (c) { m.cqs.set(c.cq_code, c); });
+}
+
+Model.prototype.setFindings = function (findings, error) {
+  var m = this;
+  m.findings = findings || [];
+  m.findingsError = error || null;
+  m.findingsBySubject = new Map();
+  m.findings.forEach(function (f) { (f.subjects || []).forEach(function (q) { push(m.findingsBySubject, q, f); }); });
+};
+
+Model.prototype.entity = function (qid) {
+  var e = this.entities.get(qid);
+  if (e) return e;
+  var hash = String(qid).indexOf('#');
+  if (hash > 0) {
+    var imp = this.imports.get(qid.slice(0, hash));
+    if (imp) return imp.entities.get(qid) || null;
+  }
+  return null;
+};
+
+Model.prototype.label = function (qid) {
+  var e = this.entity(qid);
+  if (e) return e.canonical_name || e.slug;
+  return String(qid);
+};
+
+Model.prototype.factsAbout = function (qid, predicate) {
+  var all = this.bySubject.get(qid) || [];
+  return predicate ? all.filter(function (f) { return f.predicate === predicate; }) : all;
+};
+
+Model.prototype.firstValue = function (qid, predicate) {
+  var facts = this.factsAbout(qid, predicate).slice().sort(byId);
+  return facts.length ? factValue(facts[0]) : undefined;
+};
+
+Model.prototype.typeAncestors = function (type) {
+  var seen = [];
+  var current = type;
+  while (current && seen.indexOf(current) < 0) {
+    seen.push(current);
+    var card = this.schema.get(current);
+    current = card ? card.parent_type : null;
+  }
+  return seen;
+};
+
+Model.prototype.expectedPredicates = function (type) {
+  var m = this, out = [];
+  if (!type) return out;
+  m.typeAncestors(type).forEach(function (t) {
+    var card = m.schema.get(t);
+    ((card && card.expected_predicates) || []).forEach(function (p) { if (out.indexOf(p) < 0) out.push(p); });
+  });
+  return out.sort();
+};
+
+Model.prototype.relations = function () {
+  var m = this;
+  if (!m.memo.relations) {
+    m.memo.relations = [];
+    m.entities.forEach(function (e) {
+      if (e.meta_kind !== 'relation' || e.is_stub) return;
+      m.memo.relations.push({qid: e.qid, domain: m.firstValue(e.qid, 'domain'), range: m.firstValue(e.qid, 'range'),
+        cardinality: m.firstValue(e.qid, 'cardinality'), mutability: m.firstValue(e.qid, 'mutability'),
+        inverse: m.firstValue(e.qid, 'inverse-slug')});
+    });
+  }
+  return m.memo.relations;
+};
+
+Model.prototype.relationsTouching = function (qid) {
+  return this.relations().filter(function (r) { return r.domain === qid || r.range === qid; });
+};
+
+Model.prototype.pillarFacets = function (metaKind) { return PILLAR_FACETS[metaKind] || []; };
+
+Model.prototype.facetStatus = function (qid) {
+  var m = this;
+  var e = m.entities.get(qid);
+  if (!e) return [];
+  var out = [];
+  var pillarReported = m.layer === 'source-catalog' && !e.is_stub;
+  m.pillarFacets(e.meta_kind).forEach(function (alts) {
+    var facts = [], via = null;
+    alts.forEach(function (p) {
+      var fs = m.factsAbout(qid, p);
+      if (fs.length && !via) via = p;
+      facts = facts.concat(fs);
+    });
+    var relations = [];
+    if (alts[0] === 'structural-relations') {
+      relations = m.relationsTouching(qid);
+      if (!via && relations.length) via = 'relation-entity';
+    }
+    out.push({facet: alts[0], alternatives: alts, satisfied: !!via, via: via, facts: facts, relations: relations,
+      source: 'pillar', reported: pillarReported});
+  });
+  var pillarPreds = {};
+  out.forEach(function (s) { s.alternatives.forEach(function (p) { pillarPreds[p] = 1; }); });
+  m.expectedPredicates(e.type).forEach(function (p) {
+    var facts = m.factsAbout(qid, p);
+    out.push({facet: p, alternatives: [p], satisfied: facts.length > 0, via: facts.length ? p : null, facts: facts,
+      relations: [], source: 'schema', reported: !e.is_stub, duplicatesPillar: !!pillarPreds[p]});
+  });
+  return out;
+};
+
+Model.prototype.missingFacets = function (qid) {
+  var status = this.facetStatus(qid);
+  return {
+    pillar: status.filter(function (s) { return s.source === 'pillar' && s.reported && !s.satisfied; }).map(function (s) { return s.facet; }),
+    schema: status.filter(function (s) { return s.source === 'schema' && s.reported && !s.satisfied; }).map(function (s) { return s.facet; })
+  };
+};
+
+Model.prototype.predicateDef = function (slug) {
+  var p = this.preds.get(slug);
+  if (p) return p;
+  var found = null;
+  this.imports.forEach(function (imp) { if (!found) found = imp.preds.get(slug) || null; });
+  return found;
+};
+
+Model.prototype.disputesOf = function (qid) {
+  var m = this, out = [];
+  var groups = new Map();
+  m.factsAbout(qid).forEach(function (f) { push(groups, f.predicate, f); });
+  groups.forEach(function (facts, pred) {
+    var disputed = facts.some(function (f) { return f.status === 'disputed'; });
+    var def = m.predicateDef(pred);
+    var distinct = {};
+    facts.forEach(function (f) { distinct[JSON.stringify(f.object)] = 1; });
+    var contradiction = def && def.cardinality === 'single' && Object.keys(distinct).length > 1;
+    if (disputed || contradiction) out.push({predicate: pred, facts: facts});
+  });
+  return out;
+};
+
+Model.prototype.anchorsOfFact = function (fact) {
+  var m = this, out = [];
+  (fact.anchor_ids || []).forEach(function (id) { var a = m.anchorsById.get(id); if (a) out.push(a); });
+  return out;
+};
+
+Model.prototype.anchorsOfEntity = function (qid) {
+  var m = this, out = [], seen = {};
+  function addA(a) { if (a && !seen[a.anchor_key]) { seen[a.anchor_key] = 1; out.push(a); } }
+  m.factsAbout(qid, 'anchored-in').forEach(function (f) {
+    var key = f.object ? f.object.literal : null;
+    addA(m.anchors.get(key) || (key ? {anchor_key: key, kind: '?', locator: key, missing: true} : null));
+  });
+  m.factsAbout(qid).forEach(function (f) { m.anchorsOfFact(f).forEach(addA); });
+  return out;
+};
+
+Model.prototype.entitiesAnchoredIn = function (anchorKey) {
+  return (this.byPredicate.get('anchored-in') || []).filter(function (f) {
+    return f.object && f.object.literal === anchorKey;
+  }).map(function (f) { return f.subject; });
+};
+
+Model.prototype.alignmentsOf = function (qid) {
+  return this.alignments.filter(function (a) { return a.left === qid || a.right === qid; });
+};
+
+Model.prototype.derivationsOf = function (qid) {
+  return this.derivations.filter(function (dv) {
+    return ['source_entities', 'target_entities', 'by', 'connects', 'dropped_invariants', 'added_invariants'].some(function (k) {
+      return (dv[k] || []).indexOf(qid) >= 0;
+    });
+  });
+};
+
+Model.prototype.sortedEntities = function () {
+  var list = [];
+  this.entities.forEach(function (e) { list.push(e); });
+  return list.sort(function (a, b) { return a.qid < b.qid ? -1 : a.qid > b.qid ? 1 : 0; });
+};
+
+var listeners = [];
+var cache = new Map();
+var clusterList = null;
+
+function clusters(force) {
+  if (!clusterList || force) {
+    clusterList = A.tool('list_clusters', 'general').then(function (r) { return r.clusters || []; })
+      .catch(function (e) { clusterList = null; throw e; });
+  }
+  return clusterList;
+}
+
+function info(id) {
+  return clusters().then(function (list) { return list.filter(function (c) { return c.id === id; })[0] || null; });
+}
+
+function findings(id, mode) {
+  return A.tool('get_gaps', mode, {cluster: id}).then(function (r) { return r.findings || []; });
+}
+
+function load(id, depth) {
+  return info(id).then(function (inf) {
+    if (!inf) throw new Error('Unknown cluster ' + id);
+    var mode = A.MODE_FOR[inf.layer_kind] || 'general';
+    return Promise.all([
+      A.exportJsonl(id),
+      findings(id, mode).then(function (f) { return {ok: f}; }, function (e) { return {err: e}; })
+    ]).then(function (rs) {
+      var m = new Model(rs[0], inf);
+      m.setFindings(rs[1].ok || [], rs[1].err || null);
+      var imports = (m.cluster.imports || inf.imports || []);
+      if (!imports.length || depth > 0) return m;
+      return Promise.all(imports.map(function (imp) {
+        return cluster(imp, depth + 1).then(function (im) { m.imports.set(imp, im); }, function () { return null; });
+      })).then(function () { return m; });
+    });
+  });
+}
+
+function cluster(id, depth) {
+  if (!id) return Promise.reject(new Error('No cluster selected.'));
+  var hit = cache.get(id);
+  if (hit) return hit;
+  var p = load(id, depth || 0);
+  p.then(function (v) { p.settled = true; p.value = v; }, function () { if (cache.get(id) === p) cache.delete(id); });
+  cache.set(id, p);
+  return p;
+}
+
+function peek(id) {
+  var hit = cache.get(id);
+  return hit && hit.settled ? hit.value : null;
+}
+
+function invalidate(id) {
+  if (id) cache.delete(id);
+  else cache.clear();
+  cache.forEach(function (p, key) {
+    var v = p.settled ? p.value : null;
+    if (v && id && v.imports.has(id)) cache.delete(key);
+  });
+  clusterList = null;
+  listeners.slice().forEach(function (fn) { try { fn(id || null); } catch (e) { setTimeout(function () { throw e; }); } });
+}
+
+function subscribe(fn) {
+  listeners.push(fn);
+  return function () { listeners = listeners.filter(function (x) { return x !== fn; }); };
+}
+
+Cart.store = {
+  clusters: clusters, info: info, cluster: function (id) { return cluster(id, 0); }, findings: function (id) {
+    return cluster(id, 0).then(function (m) { return m.findings; });
+  },
+  peek: peek, invalidate: invalidate, subscribe: subscribe,
+  Model: Model, PILLAR_FACETS: PILLAR_FACETS, PILLARS: PILLARS, isLive: isLive, objectQid: objectQid, factValue: factValue
+};

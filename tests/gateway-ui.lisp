@@ -41,7 +41,14 @@
         (fiveam:is (not (search "unsafe-inline" csp)))
         (let ((nonce (ppcre:register-groups-bind (n) ("script-src 'nonce-([0-9A-Za-z]+)'" csp) n)))
           (fiveam:is (and nonce (search (format nil "<script nonce=\"~A\">" nonce) text)))))
+      (let ((csp (gethash "content-security-policy" headers)))
+        (dolist (directive '("img-src 'self' data:" "base-uri 'none'" "form-action 'none'" "frame-ancestors 'none'"
+                             "style-src 'nonce-"))
+          (fiveam:is (search directive csp) "CSP has ~A" directive)))
       (fiveam:is (search "Institutional Knowledge" text))
+      (fiveam:is (search "X-Cartulary-Agent" text) "the UI sends an agent identity")
+      (fiveam:is (search "Cartulary — Review" text) "UTF-8 title survives the wire")
+      (fiveam:is (search "◆" text) "UTF-8 asset text survives the wire")
       (dolist (route '("list_clusters" "get_gaps" "check_catalog_gate" "get_frontier" "resolve_entity"
                        "list_all" "suggest_merge" "diff_synthesis" "/api/review-feed" "export?format="))
         (fiveam:is (search route text) "UI references ~A" route))
@@ -94,3 +101,186 @@
       (fiveam:is (arrayp (wire-path (wire-request "/api/review-feed?cluster=lab" :method :get) "events")))
       (fiveam:is (= 200 (nth-value 1 (raw-get "/api/clusters/lab/export?format=trig"))))
       (fiveam:is (= 200 (nth-value 1 (raw-get "/api/clusters/lab/export?format=jsonl")))))))
+
+;;; Modular bundle (src/gateway/ui/)
+
+(defun ui-source-root () (asdf:system-relative-pathname "cartulary/gateway" "src/gateway/ui/"))
+
+(defun ui-asset-paths (assets) (mapcar #'first assets))
+
+(fiveam:test ui-bundle-matches-disk-and-lints-clean
+  (fiveam:is (null (gw::ui-asset-violations gw::*ui-assets*)) "~S" (gw::ui-asset-violations gw::*ui-assets*))
+  (fiveam:is (equal (gw::read-ui-assets (ui-source-root)) gw::*ui-assets*)
+             "embedded UI assets are stale: recompile src/gateway/ui.lisp")
+  (let ((paths (ui-asset-paths gw::*ui-assets*)))
+    (dolist (path '("ui/core/00-dom.js" "ui/core/10-api.js" "ui/core/20-store.js" "ui/core/30-present.js"
+                    "ui/core/40-cmd.js" "ui/core/50-shell.js" "ui/core/base.css" "ui/core/theme-genera.css"
+                    "ui/boot/99-boot.js"))
+      (fiveam:is (member path paths :test #'string=) "bundle has ~A" path))
+    (dolist (view '("clusters" "feed" "gaps" "synthesis-legacy" "diff" "inspector" "cards" "wiki"))
+      (fiveam:is (member (format nil "ui/views/~A/view.js" view) paths :test #'string=) "bundle has view ~A" view)))
+  (dolist (asset gw::*ui-assets*)
+    (destructuring-bind (path kind view text) asset
+      (declare (ignore path))
+      (fiveam:is (every (lambda (c) (char/= c (code-char 0))) text))
+      (when (and view (eq kind :css))
+        (dolist (line (uiop:split-string text :separator '(#\Newline)))
+          (let ((brace (position #\{ line)))
+            (when brace
+              (dolist (selector (uiop:split-string (subseq line 0 brace) :separator '(#\,)))
+                (fiveam:is (search (format nil "[data-view=\"~A\"]" view) selector)
+                           "~A view.css selector ~S is not scoped" view selector)))))))))
+
+(fiveam:test ui-bundle-order-and-wrapping
+  (multiple-value-bind (css js) (gw::assemble-ui-bundle gw::*ui-assets*)
+    (let ((dom (search "/* ui/core/00-dom.js */" js))
+          (shell (search "/* ui/core/50-shell.js */" js))
+          (view (search "/* ui/views/" js))
+          (boot (search "/* ui/boot/99-boot.js */" js)))
+      (fiveam:is (and dom shell view boot (< dom shell view boot)) "core, views, then boot"))
+    (fiveam:is (search (format nil "/* ui/core/00-dom.js */~%;(function(){~%") js) "each file runs in its own IIFE")
+    (fiveam:is (< (search "/* ui/core/base.css */" css) (search "/* ui/core/theme-genera.css */" css)
+                  (search "/* ui/views/" css)))
+    (fiveam:is (null (gw::ui-asset-violations (list (list "bundle.css" :css nil css) (list "bundle.js" :js nil js)))))))
+
+(fiveam:test ui-view-allowlist-and-dev-directory
+  (fiveam:is (eq :all (gw::ui-view-allowlist nil)))
+  (fiveam:is (eq :all (gw::ui-view-allowlist " , ")))
+  (fiveam:is (equal '("inspector" "cards") (gw::ui-view-allowlist " inspector , cards ")))
+  (let ((selected (gw::select-ui-assets gw::*ui-assets* '("inspector" "cards"))))
+    (fiveam:is (member "ui/core/50-shell.js" (ui-asset-paths selected) :test #'string=))
+    (fiveam:is (member "ui/views/inspector/view.js" (ui-asset-paths selected) :test #'string=))
+    (fiveam:is (not (member "ui/views/wiki/view.js" (ui-asset-paths selected) :test #'string=)))
+    (fiveam:is (every (lambda (asset) (member (third asset) '(nil "inspector" "cards") :test #'equal)) selected)))
+  (let ((root (uiop:ensure-directory-pathname
+               (merge-pathnames (format nil "cart-ui-~36R/" (random (expt 36 8))) (uiop:temporary-directory)))))
+    (flet ((put (relative text)
+             (let ((path (merge-pathnames relative root)))
+               (ensure-directories-exist path)
+               (with-open-file (out path :direction :output :external-format :utf-8 :if-exists :supersede)
+                 (write-string text out)))))
+      (unwind-protect
+           (progn
+             (put "core/10-b.js" "var b = '◆';")
+             (put "core/00-a.js" "var a = 1;")
+             (put "views/zeta/view.js" "var z;")
+             (put "views/alpha/view.css" "[data-view=\"alpha\"] p{margin:0}")
+             (ensure-directories-exist (merge-pathnames "views/empty/" root))
+             (let ((assets (gw::read-ui-assets root)))
+               (fiveam:is (equal '("ui/views/alpha/view.css" "ui/core/00-a.js" "ui/core/10-b.js" "ui/views/zeta/view.js")
+                                 (ui-asset-paths assets))
+                          "missing lib/ and boot/ and view dirs without files are tolerated: ~S" (ui-asset-paths assets))
+               (fiveam:is (equal "var b = '◆';" (fourth (third assets))))
+               (fiveam:is (eq assets (gw::check-ui-assets assets))))
+             (dolist (bad '("x.innerHTML = 1;" "document.write(1)" "eval(s)" "new Function('x')" "'</script>'"
+                            "fetch('https://example.com')" "u = '//cdn.example'"))
+               (put "views/zeta/view.js" bad)
+               (fiveam:is (eq :rejected (handler-case (progn (gw::check-ui-assets (gw::read-ui-assets root)) :accepted)
+                                          (error () :rejected)))
+                          "lint rejects ~S" bad)))
+        (uiop:delete-directory-tree root :validate t)))))
+
+(defun ui-node ()
+  (ignore-errors
+   (let ((version (uiop:run-program '("node" "--version") :output :string)))
+     (and (plusp (length version)) "node"))))
+
+(defun ui-node-check (path)
+  (multiple-value-bind (out err status)
+      (uiop:run-program (list "node" "--check" (namestring path)) :output :string :error-output :string
+                                                                  :ignore-error-status t)
+    (declare (ignore out))
+    (values (zerop status) err)))
+
+(fiveam:test ui-javascript-syntax
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; JavaScript syntax not checked")
+      (progn
+        (dolist (asset gw::*ui-assets*)
+          (when (eq (second asset) :js)
+            (let ((path (merge-pathnames (subseq (first asset) 3) (ui-source-root))))
+              (multiple-value-bind (ok err) (ui-node-check path)
+                (fiveam:is-true ok "~A: ~A" (first asset) err)))))
+        (multiple-value-bind (css js) (gw::assemble-ui-bundle gw::*ui-assets*)
+          (declare (ignore css))
+          (uiop:with-temporary-file (:stream out :pathname path :type "js" :direction :output :external-format :utf-8)
+            (write-string js out)
+            :close-stream
+            (multiple-value-bind (ok err) (ui-node-check path)
+              (fiveam:is-true ok "assembled bundle: ~A" err)))))))
+
+(defparameter *ui-facet-harness* "
+const fs = require('fs'), vm = require('vm');
+const [dir, dataPath] = process.argv.slice(1);
+globalThis.window = globalThis;
+for (const f of ['00-dom.js', '10-api.js', '20-store.js']) {
+  vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
+}
+const data = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+const out = {checked: 0, nonEmpty: 0, mismatches: []};
+for (const c of data.clusters) {
+  const snap = Cart.api.parseJsonl(c.jsonl);
+  const m = new Cart.store.Model(snap, snap.cluster);
+  const want = {};
+  const slot = q => (want[q] = want[q] || {pillar: [], schema: []});
+  for (const f of c.findings) {
+    if (f.kind === 'four-pillar-gap') slot(f.subjects[0]).pillar = f.detail.facets.slice().sort();
+    if (f.kind === 'missing-expected-facet') slot(f.subjects[0]).schema = f.detail.predicates.slice().sort();
+  }
+  m.entities.forEach((e, qid) => {
+    const got = m.missingFacets(qid);
+    got.pillar.sort(); got.schema.sort();
+    const w = want[qid] || {pillar: [], schema: []};
+    out.checked++;
+    if (w.pillar.length || w.schema.length) out.nonEmpty++;
+    if (JSON.stringify(got) !== JSON.stringify(w)) out.mismatches.push({qid, got, want: w});
+  });
+}
+console.log(JSON.stringify(out));
+")
+
+(defun ui-fact-id (cluster subject predicate)
+  (wire-path (mm-call "ask" (json-object "cluster" cluster "pattern" (json-object "subject" subject "predicate" predicate))
+                      :mode "catalog" :agent "reviewer")
+             "facts" 0 "id"))
+
+(fiveam:test ui-facet-status-agrees-with-get-gaps
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; client facetStatus not checked")
+      (with-ui-server
+        (mm-catalog-source "mini-clim")
+        (flet ((catalog (name args) (mm-call name (mm-extend args "cluster" "mini-clim") :mode "catalog" :agent "cataloguer"))
+               (general (name args) (mm-call name args :mode "general" :agent "reviewer")))
+          (dolist (target '(("mini-clim#application-frame" "root") ("mini-clim#command-table" "identity-basis")))
+            (catalog "untell" (json-object "fact_id" (apply #'ui-fact-id "mini-clim" target) "reason" "UI facet parity probe")))
+          (catalog "catalog_entity" (j "{'meta_kind':'concept','slug':'lonely','canonical_name':'Lonely',
+                                        'facets':{'identity-basis':'its id'},'source_anchor_keys':['mini-clim:spec/frames']}"))
+          (catalog "catalog_entity" (j "{'meta_kind':'relation','slug':'lonely-link','canonical_name':'Lonely link',
+                                        'facets':{'cardinality':'1:N'},'relations':[{'predicate':'domain','target':'lonely'}],
+                                        'source_anchor_keys':['mini-clim:spec/frames']}"))
+          (general "create_cluster" (j "{'id':'uigen','description':'UI facet parity','layer_kind':'general'}"))
+          (general "define_type" (j "{'cluster':'uigen','type':'widget','expected_predicates':[
+                                      {'slug':'color','cardinality':'single','value_kind':'literal'},
+                                      {'slug':'owner','cardinality':'single','value_kind':'entity'}]}"))
+          (general "define_type" (j "{'cluster':'uigen','type':'button','parent_type':'widget','expected_predicates':[
+                                      {'slug':'label','cardinality':'single','value_kind':'literal'}]}"))
+          (general "tell" (j "{'cluster':'uigen','source_ref':'test:ui','entities':[{'slug':'ok','canonical_name':'OK','type':'button'}],
+                               'facts':[{'subject':'uigen#ok','predicate':'color','object':{'literal':'blue'}}]}")))
+        (let ((data (json-object
+                     "clusters"
+                     (map 'vector (lambda (cluster)
+                                    (json-object "jsonl" (raw-get (format nil "/api/clusters/~A/export?format=jsonl" cluster))
+                                                 "findings" (wire-path (mm-call "get_gaps" (json-object "cluster" cluster)
+                                                                                :agent "reviewer")
+                                                                       "findings")))
+                          '("mini-clim" "uigen")))))
+          (uiop:with-temporary-file (:stream out :pathname path :type "json" :direction :output :external-format :utf-8)
+            (write-string (json-string data) out)
+            :close-stream
+            (let* ((core (namestring (merge-pathnames "core/" (ui-source-root))))
+                   (result (parse-json (uiop:run-program (list "node" "-e" *ui-facet-harness* core (namestring path))
+                                                         :output :string :error-output :string))))
+              (fiveam:is (zerop (length (gethash "mismatches" result))) "facetStatus disagrees with get_gaps: ~A"
+                         (json-string (gethash "mismatches" result)))
+              (fiveam:is (>= (gethash "checked" result) 15))
+              (fiveam:is (>= (gethash "nonEmpty" result) 4) "probe produced gaps: ~A" (json-string result))))))))

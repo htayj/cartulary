@@ -1,0 +1,558 @@
+'use strict';
+var d = Cart.dom, h = d.h, A = Cart.api, S = Cart.store, P = Cart.present;
+
+var views = new Map();
+var state = Cart.state = {clusters: [], clusterId: null, info: null, model: null, view: null, split: null,
+  focusKey: null, selection: new Set()};
+var panes = [];
+var selectionListeners = [];
+var els = {};
+var lastWriteText = '';
+var lastWriteKind = '';
+
+function registerView(spec) {
+  if (!spec || !spec.id || typeof spec.mount !== 'function') throw new Error('registerView needs id and mount');
+  views.set(spec.id, Object.assign({label: spec.id, order: 100, layers: '*', needs: []}, spec));
+  if (els.tabs) renderTabs();
+}
+
+function urlViews() {
+  var m = /[?&]views=([^&#]*)/.exec(location.search);
+  if (!m) return null;
+  return decodeURIComponent(m[1]).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+}
+
+function disabledViews() {
+  var v = d.storeJson('cart.views');
+  return v && Array.isArray(v.off) ? v.off : [];
+}
+
+function isEnabled(id) {
+  if (!views.has(id)) return false;
+  var only = urlViews();
+  if (only) return only.indexOf(id) >= 0;
+  return disabledViews().indexOf(id) < 0;
+}
+
+function orderedViews() {
+  var list = [];
+  views.forEach(function (v) { list.push(v); });
+  return list.sort(function (a, b) { return (a.order - b.order) || (a.id < b.id ? -1 : 1); });
+}
+
+function enabledViews() { return orderedViews().filter(function (v) { return isEnabled(v.id); }); }
+
+function applies(view, info) {
+  if (!view || view.layers === '*' || !info) return true;
+  return view.layers.indexOf(info.layer_kind) >= 0;
+}
+
+function enc(s) { return encodeURIComponent(s); }
+function dec(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
+
+var LEGACY_HASH = {synthesis: 'synthesis-legacy'};
+
+function parseHash() {
+  var parts = location.hash.replace(/^#/, '').split('/').filter(function (x, i) { return i === 0 || x !== ''; }).map(dec);
+  if (parts[0] === 'split') {
+    return {split: [LEGACY_HASH[parts[1]] || parts[1], LEGACY_HASH[parts[2]] || parts[2]], cluster: parts[3] || null, focus: parts[4] || null};
+  }
+  return {view: LEGACY_HASH[parts[0]] || parts[0] || null, cluster: parts[1] || null, focus: parts[2] || null};
+}
+
+function buildHash(r) {
+  var segs = r.split ? ['split', r.split[0], r.split[1]] : [r.view];
+  if (r.cluster) segs.push(r.cluster);
+  if (r.cluster && r.focus) segs.push(r.focus);
+  return '#' + segs.map(function (s, i) { return i === 0 ? s : enc(s); }).join('/');
+}
+
+function focusKey(obj, type) {
+  if (obj === null || obj === undefined) return null;
+  var lin = Cart.presentation.lineage(type || 'entity');
+  if (lin.indexOf('entity') >= 0) return String(obj);
+  switch (type) {
+    case 'fact': return 'fact:' + obj.id;
+    case 'anchor': return 'anchor:' + obj.anchor_key;
+    case 'justification': return 'just:' + obj.id;
+    case 'cq': return 'cq:' + obj.cq_code;
+    case 'derivation': return 'deriv:' + obj.id;
+    case 'alignment': return 'align:' + obj.id;
+    case 'finding': return (obj.subjects || [])[0] || null;
+    case 'missing-facet': return obj.qid;
+    case 'predicate': return 'pred:' + obj;
+    case 'type': return 'type:' + obj;
+    default: return null;
+  }
+}
+
+function resolveFocus(model, key) {
+  if (!key || !model) return null;
+  var i = key.indexOf(':');
+  var tag = i > 0 ? key.slice(0, i) : '', rest = i > 0 ? key.slice(i + 1) : key;
+  if (tag === 'fact') { var f = model.facts.get(rest); return f ? {obj: f, type: 'fact', key: key} : null; }
+  if (tag === 'anchor') { var a = model.anchors.get(rest); return a ? {obj: a, type: 'anchor', key: key} : null; }
+  if (tag === 'just') {
+    var found = null;
+    model.justsByFact.forEach(function (js) { js.forEach(function (j) { if (j.id === rest) found = j; }); });
+    return found ? {obj: found, type: 'justification', key: key} : null;
+  }
+  if (tag === 'cq') { var c = model.cqs.get(rest); return c ? {obj: c, type: 'cq', key: key} : null; }
+  if (tag === 'deriv') { var dv = model.derivations.filter(function (x) { return x.id === rest; })[0]; return dv ? {obj: dv, type: 'derivation', key: key} : null; }
+  if (tag === 'align') { var al = model.alignments.filter(function (x) { return x.id === rest; })[0]; return al ? {obj: al, type: 'alignment', key: key} : null; }
+  if (tag === 'pred') return {obj: rest, type: 'predicate', key: key};
+  if (tag === 'type') return {obj: rest, type: 'type', key: key};
+  var e = model.entity(key);
+  return {obj: key, type: e && e.is_stub ? 'stub' : 'entity', key: key};
+}
+
+function route() { return {view: state.view, split: state.split, cluster: state.clusterId, focus: state.focusKey}; }
+
+function go(r, replace) {
+  var hash = buildHash(r);
+  if (hash === location.hash) { apply(parseHash()); return; }
+  if (replace) history.replaceState(null, '', hash);
+  else history.pushState(null, '', hash);
+  apply(parseHash());
+}
+
+function navigate(viewId, obj, type, opts) {
+  opts = opts || {};
+  var r = route();
+  if (type === 'cluster') { r.cluster = obj; r.focus = null; obj = null; }
+  if (opts.cluster) { r.cluster = opts.cluster; r.focus = null; }
+  if (viewId) {
+    if (state.split && opts.pane !== undefined) r.split = opts.pane === 0 ? [viewId, state.split[1]] : [state.split[0], viewId];
+    else if (state.split && state.split.indexOf(viewId) >= 0) r.split = state.split;
+    else { r.split = null; r.view = viewId; }
+  }
+  if (obj !== null && obj !== undefined) r.focus = focusKey(obj, type);
+  go(r, opts.replace);
+}
+
+function setFocus(fromPane, obj, type) {
+  var key = focusKey(obj, type);
+  if (key === state.focusKey) return;
+  state.focusKey = key;
+  history.pushState(null, '', buildHash(route()));
+  panes.forEach(function (p) {
+    if (p !== fromPane && p.mounted && p.mounted.focus) {
+      var rf = resolveFocus(state.model, key);
+      if (rf) p.mounted.focus(rf.obj, rf.type);
+    }
+  });
+}
+
+function select(qid, on) {
+  if (on === undefined) on = !state.selection.has(qid);
+  if (on) state.selection.add(qid); else state.selection.delete(qid);
+  selectionListeners.slice().forEach(function (fn) { try { fn(state.selection, qid, on); } catch (e) { setTimeout(function () { throw e; }); } });
+  renderEditbar();
+}
+
+function makeCtx(pane) {
+  var ctx = {
+    view: pane.viewId, el: pane.el, store: S, present: P, cmd: Cart.cmd, dom: d, api: A,
+    cluster: state.clusterId, info: state.info, model: pane.model || state.model, mode: A.modeFor(state.info),
+    focus: resolveFocus(pane.model || state.model, state.focusKey), selection: state.selection,
+    navigate: function (viewId, obj, type, opts) { navigate(viewId, obj, type, opts); },
+    setFocus: function (obj, type) { setFocus(pane, obj, type); },
+    select: select,
+    onSelection: function (fn) { selectionListeners.push(fn); pane.cleanups.push(function () {
+      selectionListeners = selectionListeners.filter(function (x) { return x !== fn; }); }); },
+    sourceRef: function () { return Cart.cmd.sourceRef(pane.viewId); },
+    refresh: function () { S.invalidate(state.clusterId); },
+    isEnabled: isEnabled
+  };
+  return ctx;
+}
+
+function ctxFor(viewId) {
+  var pane = panes.filter(function (p) { return p.viewId === viewId; })[0] || panes[0];
+  if (pane && pane.ctx) return pane.ctx;
+  return makeCtx({viewId: viewId, el: null, cleanups: []});
+}
+
+function unmountAll() {
+  panes.forEach(function (p) {
+    p.cleanups.forEach(function (fn) { try { fn(); } catch (e) { setTimeout(function () { throw e; }); } });
+    if (p.mounted && p.mounted.unmount) { try { p.mounted.unmount(); } catch (e) { setTimeout(function () { throw e; }); } }
+  });
+  panes = [];
+}
+
+function mountPane(pane) {
+  var view = views.get(pane.viewId);
+  d.clear(pane.el);
+  pane.el.setAttribute('data-view', pane.viewId);
+  if (!view) { d.add(pane.el, d.fail('Unknown view "' + pane.viewId + '". It may be excluded by CARTULARY_UI_VIEWS or the Views menu.')); return; }
+  if (!applies(view, state.info)) {
+    d.add(pane.el, h('p', {'class': 'mut'}, view.label + ' applies to ' + view.layers.join(', ') + ' clusters; ' +
+      state.clusterId + ' is ' + (state.info ? state.info.layer_kind : 'unknown') + '.'));
+    return;
+  }
+  var needsModel = (view.needs || []).indexOf('jsonl') >= 0 || (view.needs || []).indexOf('model') >= 0;
+  if (needsModel && !state.clusterId) { d.add(pane.el, h('p', {'class': 'mut'}, 'Choose a cluster above.')); return; }
+  if (needsModel && !state.model) { d.add(pane.el, d.loading()); return; }
+  pane.model = state.model;
+  pane.ctx = makeCtx(pane);
+  try {
+    pane.mounted = view.mount(pane.el, pane.ctx) || {};
+  } catch (e) {
+    d.replace(pane.el, d.fail(e));
+    setTimeout(function () { throw e; });
+  }
+}
+
+function layoutPanes(ids) {
+  unmountAll();
+  d.clear(els.main);
+  els.main.classList.toggle('split', ids.length > 1);
+  ids.forEach(function (id, i) {
+    var el = h('section', {'class': 'pane', 'data-view': id, 'aria-label': (views.get(id) || {label: id}).label});
+    if (ids.length > 1) {
+      d.add(els.main, h('div', {'class': 'pane-wrap'},
+        h('div', {'class': 'pane-title'}, d.select(enabledViews().map(function (v) { return [v.id, v.label]; }), id, {
+          'aria-label': 'View in pane ' + (i + 1),
+          onchange: function (ev) { navigate(ev.target.value, null, null, {pane: i}); }})),
+        el));
+    } else {
+      d.add(els.main, el);
+    }
+    panes.push({viewId: id, el: el, cleanups: [], mounted: null, ctx: null, model: null});
+  });
+  panes.forEach(mountPane);
+}
+
+var loadSeq = 0;
+function loadModel(clusterId) {
+  var seq = ++loadSeq;
+  state.model = null;
+  if (!clusterId) return Promise.resolve(null);
+  return S.cluster(clusterId).then(function (m) {
+    if (seq !== loadSeq) return null;
+    state.model = m;
+    return m;
+  }, function (e) {
+    if (seq !== loadSeq) return null;
+    Cart.toast('Could not load ' + clusterId, d.fail(e), 'bad');
+    return null;
+  });
+}
+
+var current = {key: null};
+function apply(r) {
+  var enabled = enabledViews();
+  if (!enabled.length) { d.replace(els.main, h('p', {'class': 'err'}, 'No views enabled. Open the Views menu.')); return; }
+  var ids = r.split ? r.split.filter(function (id) { return views.has(id); }) : [r.view];
+  if (!ids.length || !views.has(ids[0]) || !isEnabled(ids[0])) ids = [enabled[0].id];
+  var cluster = r.cluster || state.clusterId || d.store('cart.cluster') || (state.clusters[0] && state.clusters[0].id) || null;
+  if (cluster && state.clusters.length && !state.clusters.some(function (c) { return c.id === cluster; })) cluster = state.clusters[0].id;
+  var clusterChanged = cluster !== state.clusterId;
+  state.view = ids[0];
+  state.split = ids.length > 1 ? ids : null;
+  state.clusterId = cluster;
+  state.focusKey = r.focus || null;
+  state.info = state.clusters.filter(function (c) { return c.id === cluster; })[0] || null;
+  if (cluster) d.store('cart.cluster', cluster);
+  var key = ids.join('|') + '@' + cluster;
+  renderHeader(); renderTabs(); renderEditbar(); renderStatus();
+  if (key === current.key && !clusterChanged && state.model) {
+    panes.forEach(function (p) {
+      var rf = resolveFocus(state.model, state.focusKey);
+      if (p.mounted && p.mounted.focus && rf) p.mounted.focus(rf.obj, rf.type);
+    });
+    return;
+  }
+  current.key = key;
+  if (clusterChanged || !state.model || state.model.id !== cluster) {
+    layoutPanes(ids);
+    loadModel(cluster).then(function (m) { if (m && current.key === key) { renderHeader(); renderStatus(); layoutPanes(ids); } });
+  } else {
+    layoutPanes(ids);
+  }
+}
+
+function refreshAll() {
+  return S.clusters(true).then(function (list) {
+    state.clusters = list;
+    state.info = list.filter(function (c) { return c.id === state.clusterId; })[0] || state.info;
+    renderHeader(); renderStatus();
+    return loadModel(state.clusterId);
+  }).then(function () {
+    var ids = state.split || [state.view];
+    renderHeader(); renderStatus();
+    panes.forEach(function (p) {
+      if (p.mounted && p.mounted.refresh && state.model) {
+        p.model = state.model;
+        p.ctx.model = state.model;
+        p.ctx.info = state.info;
+        try { p.mounted.refresh(state.model, p.ctx); } catch (e) { setTimeout(function () { throw e; }); }
+      }
+    });
+    if (panes.some(function (p) { return !(p.mounted && p.mounted.refresh); })) {
+      var keep = panes.filter(function (p) { return p.mounted && p.mounted.refresh; });
+      if (!keep.length) layoutPanes(ids);
+      else panes.forEach(function (p) { if (!(p.mounted && p.mounted.refresh)) { p.cleanups.forEach(function (fn) { fn(); }); p.cleanups = []; mountPane(p); } });
+    }
+  }).catch(function (e) { Cart.toast('Refresh failed', d.fail(e), 'bad'); });
+}
+
+var scheduled = null;
+function onInvalidate(id) {
+  if (id && id !== state.clusterId && !(state.model && state.model.imports.has(id))) {
+    S.clusters(true).then(function (list) { state.clusters = list; renderHeader(); });
+    return;
+  }
+  clearTimeout(scheduled);
+  scheduled = setTimeout(refreshAll, 60);
+}
+
+function popover(anchor, content) {
+  closePopover();
+  var el = h('div', {'class': 'popover', role: 'dialog'}, content);
+  document.body.appendChild(el);
+  var r = anchor.getBoundingClientRect();
+  el.style.left = Math.max(4, Math.min(r.left, window.innerWidth - el.offsetWidth - 8)) + 'px';
+  el.style.top = (r.bottom + 2) + 'px';
+  els.popover = el;
+  var first = el.querySelector('input,select,button');
+  if (first) first.focus();
+  el.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { closePopover(); anchor.focus(); } });
+  return el;
+}
+function closePopover() { if (els.popover && els.popover.parentNode) els.popover.parentNode.removeChild(els.popover); els.popover = null; }
+
+function viewsMenu(anchor) {
+  var only = urlViews();
+  var off = disabledViews();
+  var boxes = orderedViews().map(function (v) {
+    var cb = h('input', {type: 'checkbox', checked: off.indexOf(v.id) < 0, disabled: !!only, onchange: function () {
+      var now = disabledViews().filter(function (x) { return x !== v.id; });
+      if (!cb.checked) now.push(v.id);
+      d.storeJson('cart.views', {off: now});
+      renderTabs();
+      if (!isEnabled(state.view)) go({view: (enabledViews()[0] || {}).id, cluster: state.clusterId});
+    }});
+    return h('label', {'class': 'menu-row'}, cb, ' ', v.label, h('span', {'class': 'mut'}, ' ' + v.id));
+  });
+  popover(anchor, [h('div', {'class': 'menu-title'}, 'Views'),
+    only ? h('p', {'class': 'mut'}, 'Overridden by ?views=' + only.join(',') + ' in the URL.') : null,
+    boxes,
+    h('div', {'class': 'menu-foot'}, d.button('Show all', function () { d.storeJson('cart.views', null); renderTabs(); closePopover(); }),
+      ' ', d.button('Close', closePopover))]);
+}
+
+function splitMenu(anchor) {
+  if (state.split) { closePopover(); go({view: state.split[0], cluster: state.clusterId, focus: state.focusKey}); return; }
+  var others = enabledViews().filter(function (v) { return v.id !== state.view; });
+  var sel = d.select(others.map(function (v) { return [v.id, v.label]; }), others[0] ? others[0].id : null, {'aria-label': 'Second view'});
+  popover(anchor, [h('div', {'class': 'menu-title'}, 'Split with'), sel, ' ',
+    d.button('Split', function () {
+      closePopover();
+      go({split: [state.view, sel.value], cluster: state.clusterId, focus: state.focusKey});
+    })]);
+}
+
+function setTheme(t) {
+  var theme = t === 'genera' ? 'genera' : 'neutral';
+  d.store('cart.theme', theme);
+  document.documentElement.setAttribute('data-theme', theme);
+  if (els.root) els.root.setAttribute('data-theme', theme);
+  renderHeader();
+}
+
+function clusterPicker() {
+  var groups = {};
+  state.clusters.forEach(function (c) { (groups[c.layer_kind] = groups[c.layer_kind] || []).push(c); });
+  var sel = h('select', {'aria-label': 'Cluster', id: 'cluster-picker', onchange: function () { navigate(null, sel.value, 'cluster'); }});
+  if (!state.clusters.length) d.add(sel, h('option', {value: ''}, '(no clusters)'));
+  ['general', 'source-catalog', 'synthesis', 'app-design'].concat(Object.keys(groups)).forEach(function (layer) {
+    if (!groups[layer]) return;
+    var og = h('optgroup', {label: layer});
+    groups[layer].forEach(function (c) { d.add(og, h('option', {value: c.id, selected: c.id === state.clusterId}, c.id)); });
+    delete groups[layer];
+    d.add(sel, og);
+  });
+  return sel;
+}
+
+function renderHeader() {
+  if (!els.controls) return;
+  var i = state.info;
+  d.replace(els.controls,
+    h('div', {'class': 'ctl-group'}, clusterPicker(),
+      i ? P(i.id, 'cluster', {label: 'layer ' + i.layer_kind, 'class': 'pill layer'}) : null,
+      i ? d.pill('gate ' + i.gate_status, i.gate_status) : null,
+      i ? d.pill('v' + i.version + (state.model && state.model.version !== i.version ? ' (model v' + state.model.version + ')' : ''), 'version') : null,
+      d.button('Refresh', function () { S.invalidate(state.clusterId); }, {title: 'DeCache: drop cached exports and findings, then reload'})),
+    h('div', {'class': 'ctl-group'},
+      d.button('Views ▾', function (ev) { viewsMenu(ev.currentTarget); }, {'aria-haspopup': 'dialog'}),
+      d.button(state.split ? 'Unsplit' : 'Split ▾', function (ev) { splitMenu(ev.currentTarget); }, {'aria-haspopup': 'dialog'}),
+      d.field('Theme', d.select([['neutral', 'Neutral'], ['genera', 'Genera']], d.store('cart.theme') || 'neutral', {
+        onchange: function (ev) { setTheme(ev.target.value); }}))));
+}
+
+function renderTabs() {
+  if (!els.tabs) return;
+  var active = state.split || [state.view];
+  d.replace(els.tabs, enabledViews().map(function (v) {
+    return h('button', {type: 'button', role: 'tab', 'data-tab': v.id, 'aria-selected': String(active.indexOf(v.id) >= 0),
+      'class': applies(v, state.info) ? '' : 'na',
+      onclick: function (ev) {
+        if (ev.shiftKey && state.view !== v.id) go({split: [state.view, v.id], cluster: state.clusterId, focus: state.focusKey});
+        else go({view: v.id, cluster: state.clusterId, focus: state.focusKey});
+      }}, v.label);
+  }));
+}
+
+function renderEditbar() {
+  if (!els.editbar) return;
+  var q = Cart.cmd.queue;
+  var agentInput = h('input', {size: 18, value: A.agent(), 'aria-label': 'Agent id', title: 'Sent as X-Cartulary-Agent',
+    onchange: function () { agentInput.value = A.setAgent(agentInput.value); renderStatus(); }});
+  var refInput = h('input', {size: 26, value: d.store('cart.sourceRef') || '', placeholder: 'human-review:/ui/' + (state.view || 'view'),
+    'aria-label': 'source_ref', onchange: function () { d.store('cart.sourceRef', refInput.value.trim() || null); }});
+  var queueCtl = q.isOpen()
+    ? [h('strong', {'class': 'queue-open'}, 'Editing: ' + q.size() + ' queued'), ' ',
+      d.button('End Edits', function () { q.end().catch(function () {}); }, {'class': 'act primary'}), ' ',
+      d.button('Abort Edits', function () { q.abort(); })]
+    : [d.button('Begin Edits', function () { q.begin(); }, {title: 'Queue writes and send them together with a version-conflict check'})];
+  d.replace(els.editbar,
+    d.field('Agent', agentInput), ' ', d.field('source_ref', refInput), ' ',
+    h('span', {'class': 'queue'}, queueCtl), ' ',
+    state.selection.size ? h('span', {'class': 'sel'}, 'selection: ' + state.selection.size + ' ',
+      d.button('clear', function () { Array.from(state.selection).forEach(function (q2) { select(q2, false); }); })) : null,
+    els.acceptBar);
+}
+
+function renderAccept(top) {
+  if (!els.acceptBar) return;
+  d.clear(els.acceptBar);
+  els.acceptBar.hidden = !top;
+  if (top) d.add(els.acceptBar, 'Accepting ' + top.accepting.join('|') + ' — ' + (top.prompt || '') + ' ',
+    d.button('Cancel', function () { Cart.context.pop(); }));
+}
+
+function renderStatus() {
+  if (!els.status) return;
+  var i = state.info;
+  d.replace(els.status,
+    h('span', null, A.agent()), ' · ',
+    h('span', null, 'queue ' + Cart.cmd.queue.size() + (Cart.cmd.queue.isOpen() ? ' (open)' : '')), ' · ',
+    h('span', null, i ? i.id + ' v' + i.version + ' ' + i.gate_status : 'no cluster'), ' · ',
+    h('span', {'class': 'last ' + lastWriteKind}, lastWriteText || 'no writes yet'));
+}
+
+function noteWrite(text, kind) { lastWriteText = text; lastWriteKind = kind || ''; renderStatus(); }
+
+function invokeDefault(obj, type, gesture) {
+  var p = {obj: obj, type: type, opts: {}};
+  var ctx = ctxFor(state.view);
+  var t = Cart.presentation.applicable(p, gesture || 'left', ctx)[0];
+  if (t) return t.run(obj, ctx, p);
+  return null;
+}
+
+function download(url) {
+  var a = h('a', {href: url, download: ''});
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+function coreTranslators() {
+  var T = Cart.translator;
+  T({name: 'Open cluster', from: 'cluster', gesture: 'left', priority: 1, doc: function (id) { return 'Open ' + id; },
+    run: function (id) { navigate(state.view, id, 'cluster'); }});
+  T({name: 'Export JSONL', from: 'cluster', run: function (id) { download(A.exportUrl(id, 'jsonl')); }});
+  T({name: 'Export TriG', from: 'cluster', run: function (id) { download(A.exportUrl(id, 'trig')); }});
+  T({name: 'Add to selection', from: 'entity', test: function (q) { return !state.selection.has(q); }, run: function (q) { select(q, true); }});
+  T({name: 'Remove from selection', from: 'entity', test: function (q) { return state.selection.has(q); }, run: function (q) { select(q, false); }});
+  T({name: 'Copy qid', from: 'entity', run: function (q) { return navigator.clipboard ? navigator.clipboard.writeText(q) : null; }});
+  T({name: 'Quick-Assert…', from: 'entity', priority: -1,
+    test: function (q) { return !!(state.model && state.model.entities.has(q) && state.model.mode !== 'synthesize'); },
+    run: function (q, ctx) { return Cart.cmd.quickAssert(state.clusterId, q, null, {view: ctx.view}); }});
+  T({name: 'Quick-Assert facet', from: 'missing-facet', gesture: 'left', priority: 1,
+    doc: function (o) { return 'Assert ' + o.predicate + ' for ' + (state.model ? state.model.label(o.qid) : o.qid); },
+    run: function (o, ctx) { return Cart.cmd.quickAssert(o.cluster || state.clusterId, o.qid, o.predicate, {view: ctx.view}); }});
+  T({name: 'Retract…', from: 'fact', priority: -1, doc: 'untell with a reason',
+    test: function (f) { return !!(f && f.id && S.isLive(f) && !Cart.cmd.pendingRetractions(state.clusterId).has(f.id)); },
+    run: function (f) { return Cart.cmd.retractFact(f.cluster || state.clusterId, f); }});
+  T({name: 'Open first subject', from: 'finding', gesture: 'left', priority: -5,
+    test: function (f) { return (f.subjects || []).length > 0; },
+    doc: function (f) { return 'Open ' + f.subjects[0]; },
+    run: function (f) { return invokeDefault(f.subjects[0], 'entity', 'left'); }});
+  T({name: 'Open view', from: 'view', gesture: 'left', run: function (id) { navigate(id); }});
+  T({name: 'Split with this view', from: 'view', gesture: 'middle', run: function (id) {
+    go({split: [state.view, id], cluster: state.clusterId, focus: state.focusKey}); }});
+  ['fact', 'justification', 'anchor', 'alignment', 'derivation', 'finding', 'cq', 'profile', 'missing-facet'].forEach(function (t) {
+    T({name: 'Show raw JSON', from: t, priority: -10, run: function (o) { Cart.toast(t, h('pre', null, d.pretty(o)), '', true); }});
+  });
+}
+
+function start() {
+  els.root = document.getElementById('cart') || document.body.appendChild(h('div', {id: 'cart'}));
+  setTheme(d.store('cart.theme') || 'neutral');
+  var header = els.root.querySelector('header.top') || els.root.appendChild(h('header', {'class': 'top'}));
+  els.controls = h('div', {'class': 'controls'});
+  d.add(header, els.controls);
+  els.tabs = h('nav', {'class': 'tabs', role: 'tablist', id: 'nav'});
+  els.acceptBar = h('span', {'class': 'accept-bar', hidden: true});
+  els.editbar = h('div', {'class': 'editbar'});
+  els.main = h('main', {id: 'view', 'class': 'main'});
+  els.pdoc = h('div', {id: 'pdoc', 'class': 'pdoc', 'aria-live': 'polite'});
+  els.status = h('footer', {id: 'status', 'class': 'status'});
+  d.add(els.root, [els.tabs, els.editbar, els.main, els.pdoc, els.status]);
+  Cart.presentation.install(els.pdoc, 'L: primary   M/Shift: alternate   R/./ContextMenu: menu   Esc: cancel');
+  coreTranslators();
+  Cart.cmd.queue.subscribe(function () {
+    renderEditbar(); renderStatus();
+    panes.forEach(function (p) {
+      if (p.mounted && p.mounted.refresh && state.model) {
+        try { p.mounted.refresh(state.model, p.ctx); } catch (e) { setTimeout(function () { throw e; }); }
+      }
+    });
+  });
+  S.subscribe(onInvalidate);
+  document.addEventListener('mousedown', function (ev) { if (els.popover && !els.popover.contains(ev.target)) closePopover(); });
+  window.addEventListener('popstate', function () { apply(parseHash()); });
+  d.replace(els.main, d.loading());
+  S.clusters().then(function (list) {
+    state.clusters = list;
+  }, function (e) {
+    Cart.toast('Could not list clusters', d.fail(e), 'bad');
+  }).then(function () { apply(parseHash()); });
+}
+
+function groupFindings(findings) {
+  var groups = {};
+  findings.forEach(function (f) {
+    var sev = f.severity || 'advisory';
+    groups[sev] = groups[sev] || {};
+    (groups[sev][f.kind] = groups[sev][f.kind] || []).push(f);
+  });
+  var order = ['blocking', 'advisory'].concat(Object.keys(groups).filter(function (s) { return s !== 'blocking' && s !== 'advisory'; }));
+  return h('div', {'class': 'findings'}, order.map(function (sev) {
+    if (!groups[sev]) return null;
+    var total = Object.keys(groups[sev]).reduce(function (n, k) { return n + groups[sev][k].length; }, 0);
+    return h('div', null, h('h3', null, d.pill(sev, sev), ' ', total + ' findings'),
+      Object.keys(groups[sev]).sort().map(function (kind) {
+        return h('div', {'class': 'card'}, h('h3', null, kind + ' (' + groups[sev][kind].length + ')'),
+          d.more(groups[sev][kind], 50, function (f) {
+            var subjects = (f.subjects || []).map(function (q, i) { return [i ? ', ' : '', P(q, 'entity')]; });
+            return h('li', null, P(f, 'finding', {label: subjects.length ? '◆' : '(cluster)', title: 'finding ' + f.kind}), ' ', subjects,
+              f.detail ? d.raw('detail', f.detail) : null);
+          }, h('ul', {'class': 'plain'})));
+      }));
+  }));
+}
+
+Cart.registerView = registerView;
+Cart.render = {findings: groupFindings};
+Cart.shell = {
+  start: start, isEnabled: isEnabled, views: function () { return orderedViews(); }, navigate: navigate,
+  ctxFor: ctxFor, resolveFocus: resolveFocus, focusKey: focusKey, select: select, renderStatus: renderStatus,
+  renderAccept: renderAccept, noteWrite: noteWrite, setTheme: setTheme, invoke: invokeDefault, download: download,
+  refresh: function () { S.invalidate(state.clusterId); }
+};

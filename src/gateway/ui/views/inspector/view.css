@@ -1,0 +1,28 @@
+[data-view="inspector"] .inspector{display:grid;grid-template-columns:minmax(180px,240px) 1fr;gap:12px;align-items:start}
+[data-view="inspector"] .iside{border:1px solid var(--line);border-radius:var(--radius);padding:6px 8px;position:sticky;top:6px;max-height:calc(100vh - 170px);overflow:auto;background:var(--card)}
+[data-view="inspector"] .ihist-row{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-family:var(--mono)}
+[data-view="inspector"] .ihist-row.top{font-weight:600}
+[data-view="inspector"] .istack{display:flex;flex-direction:column;gap:8px}
+[data-view="inspector"] .ipane{border:1px solid var(--line);border-radius:var(--radius);background:var(--card)}
+[data-view="inspector"] .ipane.old{max-height:220px;overflow:auto;opacity:.85}
+[data-view="inspector"] .ipane.current{min-height:260px}
+[data-view="inspector"] .ibeside{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+[data-view="inspector"] .ipane-h{padding:3px 10px;border-bottom:1px solid var(--line);font-size:12px;background:var(--code)}
+[data-view="inspector"] .ipane-b{padding:8px 12px}
+[data-view="inspector"] .ihead{margin-bottom:6px}
+[data-view="inspector"] .ititle{font-size:15px}
+[data-view="inspector"] .isec{margin-top:10px}
+[data-view="inspector"] .isec-h{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin-bottom:3px}
+[data-view="inspector"] .grid.facts td:first-child{width:28%;white-space:nowrap}
+[data-view="inspector"] .fact-handle{color:var(--mut);padding:0 3px}
+[data-view="inspector"] .facet.missing{color:var(--mut)}
+[data-view="inspector"] .facet.ok{color:var(--fg)}
+[data-view="inspector"] .tree{margin:2px 0;padding-left:16px;list-style:'└ '}
+[data-view="inspector"] .fact-line{font-family:var(--mono);margin:4px 0 8px}
+[data-view="inspector"] .linkish{background:none;border:0;color:var(--acc);cursor:pointer;font:inherit;padding:0}
+[data-view="inspector"].modify-mode .val{opacity:.6}
+[data-view="inspector"].modify-mode .val.modifiable{opacity:1;outline:1px dotted var(--warn)}
+[data-view="inspector"].modify-mode .val.modifiable .fact-handle{color:var(--warn);font-weight:700}
+html[data-theme=genera] [data-view="inspector"] .ipane-h{background:#000;color:#fff}
+html[data-theme=genera] [data-view="inspector"] .ipane-h .pres,html[data-theme=genera] [data-view="inspector"] .ipane-h .mut{color:#fff}
+html[data-theme=genera] [data-view="inspector"] .ipane,html[data-theme=genera] [data-view="inspector"] .iside{border:1px solid #000;border-radius:0}
