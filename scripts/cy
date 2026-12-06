@@ -8,7 +8,11 @@ fi
 
 mode="$1"
 tool="$2"
-arg="${3:-{}}"
+if [[ $# -ge 3 ]]; then
+  arg="$3"
+else
+  arg="{}"
+fi
 
 if [[ "$arg" == "-" ]]; then
   payload="$(cat)"
