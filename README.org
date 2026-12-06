@@ -1,31 +1,53 @@
 #+title: Cartulary
 
-Cartulary is a Common Lisp ontology and expert-system memory project. The initial scaffold supplies the ASDF systems, test runner, and local storage services.
+Cartulary is a Common Lisp (SBCL) shared ontology, truth-maintenance (JTMS), and design-synthesis memory server for LLM agents and humans. Inspired by Symbolics Statice and Joshua, it replaces lossy vector-only agent memory with typed entity/fact graphs, explicit provenance and justification tracking, exhaustive queries, forward-chaining domain rule packs, and Git-diffable TriG / JSONL exports.
 
-* Development
+* Capabilities
 
-The default Nix shell provides SBCL 2.6.8, PostgreSQL 18 with pgvector, and Oxigraph. Use =nix develop .#embeddings= for the shell that also includes Python and FastEmbed.
+- *General Knowledge Base (=?mode=general=):* Typed entities with subtype inheritance, first-class reified facts with provenance and confidence, persistent JTMS justification/retraction cascading (=tell=, =untell=, =explain=), explicit dispute tracking (=dispute_fact=, =resolve_dispute=), exhaustive pattern queries (=ask=, =list_all=), and lexical entity deduplication.
+- *Exhaustive Source Cataloging (=?mode=catalog=):* Four-pillar cataloging (=concept=, =operation=, =invariant=, =relation=) grounded in mechanically seeded source anchors, frontier-stub tracking, competency-question subgraph verification, and a 4×0 readiness gate.
+- *Non-Lossy Multi-Source Synthesis (=?mode=synthesize=, =?mode=design=):* Cross-source homonym alignment, structured derivation operators (=borrow=, =adapt=, =merge=, =rename=, =bridge-new=, =subsumed=, =defer=, =drop=), formal source-entity conservation, invariant-conflict detection with connected-component =suggest_merge=, immutable revisions (=reweight_synthesis_profile=), deterministic =diff_synthesis=, and Layer-3 design traceability.
+- *Dual Wire Protocol & Review UI:* Serves 22 tools over both MCP Streamable HTTP (=/mcp?mode=...=) and REST/JSON-RPC (=/api/tools/...=, =/api/rpc=), plus a zero-dependency Human Review Web UI at =GET /ui= and deterministic exports at =GET /api/clusters/<id>/export?format=trig|jsonl=.
+- *Storage:* PostgreSQL 18 (with atomic MVCC CAS + =pg_advisory_xact_lock= multi-replica serialization), plus in-memory and Oxigraph RDF 1.2 backends behind the same CLOS protocol.
+
+* Quickstart
+
+The Nix flake provides SBCL 2.6.8, PostgreSQL 18 (with =pg_trgm= and =pgvector=), and Oxigraph.
 
 #+begin_src sh
-agent-job -- nix develop -c scripts/sbcl --non-interactive --eval '(asdf:load-system "cartulary")'
-agent-job -- nix develop -c scripts/test.sh contract
-agent-job -- nix develop -c scripts/sbcl --non-interactive --eval '(asdf:test-system "cartulary")'
+# Run the test suites
+nix develop -c scripts/test.sh contract
+nix develop -c scripts/test.sh mini-mux-acceptance
+nix develop -c scripts/test.sh gateway-ui
+
+# Build the layered OCI container image
+nix build .#image
 #+end_src
 
-=scripts/test.sh <suite>= runs a named FiveAM suite and inherits =BACKEND= and =RESOLVER= from the environment. The =contract= suite checks that both Common Lisp packages are locked after loading Lisa through Cartulary. Define additional suites in =CARTULARY.TESTS= with =:in cartulary= to include them in the top-level ASDF test operation.
-
-* Local storage
-
-Run =scripts/services.sh up= inside the development shell to start both stores and =scripts/services.sh status= to check their readiness. Run =scripts/services.sh down= to stop both processes. Data and logs are kept in =.state/= in the current worktree for subsequent runs.
-
-| Service    | Loopback endpoint            | Database or protocol                       |
-|------------+------------------------------+--------------------------------------------|
-| PostgreSQL | =127.0.0.1:55432=            | =cartulary= database and role, local trust |
-| Oxigraph   | =http://127.0.0.1:7878/query= | SPARQL HTTP                                |
+Run the gateway against PostgreSQL:
 
 #+begin_src sh
-agent-job -- nix develop -c bash -c '
+nix develop -c scripts/services.sh up
+CARTULARY_BACKEND=postgres \
+CARTULARY_PG_URL=postgresql://cartulary@127.0.0.1:55432/cartulary \
+CARTULARY_RESOLVER=lexical \
+CARTULARY_PORT=7070 \
+  nix develop -c scripts/sbcl --non-interactive \
+    --eval '(asdf:load-system "cartulary/server")' \
+    --eval '(uiop:quit (cartulary.gateway:main nil))'
+#+end_src
+
+Then open =http://127.0.0.1:7070/ui= for the Human Review Web UI or connect MCP clients to =http://127.0.0.1:7070/mcp?mode=general= (or =catalog= / =synthesize= / =design=).
+
+* Local Storage & Conformance
+
+=scripts/services.sh up|status|down= manages disposable local PostgreSQL (=127.0.0.1:55432=) and Oxigraph (=127.0.0.1:7878=) instances under =.state/=.
+
+#+begin_src sh
+nix develop -c bash -ec '
   trap "scripts/services.sh down" EXIT
-  scripts/services.sh up && scripts/services.sh status
+  scripts/services.sh up
+  BACKEND=postgres scripts/test.sh backend-conformance
+  RESOLVER=lexical scripts/test.sh resolver-conformance
 '
 #+end_src
