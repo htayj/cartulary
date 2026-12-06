@@ -117,8 +117,14 @@
                     "ui/core/40-cmd.js" "ui/core/50-shell.js" "ui/core/base.css" "ui/core/theme-genera.css"
                     "ui/boot/99-boot.js"))
       (fiveam:is (member path paths :test #'string=) "bundle has ~A" path))
-    (dolist (view '("clusters" "feed" "gaps" "synthesis-legacy" "diff" "inspector" "cards" "wiki"))
-      (fiveam:is (member (format nil "ui/views/~A/view.js" view) paths :test #'string=) "bundle has view ~A" view)))
+    (dolist (view '("clusters" "feed" "gaps" "synthesis-legacy" "diff"
+                    "inspector" "cards" "wiki"
+                    "graph" "hierarchy" "jtms"
+                    "miller" "matrix" "frame" "alignment"))
+      (fiveam:is (member (format nil "ui/views/~A/view.js" view) paths :test #'string=) "bundle has view ~A" view))
+    (dolist (lib '("ui/lib/layout/force.js" "ui/lib/layout/layered.js" "ui/lib/layout/jtms-sim.js"
+                   "ui/lib/forms/schema-slots.js" "ui/lib/forms/widgets.js" "ui/lib/forms/forms.css"))
+      (fiveam:is (member lib paths :test #'string=) "bundle has lib ~A" lib)))
   (dolist (asset gw::*ui-assets*)
     (destructuring-bind (path kind view text) asset
       (declare (ignore path))
