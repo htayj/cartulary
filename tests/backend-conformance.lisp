@@ -1,1 +1,436 @@
 (in-package #:cartulary.tests)
+
+(fiveam:def-suite backend-conformance :in cartulary)
+(fiveam:in-suite backend-conformance)
+
+(defun conformance-constructor (package name &rest arguments)
+  ;; Adapter systems are loadable before the implementation work packages land.
+  (let ((constructor (find-symbol name package)))
+    (unless (and constructor (fboundp constructor))
+      (error "~A:~A is required to run this conformance target." package name))
+    (apply constructor arguments)))
+
+(defun conformance-postgres-connection (url)
+  (let* ((uri (quri:uri url))
+         (host (quri:uri-host uri))
+         (path (quri:uri-path uri))
+         (userinfo (quri:uri-userinfo uri))
+         (separator (position #\: userinfo)))
+    (unless (and (member (quri:uri-scheme uri) '("postgres" "postgresql") :test #'equal)
+                 host (plusp (length host)) path (> (length path) 1)
+                 (null (quri:uri-query uri)) (null (quri:uri-fragment uri)))
+      (error "CARTULARY_PG_URL must be a PostgreSQL URI with a host and database, without query or fragment."))
+    (flet ((decode (component)
+             ;; QURI's decoder treats plus as form-encoded space.
+             (quri:url-decode (cl-ppcre:regex-replace-all "[+]" component "%2B"))))
+      (append (list :host host :port (or (quri:uri-port uri) 5432)
+                    :database (decode (subseq path 1)))
+              (when userinfo (list :user (decode (subseq userinfo 0 separator))))
+              (when separator (list :password (decode (subseq userinfo (1+ separator)))))))))
+
+(defun make-conformance-backend ()
+  (let ((name (uiop:getenv "BACKEND")))
+    (cond ((or (null name) (string= name "memory"))
+           (conformance-constructor :cartulary.memory "MAKE-MEMORY-BACKEND"))
+          ((string= name "postgres")
+           (let ((url (uiop:getenv "CARTULARY_PG_URL")))
+             ;; Without a URL the adapter supplies the private service defaults
+             ;; and accepts ordinary PG* environment overrides.
+             (apply #'conformance-constructor :cartulary.postgres "MAKE-POSTGRES-BACKEND"
+                    (when url (conformance-postgres-connection url)))))
+          ((string= name "oxigraph")
+           (conformance-constructor
+            :cartulary.oxigraph "MAKE-OXIGRAPH-BACKEND"
+            :url (or (uiop:getenv "CARTULARY_OXIGRAPH_URL")
+                     "http://127.0.0.1:7878")))
+          (t (error "Unknown BACKEND ~S. Use memory, postgres, or oxigraph." name)))))
+
+;; External targets must be disposable. BACKEND-RESET clears the entire store.
+(fiveam:def-fixture conformance-store ()
+  (let ((backend (make-conformance-backend)))
+    (unwind-protect
+         (progn
+           (backend-open backend)
+           (backend-reset backend)
+           (unwind-protect (&body)
+             (backend-reset backend)))
+      (backend-close backend))))
+
+(defparameter *storage-conformance-time* "2026-12-06T12:00:00.000Z")
+
+(defun conformance-changes (backend cluster-id version
+                            &key cluster inserts upserts updates)
+  (let ((changes (make-changeset :cluster-id cluster-id :expected-version version
+                                 :agent-id "conformance" :cluster-record cluster)))
+    (dolist (record inserts) (changeset-insert changes record))
+    (dolist (record upserts) (changeset-upsert changes record))
+    (dolist (update updates) (apply #'changeset-update changes update))
+    (values (commit-changeset backend changes) (changeset-commit-id changes))))
+
+(defun conformance-cluster (id &key (layer :general) imports)
+  (make-cluster-instance :id id :layer-kind layer :imported-cluster-ids imports
+                        :prefix "conformance" :description "Storage conformance fixture"
+                        :created-at *storage-conformance-time*))
+
+(defun conformance-event (cluster-id time &key (kind :tell))
+  (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id
+                        :kind kind :actor "conformance" :created-at time
+                        :payload (json-object "reason" "conformance" "count" 2)))
+
+(defun assert-conformance-records (expected actual)
+  ;; Snapshots need not return rows in insertion order.
+  (flet ((key (record) (format nil "~A ~A" (record-wire-name record) (record-sort-key record))))
+    (fiveam:is (equal (sort (mapcar #'key expected) #'string<)
+                      (sort (mapcar #'key actual) #'string<)))
+    (dolist (record expected)
+      (let* ((key (key record))
+             (stored (find key actual :key #'key :test #'string=)))
+        (fiveam:is (and stored (eq (type-of record) (type-of stored))
+                        (string= (json-string (wire-form record))
+                                 (json-string (wire-form stored))))
+                   "~A should round trip." key)))))
+
+(defun assert-conformance-snapshot (backend cluster commit &rest record-groups)
+  (let* ((snapshot (load-cluster-snapshot backend (cluster-id cluster)))
+         (expected (wire-form cluster)))
+    (setf (gethash "version" expected) 1
+          (gethash "last_commit" expected) commit)
+    (fiveam:is (eq (type-of cluster) (type-of (snapshot-cluster snapshot))))
+    (fiveam:is (string= (json-string expected)
+                        (json-string (wire-form (snapshot-cluster snapshot)))))
+    (assert-conformance-records (mapcan #'copy-list record-groups)
+                                (snapshot-records snapshot))))
+
+(defun conformance-catalog-records (cluster-id)
+  (let* ((terminal (make-entity :cluster-id cluster-id :slug "terminal"
+                                :canonical-name "Términal" :aliases '("Console" "TTY")
+                                :summary "Interactive endpoint" :type-slug "terminal"
+                                :meta-kind :concept :created-by "conformance"
+                                :created-at *storage-conformance-time*))
+         (channel (make-entity :cluster-id cluster-id :slug "channel" :stub-p t))
+         (anchor (make-instance 'source-anchor :id (make-uuid-v7) :cluster-id cluster-id
+                                              :anchor-key "rpc:terminal.attach" :kind :cli-schema
+                                              :locator "hc-schema:0.1.22#/methods/13"
+                                              :title "Attach to terminal"))
+         (relation (make-instance 'fact :id (make-uuid-v7) :cluster-id cluster-id
+                                        :subject (entity-qid terminal) :predicate "uses"
+                                        :object (make-entity-object (entity-qid channel))
+                                        :anchor-ids (list (source-anchor-id anchor))
+                                        :confidence 0.625d0 :status :active
+                                        :asserted-by "conformance" :source-ref "hc-schema:0.1.22"
+                                        :created-at *storage-conformance-time*))
+         (literal (make-instance 'fact :id (make-uuid-v7) :cluster-id cluster-id
+                                       :subject (entity-qid terminal) :predicate "identity"
+                                       :object (make-literal-object "Términal \"ID\"" :string)
+                                       :confidence 0.75d0 :status :disputed
+                                       :created-at *storage-conformance-time*))
+         (support (make-instance 'justification :id (make-uuid-v7) :fact-id (fact-id relation)
+                                                :support :rule :rule-name "derive-uses"
+                                                :antecedents (list (fact-id literal))
+                                                :detail (json-object "anchor" "rpc:terminal.attach")
+                                                :created-at *storage-conformance-time*)))
+    (list terminal channel anchor relation literal support)))
+
+(defun conformance-catalog-upserts (cluster-id &key fact anchor)
+  ;; With FACT supplied these use the same keys and replace the initial values.
+  (list (make-instance 'schema-card :cluster-id cluster-id :type-slug "terminal"
+                                    :parent-type-slug (if fact "endpoint" "device")
+                                    :meta-kind :concept
+                                    :expected-predicates (if fact '("identity" "uses") '("identity"))
+                                    :updated-at *storage-conformance-time*)
+        (make-instance 'predicate-def :cluster-id cluster-id :slug "uses"
+                                       :cardinality (if fact :single :multi) :value-kind :entity
+                                       :inverse-slug "used-by"
+                                       :description (if fact "One channel" "Any channel"))
+        (make-instance 'cq-resolution :cluster-id cluster-id :cq-code "CQ-CONFORMANCE"
+                                       :status (if fact :answered :unanswered)
+                                       :supporting-fact-ids (when fact (list (fact-id fact)))
+                                       :source-anchor-keys (when anchor (list (source-anchor-anchor-key anchor)))
+                                       :rationale (when fact "Terminal and channel are linked.")
+                                       :updated-at *storage-conformance-time*)))
+
+(defun ensure-conformance-cq-pack (backend)
+  (let* ((name "storage-conformance")
+         (id (make-uuid-v7))
+         (question (make-instance 'competency-question :id id :domain-pack name
+                                                       :cq-code "CQ-CONFORMANCE"
+                                                       :question-text "Which channel does a terminal use?"
+                                                       :required-meta-kinds '(:concept :relation)))
+         (pack (make-instance 'competency-pack :name name :questions (list question)))
+         (replacement (make-instance 'competency-question :id id :domain-pack name
+                                                           :cq-code "CQ-CONFORMANCE"
+                                                           :question-text "Which channel is linked to the terminal?"
+                                                           :required-meta-kinds '(:concept :relation))))
+    (ensure-competency-pack backend pack)
+    (ensure-competency-pack backend pack)
+    (ensure-competency-pack backend (make-instance 'competency-pack :name name
+                                                                    :questions (list replacement)))
+    ;; The core has no question query. Exercise direct readback where the
+    ;; adapter exposes it, and use the same question key in the CQ resolution.
+    (multiple-value-bind (reader status)
+        (find-symbol "LIST-COMPETENCY-QUESTIONS" (symbol-package (class-name (class-of backend))))
+      (when (and (eq status :external) (fboundp reader))
+        (assert-conformance-records (list replacement) (funcall reader backend :pack name))))))
+
+(defun conformance-synthesis-records (id left right)
+  (let* ((target (make-entity :cluster-id id :slug "endpoint" :meta-kind :concept))
+         (invariant (make-entity :cluster-id id :slug "endpoint-lifetime" :meta-kind :invariant))
+         (alignment (make-instance 'alignment :id (make-uuid-v7) :synth-cluster-id id
+                                              :left-qid left :right-qid right
+                                              :alignment-rel :partial-analog
+                                              :notes "Similar role, distinct owners."
+                                              :asserted-by "conformance"
+                                              :created-at *storage-conformance-time*))
+         (profile (make-instance 'synthesis-profile :id (make-uuid-v7) :synth-cluster-id id
+                                                    :profile-name "balanced" :active-p t
+                                                    :source-weights '(("source/conformance" . 0.75d0)
+                                                                      ("source/peer" . 0.25d0))
+                                                    :design-axes (json-object "ownership" "explicit")
+                                                    :created-at *storage-conformance-time*))
+         (derivation (make-instance 'derivation :id (make-uuid-v7) :lineage-id (make-uuid-v7)
+                                                :synth-cluster-id id
+                                                :profile-id (synthesis-profile-id profile)
+                                                :operator :adapt :source-qids (list left)
+                                                :target-qids (list (entity-qid target))
+                                                :added-invariant-qids (list (entity-qid invariant))
+                                                :rationale "Keep ownership explicit."
+                                                :created-by "conformance"
+                                                :created-at *storage-conformance-time*)))
+    (list target invariant alignment profile derivation)))
+
+(fiveam:test storage-lifecycle-and-layer-enumeration
+  (fiveam:with-fixture conformance-store ()
+    (fiveam:is (null (list-cluster-records backend)))
+    (fiveam:signals cluster-not-found (load-cluster-snapshot backend "conformance-missing"))
+    (let* ((layers '((:general "conformance-general")
+                     (:source-catalog "source/conformance")
+                     (:synthesis "synth/conformance@rev1")
+                     (:app-design "design/conformance")))
+           (event (conformance-event "conformance-general" *storage-conformance-time*)))
+      (dolist (entry layers)
+        (destructuring-bind (layer id) entry
+          (let ((cluster (conformance-cluster id :layer layer)))
+            (multiple-value-bind (version commit)
+                (conformance-changes backend id 0 :cluster cluster
+                                    :inserts (when (eq layer :general) (list event)))
+              (fiveam:is (= 1 version))
+              (assert-conformance-snapshot backend cluster commit)))))
+      (backend-open backend)
+      (backend-open backend)
+      (fiveam:is (equal (sort (mapcar #'second layers) #'string<)
+                        (sort (mapcar #'cluster-id (list-cluster-records backend)) #'string<)))
+      (dolist (entry layers)
+        (destructuring-bind (layer id) entry
+          (let ((clusters (list-cluster-records backend :layer layer)))
+            (fiveam:is (equal (list id) (mapcar #'cluster-id clusters)))
+            (fiveam:is (equal (list layer) (mapcar #'cluster-layer-kind clusters))))))
+      (assert-conformance-records (list event) (list-events backend))
+      (backend-reset backend)
+      (fiveam:is (null (list-cluster-records backend)))
+      (fiveam:is (null (list-events backend)))
+      (fiveam:signals cluster-not-found (load-cluster-snapshot backend "conformance-general")))))
+
+(fiveam:test storage-catalog-records-upserts-and-updates
+  (fiveam:with-fixture conformance-store ()
+    (ensure-conformance-cq-pack backend)
+    (let* ((id "source/conformance")
+           (cluster (conformance-cluster id :layer :source-catalog))
+           (records (conformance-catalog-records id))
+           (upserts (conformance-catalog-upserts id)))
+      (destructuring-bind (terminal channel anchor relation literal support) records
+        (declare (ignore terminal support))
+        (multiple-value-bind (version commit)
+            (conformance-changes backend id 0 :cluster cluster :inserts records :upserts upserts)
+          (fiveam:is (= 1 version))
+          (assert-conformance-snapshot backend cluster commit records upserts))
+        (let* ((defined (make-entity :cluster-id id :slug "channel" :canonical-name "Channel"
+                                     :type-slug "connection" :meta-kind :component
+                                     :aliases '("Channel alias")))
+               (replacement (conformance-catalog-upserts id :fact relation :anchor anchor))
+               (reason "Covered by the documented transport contract."))
+          (fiveam:is (= 2 (conformance-changes
+                           backend id 1 :upserts replacement
+                           :updates (list
+                                     (list :entity-define :qid (entity-qid channel) :entity defined)
+                                     (list :anchor-coverage :anchor-id (source-anchor-id anchor)
+                                           :status :out-of-scope :rationale reason)
+                                     (list :cluster-gate :cluster-id id :gate-status :ready)))))
+          (let* ((snapshot (load-cluster-snapshot backend id))
+                 (entity (find (entity-qid channel) (snapshot-entities snapshot)
+                               :key #'entity-qid :test #'string=))
+                 (stored-anchor (first (snapshot-anchors snapshot))))
+            (fiveam:is (not (entity-stub-p entity)))
+            (fiveam:is (string= "Channel" (entity-canonical-name entity)))
+            (fiveam:is (string= "connection" (entity-type-slug entity)))
+            (fiveam:is (eq :component (entity-meta-kind entity)))
+            (fiveam:is (eq :out-of-scope (source-anchor-coverage-status stored-anchor)))
+            (fiveam:is (string= reason (source-anchor-scope-rationale stored-anchor)))
+            (fiveam:is (eq :ready (cluster-gate-status (snapshot-cluster snapshot))))
+            (assert-conformance-records replacement
+                                        (append (snapshot-schema-cards snapshot)
+                                                (snapshot-predicate-defs snapshot)
+                                                (snapshot-cq-resolutions snapshot)))))
+        (loop for status in '(:retracted :disputed :active)
+              for version from 2
+              for retracted-at = (when (eq status :retracted) *storage-conformance-time*)
+              for cause = (when retracted-at (fact-id literal))
+              do (fiveam:is (= (1+ version) (conformance-changes
+                                            backend id version
+                                            :updates (list (list :fact-status :fact-id (fact-id relation)
+                                                                 :status status :retracted-at retracted-at
+                                                                 :cause cause)))))
+                 (let ((stored (find (fact-id relation)
+                                     (snapshot-facts (load-cluster-snapshot backend id))
+                                     :key #'fact-id :test #'string=)))
+                   (fiveam:is (eq status (fact-status stored)))
+                   (fiveam:is (equal retracted-at (fact-retracted-at stored)))
+                   (fiveam:is (equal cause (fact-retraction-cause stored)))))
+        (fiveam:is (= 6 (conformance-changes
+                         backend id 5
+                         :updates (list (list :entity-aliases :qid (entity-qid channel)
+                                              :aliases '("Transport"))))))
+        (let* ((snapshot (load-cluster-snapshot backend id))
+               (entity (find (entity-qid channel) (snapshot-entities snapshot)
+                             :key #'entity-qid :test #'string=)))
+          (fiveam:is (equal '("Transport") (entity-aliases entity)))
+          (fiveam:is (string= "Channel" (entity-canonical-name entity)))
+          (fiveam:is (= 6 (snapshot-version snapshot))))))))
+
+(fiveam:test storage-synthesis-records-and-updates
+  (fiveam:with-fixture conformance-store ()
+    (let* ((sources '("source/conformance" "source/peer"))
+           (endpoints (loop for id in sources
+                            for entity = (make-entity :cluster-id id :slug "terminal")
+                            do (conformance-changes backend id 0
+                                                    :cluster (conformance-cluster id :layer :source-catalog)
+                                                    :inserts (list entity))
+                            collect (entity-qid entity)))
+           (id "synth/conformance@rev1")
+           (cluster (conformance-cluster id :layer :synthesis :imports sources))
+           (records (apply #'conformance-synthesis-records id endpoints))
+           (profile (fourth records))
+           (derivation (fifth records)))
+      (multiple-value-bind (version commit)
+          (conformance-changes backend id 0 :cluster cluster :inserts records)
+        (fiveam:is (= 1 version))
+        (assert-conformance-snapshot backend cluster commit records))
+      (fiveam:is (= 2 (conformance-changes
+                       backend id 1
+                       :updates (list (list :derivation-status :derivation-id (derivation-id derivation)
+                                            :status :superseded)
+                                      (list :profile-active :profile-id (synthesis-profile-id profile)
+                                            :active nil)))))
+      (let* ((snapshot (load-cluster-snapshot backend id))
+             (stored-derivation (first (snapshot-derivations snapshot))))
+        (fiveam:is (equal (derivation-lineage-id derivation) (derivation-lineage-id stored-derivation)))
+        (fiveam:is (eq :superseded (derivation-status stored-derivation)))
+        (fiveam:is (not (synthesis-profile-active-p (first (snapshot-profiles snapshot)))))))))
+
+(fiveam:test storage-rejects-stale-commit-atomically
+  (fiveam:with-fixture conformance-store ()
+    (let* ((id "conformance-cas")
+           (cluster (conformance-cluster id))
+           (entity (make-entity :cluster-id id :slug "existing" :aliases '("Baseline")))
+           (new-entity (make-entity :cluster-id id :slug "stale-insert"))
+           (new-event (conformance-event id *storage-conformance-time*)))
+      (fiveam:is (= 1 (conformance-changes backend id 0 :cluster cluster :inserts (list entity))))
+      (fiveam:is (= 2 (conformance-changes backend id 1 :upserts
+                                           (list (make-instance 'schema-card :cluster-id id
+                                                                             :type-slug "unit")))))
+      (let* ((current (load-cluster-snapshot backend id))
+             (before (snapshot->jsonl-string current))
+             (condition
+               (handler-case
+                   (progn
+                     (conformance-changes backend id 1 :inserts (list new-entity new-event)
+                                         :upserts (list (make-instance 'schema-card :cluster-id id
+                                                                                   :type-slug "unit"
+                                                                                   :meta-kind :scenario))
+                                         :updates (list (list :entity-aliases :qid (entity-qid entity)
+                                                              :aliases '("Stale"))))
+                     nil)
+                 (stale-cluster-version (error) error))))
+        (fiveam:is (= 2 (snapshot-version current)))
+        (fiveam:is (typep condition 'stale-cluster-version))
+        (when condition
+          (fiveam:is (eql 1 (stale-cluster-version-expected condition)))
+          (fiveam:is (eql 2 (stale-cluster-version-actual condition))))
+        (fiveam:is (string= before (snapshot->jsonl-string (load-cluster-snapshot backend id))))
+        (fiveam:is (null (list-events backend :cluster-id id)))
+        (fiveam:is (= 3 (conformance-changes backend id 2 :inserts (list new-entity new-event))))))))
+
+(fiveam:test storage-event-filtering
+  (fiveam:with-fixture conformance-store ()
+    (let* ((id "conformance-events")
+           (other "conformance-other")
+           (early (conformance-event id "2026-12-06T12:00:01.000Z" :kind :cluster-created))
+           (middle (conformance-event other "2026-12-06T12:00:02.000Z"))
+           (late (conformance-event id "2026-12-06T12:00:03.000Z" :kind :untell)))
+      (conformance-changes backend id 0 :cluster (conformance-cluster id) :inserts (list late early))
+      (conformance-changes backend other 0 :cluster (conformance-cluster other) :inserts (list middle))
+      (assert-conformance-records (list early middle late) (list-events backend))
+      (flet ((ids (events) (mapcar #'event-id events)))
+        (fiveam:is (equal (ids (list early middle late)) (ids (list-events backend))))
+        (fiveam:is (equal (ids (list middle late))
+                          (ids (list-events backend :since (event-created-at early)))))
+        (fiveam:is (equal (ids (list early late))
+                          (ids (list-events backend :cluster-id id))))
+        (fiveam:is (equal (ids (list middle)) (ids (list-events backend :limit 1
+                                                                           :since (event-created-at early)))))
+        (fiveam:is (equal (ids (list late)) (ids (list-events backend :since (event-created-at early)
+                                                                                    :cluster-id id :limit 1))))))))
+
+(defun conformance-vector (offset)
+  (let ((vector (make-array 384 :element-type 'single-float :initial-element 0f0)))
+    (setf (aref vector offset) 0.25f0 (aref vector 383) -0.5f0)
+    vector))
+
+(fiveam:test storage-vector-round-trip
+  (fiveam:with-fixture conformance-store ()
+    (let* ((id "conformance-vectors")
+           (a (make-entity :cluster-id id :slug "alpha"))
+           (b (make-entity :cluster-id id :slug "beta"))
+           (model "conformance-384")
+           (rows (list (list (entity-qid b) "text-beta" (conformance-vector 17))
+                       (list (entity-qid a) "text-alpha" (conformance-vector 0)))))
+      (conformance-changes backend id 0 :cluster (conformance-cluster id) :inserts (list a b))
+      (store-entity-vectors backend id model rows)
+      (store-entity-vectors backend id "other-model" (list (first rows)))
+      (multiple-value-bind (qids matrix) (load-entity-vectors backend id model)
+        (fiveam:is (equal (list (entity-qid a) (entity-qid b)) (sort (coerce qids 'list) #'string<)))
+        (fiveam:is (typep matrix '(simple-array single-float (768))))
+        (dolist (row rows)
+          (destructuring-bind (qid hash vector) row
+            (declare (ignore hash))
+            (let ((index (position qid qids :test #'string=)))
+              (fiveam:is (and index (typep matrix '(simple-array single-float (768)))
+                              (loop for value across vector
+                                    for offset from (* 384 index)
+                                    always (< (abs (- value (aref matrix offset))) 1e-6))))))))
+      (multiple-value-bind (qids matrix) (load-entity-vectors backend id "other-model")
+        (fiveam:is (equal (list (entity-qid b)) (coerce qids 'list)))
+        (fiveam:is (typep matrix '(simple-array single-float (384)))))
+      (fiveam:is (= 1 (snapshot-version (load-cluster-snapshot backend id)))))))
+
+(defun conformance-export (backend id format)
+  (with-output-to-string (stream)
+    (export-cluster backend id format stream)))
+
+(fiveam:test storage-export-determinism
+  (fiveam:with-fixture conformance-store ()
+    (let* ((id "source/conformance")
+           (records (conformance-catalog-records id)))
+      (conformance-changes backend id 0 :cluster (conformance-cluster id :layer :source-catalog)
+                          :inserts records)
+      (let ((jsonl (conformance-export backend id :jsonl))
+            (snapshot (load-cluster-snapshot backend id)))
+        (fiveam:is (plusp (length jsonl)))
+        (fiveam:is (string= jsonl (conformance-export backend id :jsonl)))
+        (assert-conformance-records records (snapshot-records (jsonl->snapshot jsonl)))
+        ;; The Oxigraph codec can supply TriG export even for other stores.
+        (with-output-to-string (stream)
+          (when (or (equal (uiop:getenv "BACKEND") "oxigraph")
+                    (compute-applicable-methods #'write-snapshot (list :trig snapshot stream)))
+            (let ((trig (conformance-export backend id :trig)))
+              (fiveam:is (plusp (length trig)))
+              (fiveam:is (string= trig (conformance-export backend id :trig))))))))))
