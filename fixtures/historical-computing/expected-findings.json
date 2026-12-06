@@ -1,0 +1,139 @@
+{
+  "cluster": "historical-computing",
+  "counts": {
+    "entities": 321,
+    "facts": 1079,
+    "frontier_stubs": 8,
+    "missing_expected_facet": 12,
+    "single_valued_contradiction": 3,
+    "stub_entities": 8
+  },
+  "frontier_stubs": [
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-803a-743a-a1e5-5bebf7d2d744"
+      ],
+      "stub": "historical-computing#carnegie-mellon-university"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-803c-743c-b71b-25ea56780869"
+      ],
+      "stub": "historical-computing#cern"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-8037-7437-895b-2bcf18003d79"
+      ],
+      "stub": "historical-computing#eckert-mauchly-computer-corporation"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-8036-7436-b877-6d3a2ee376c2"
+      ],
+      "stub": "historical-computing#lincoln-laboratory"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-8038-7438-a734-489bfb3e646e"
+      ],
+      "stub": "historical-computing#project-genie"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-8039-7439-8a2a-381a5ec2c8c8"
+      ],
+      "stub": "historical-computing#sri-international"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-7d9c-719c-ac44-e28cbc296c82",
+        "01a248a6-7ffa-73fa-bc14-98dc15c387f8",
+        "01a248a6-8034-7434-acda-d781a7da3ade"
+      ],
+      "stub": "historical-computing#tx-0"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-803b-743b-8798-06343f6ed0af"
+      ],
+      "stub": "historical-computing#university-of-utah"
+    }
+  ],
+  "missing_expected_facet": [
+    {
+      "entity": "historical-computing#assembly",
+      "predicate": "designed-by"
+    },
+    {
+      "entity": "historical-computing#bliss",
+      "predicate": "designed-by"
+    },
+    {
+      "entity": "historical-computing#eisa",
+      "predicate": "designed-by"
+    },
+    {
+      "entity": "historical-computing#eniac",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#ethernet",
+      "predicate": "published-by"
+    },
+    {
+      "entity": "historical-computing#forth",
+      "predicate": "designed-by"
+    },
+    {
+      "entity": "historical-computing#ibm-5100",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#intel-pentium",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#symbolics-3640",
+      "predicate": "runs-os"
+    },
+    {
+      "entity": "historical-computing#tex",
+      "predicate": "developed-by"
+    },
+    {
+      "entity": "historical-computing#wang-2200",
+      "predicate": "word-size-bits"
+    },
+    {
+      "entity": "historical-computing#zx81",
+      "predicate": "cpu"
+    }
+  ],
+  "single_valued_contradiction": [
+    {
+      "fact_ids": [
+        "01a248a6-7cf6-70f6-a502-77b66dc071a6",
+        "01a248a6-803f-743f-9e10-cac1216f2da7"
+      ],
+      "predicate": "word-size-bits",
+      "subject": "historical-computing#intel-8088"
+    },
+    {
+      "fact_ids": [
+        "01a248a6-7edc-72dc-bb48-b2287ed9c7ac",
+        "01a248a6-803e-743e-aac6-7e870fc3ac0e"
+      ],
+      "predicate": "introduced-year",
+      "subject": "historical-computing#unix"
+    },
+    {
+      "fact_ids": [
+        "01a248a6-7dda-71da-8655-9c9e08b4011d",
+        "01a248a6-803d-743d-9bbc-66fd2dfb8cf2"
+      ],
+      "predicate": "introduced-year",
+      "subject": "historical-computing#vax-11-780"
+    }
+  ]
+}

@@ -1,0 +1,92 @@
+{
+  "description": "Executable domain competency questions attached to every source-catalog cluster.",
+  "name": "ui-multiplexer-core",
+  "questions": [
+    {
+      "cq_code": "CQ-SPACE",
+      "domain_pack": "ui-multiplexer-core",
+      "id": "01a248a6-7c01-7001-af2d-443d1b921c1f",
+      "question_text": "How is geometry divided into a hierarchy, what are its leaf nodes, and how does a leaf become a native operating-system mirror or window?",
+      "record": "competency-question",
+      "required_meta_kinds": [
+        "concept",
+        "relation",
+        "invariant"
+      ]
+    },
+    {
+      "cq_code": "CQ-OCCUPANCY",
+      "domain_pack": "ui-multiplexer-core",
+      "id": "01a248a6-7c02-7002-8be8-c3beafb54d7f",
+      "question_text": "What holds a container's content or application state, what is the cardinality between containers and content, and what is the content's lifetime when zero containers show it?",
+      "record": "competency-question",
+      "required_meta_kinds": [
+        "concept",
+        "relation",
+        "invariant"
+      ]
+    },
+    {
+      "cq_code": "CQ-VIEW-STATE",
+      "domain_pack": "ui-multiplexer-core",
+      "id": "01a248a6-7c03-7003-b88b-e19c1d3bd598",
+      "question_text": "When several containers show the same content, which facets are per-container and which are shared?",
+      "record": "competency-question",
+      "required_meta_kinds": [
+        "concept",
+        "relation",
+        "invariant"
+      ]
+    },
+    {
+      "cq_code": "CQ-INPUT",
+      "domain_pack": "ui-multiplexer-core",
+      "id": "01a248a6-7c04-7004-8eb5-e566bfe063fc",
+      "question_text": "What is the full dispatch chain from a raw display event through keymaps, command tables, translators, and encoders, including swallowed, prefix, and unbound chords?",
+      "record": "competency-question",
+      "required_meta_kinds": [
+        "concept",
+        "operation",
+        "relation",
+        "invariant"
+      ]
+    },
+    {
+      "cq_code": "CQ-TYPED-UI",
+      "domain_pack": "ui-multiplexer-core",
+      "id": "01a248a6-7c05-7005-8a03-1d132074dbbc",
+      "question_text": "How does rendered output keep its typed object identity across renames and redisplay?",
+      "record": "competency-question",
+      "required_meta_kinds": [
+        "concept",
+        "relation",
+        "operation"
+      ]
+    },
+    {
+      "cq_code": "CQ-PLACEMENT-HISTORY",
+      "domain_pack": "ui-multiplexer-core",
+      "id": "01a248a6-7c06-7006-a424-440b980ee9f3",
+      "question_text": "Which automated policies choose the container for new content, and are undo and previous histories per container or global?",
+      "record": "competency-question",
+      "required_meta_kinds": [
+        "concept",
+        "operation",
+        "invariant"
+      ]
+    },
+    {
+      "cq_code": "CQ-PROCESS-GEOMETRY",
+      "domain_pack": "ui-multiplexer-core",
+      "id": "01a248a6-7c07-7007-aa6e-1e4dfb135d60",
+      "question_text": "How is an operating-system subprocess or PTY attached to a container, how is (rows, cols) arbitrated under multiple observers and reattach, and what are the exit and respawn incarnation semantics?",
+      "record": "competency-question",
+      "required_meta_kinds": [
+        "concept",
+        "relation",
+        "operation",
+        "invariant"
+      ]
+    }
+  ]
+}

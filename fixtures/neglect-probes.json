@@ -1,0 +1,284 @@
+{
+  "note": "Probe slugs for herdr-core and common-term prose items are the proposed canonical slugs; meta_kind_hint is advisory.",
+  "source": "ACTION_PLAN.md section 5 step 3; design doc section 8.1",
+  "sources": {
+    "source/clim-2": {
+      "description": "Neglected CLIM concept (design doc 8.1 failure mode 1): must be cataloged with its pillar facets or scoped out with an accepted rationale.",
+      "probes": [
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/clim-2#output-record",
+          "slug": "output-record"
+        },
+        {
+          "meta_kind_hint": "operation",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/clim-2#updating-output",
+          "slug": "updating-output"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/clim-2#presentation-translator",
+          "slug": "presentation-translator"
+        },
+        {
+          "meta_kind_hint": "operation",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/clim-2#presentation-to-command-translator",
+          "slug": "presentation-to-command-translator"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/clim-2#input-context",
+          "slug": "input-context"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/clim-2#command-table",
+          "slug": "command-table"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/clim-2#space-requirement",
+          "slug": "space-requirement"
+        },
+        {
+          "meta_kind_hint": "operation",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/clim-2#compose-space",
+          "slug": "compose-space"
+        },
+        {
+          "meta_kind_hint": "operation",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/clim-2#allocate-space",
+          "slug": "allocate-space"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/clim-2#mirror",
+          "slug": "mirror"
+        }
+      ]
+    },
+    "source/common-term": {
+      "description": "Neglected terminal-emulation concept (design doc 8.1 failure mode 1): must be cataloged with its pillar facets or scoped out with an accepted rationale.",
+      "probes": [
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/common-term#session",
+          "slug": "session"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/common-term#host",
+          "slug": "host"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/common-term#alternate-screen",
+          "slug": "alternate-screen"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/common-term#scrollback",
+          "slug": "scrollback"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/common-term#dec-private-modes",
+          "slug": "dec-private-modes"
+        },
+        {
+          "meta_kind_hint": "operation",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/common-term#da1-reply",
+          "slug": "da1-reply"
+        },
+        {
+          "meta_kind_hint": "operation",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/common-term#dsr-reply",
+          "slug": "dsr-reply"
+        }
+      ]
+    },
+    "source/gnu-emacs": {
+      "description": "Neglected Emacs concept (design doc 8.1 failure mode 1): must be cataloged with its pillar facets or scoped out with an accepted rationale.",
+      "probes": [
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#process-filter",
+          "slug": "process-filter"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#process-sentinel",
+          "slug": "process-sentinel"
+        },
+        {
+          "meta_kind_hint": "operation",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#set-process-window-size",
+          "slug": "set-process-window-size"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#marker",
+          "slug": "marker"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#overlay",
+          "slug": "overlay"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#indirect-buffer",
+          "slug": "indirect-buffer"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#display-buffer-alist",
+          "slug": "display-buffer-alist"
+        },
+        {
+          "meta_kind_hint": "relation",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#window-dedicated-p",
+          "slug": "window-dedicated-p"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#side-window",
+          "slug": "side-window"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#window-configuration",
+          "slug": "window-configuration"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#major-mode",
+          "slug": "major-mode"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#minor-mode",
+          "slug": "minor-mode"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/gnu-emacs#input-decode-map",
+          "slug": "input-decode-map"
+        }
+      ]
+    },
+    "source/herdr-core": {
+      "description": "Neglected herdr-core law (design doc 8.1 failure mode 1): must be cataloged with its pillar facets or scoped out with an accepted rationale.",
+      "probes": [
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/herdr-core#terminal.attach-frame-kinds",
+          "slug": "terminal.attach-frame-kinds"
+        },
+        {
+          "meta_kind_hint": "invariant",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/herdr-core#resize-law",
+          "slug": "resize-law"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/herdr-core#respawn-incarnation",
+          "slug": "respawn-incarnation"
+        }
+      ]
+    },
+    "source/stumpwm": {
+      "description": "Neglected StumpWM concept (design doc 8.1 failure mode 1): must be cataloged with its pillar facets or scoped out with an accepted rationale.",
+      "probes": [
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/stumpwm#tile-group",
+          "slug": "tile-group"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/stumpwm#float-group",
+          "slug": "float-group"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/stumpwm#dynamic-group",
+          "slug": "dynamic-group"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/stumpwm#frame-tree",
+          "slug": "frame-tree"
+        },
+        {
+          "meta_kind_hint": "operation",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/stumpwm#define-frame-preference",
+          "slug": "define-frame-preference"
+        },
+        {
+          "meta_kind_hint": "operation",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/stumpwm#pull-window",
+          "slug": "pull-window"
+        },
+        {
+          "meta_kind_hint": "operation",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/stumpwm#define-stumpwm-type",
+          "slug": "define-stumpwm-type"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/stumpwm#*mouse-focus-policy*",
+          "slug": "*mouse-focus-policy*"
+        },
+        {
+          "meta_kind_hint": "concept",
+          "pass_when": "non-stub entity with its pillar facets, or anchor out-of-scope with an accepted rationale",
+          "qid": "source/stumpwm#head",
+          "slug": "head"
+        }
+      ]
+    }
+  },
+  "version": 1
+}

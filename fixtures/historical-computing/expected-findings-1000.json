@@ -1,0 +1,338 @@
+{
+  "cluster": "historical-computing",
+  "counts": {
+    "entities": 1000,
+    "facts": 4206,
+    "frontier_stubs": 20,
+    "missing_expected_facet": 28,
+    "single_valued_contradiction": 9,
+    "stub_entities": 20
+  },
+  "frontier_stubs": [
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0edf-72df-81d8-a4f0d4d570fd",
+        "01a248a8-0ee0-72e0-a623-a426a8f615b5",
+        "01a248a8-0ee1-72e1-9f40-aba96de9c317"
+      ],
+      "stub": "historical-computing#argo-prototype"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-803a-743a-a1e5-5bebf7d2d744"
+      ],
+      "stub": "historical-computing#carnegie-mellon-university"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-803c-743c-b71b-25ea56780869"
+      ],
+      "stub": "historical-computing#cern"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0ecc-72cc-82fc-170fb19c69f2",
+        "01a248a8-0ecd-72cd-bf47-588ff4b36824",
+        "01a248a8-0ece-72ce-9469-8a39e01f1150"
+      ],
+      "stub": "historical-computing#delta-prototype"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-8037-7437-895b-2bcf18003d79"
+      ],
+      "stub": "historical-computing#eckert-mauchly-computer-corporation"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0ecb-72cb-8820-d4c6be615a1e"
+      ],
+      "stub": "historical-computing#lattice-prototype"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-8036-7436-b877-6d3a2ee376c2"
+      ],
+      "stub": "historical-computing#lincoln-laboratory"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0ed2-72d2-8450-d94802e29025",
+        "01a248a8-0ed3-72d3-845d-26bedf3c139f"
+      ],
+      "stub": "historical-computing#orion-prototype"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0ed6-72d6-aaea-7c9690bd1a07",
+        "01a248a8-0ed7-72d7-8639-a7347fa23fef"
+      ],
+      "stub": "historical-computing#paragon-prototype"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0edd-72dd-88b8-c6043511592b",
+        "01a248a8-0ede-72de-aa04-ad135ddcfb9d"
+      ],
+      "stub": "historical-computing#pioneer-prototype"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-8038-7438-a734-489bfb3e646e"
+      ],
+      "stub": "historical-computing#project-genie"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0eca-72ca-a8bc-457a68774da7"
+      ],
+      "stub": "historical-computing#quasar-prototype"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0edb-72db-b447-6e74552a8813",
+        "01a248a8-0edc-72dc-8594-abac511436fd"
+      ],
+      "stub": "historical-computing#redwood-prototype"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-8039-7439-8a2a-381a5ec2c8c8"
+      ],
+      "stub": "historical-computing#sri-international"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-7d9c-719c-ac44-e28cbc296c82",
+        "01a248a6-7ffa-73fa-bc14-98dc15c387f8",
+        "01a248a6-8034-7434-acda-d781a7da3ade"
+      ],
+      "stub": "historical-computing#tx-0"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a6-803b-743b-8798-06343f6ed0af"
+      ],
+      "stub": "historical-computing#university-of-utah"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0ee2-72e2-9e5d-045f31b12394",
+        "01a248a8-0ee3-72e3-b60a-395e32d53485",
+        "01a248a8-0ee4-72e4-a6cc-4b0e451bf41d"
+      ],
+      "stub": "historical-computing#westgate-prototype"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0ecf-72cf-a6db-60982cd7d47a",
+        "01a248a8-0ed0-72d0-8b29-7ccfbe5446de",
+        "01a248a8-0ed1-72d1-a031-fbe5a65cf3d0"
+      ],
+      "stub": "historical-computing#yarrow-prototype"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0ed4-72d4-be5f-0e5ec9283147",
+        "01a248a8-0ed5-72d5-883b-5aeaba007c62"
+      ],
+      "stub": "historical-computing#zenith-prototype"
+    },
+    {
+      "referenced_by_fact_ids": [
+        "01a248a8-0ed8-72d8-8dbe-5a5157982ca9",
+        "01a248a8-0ed9-72d9-985c-cd8107283166",
+        "01a248a8-0eda-72da-a643-4c130d3376d3"
+      ],
+      "stub": "historical-computing#zenith-prototype-2"
+    }
+  ],
+  "missing_expected_facet": [
+    {
+      "entity": "historical-computing#assembly",
+      "predicate": "designed-by"
+    },
+    {
+      "entity": "historical-computing#aur-83",
+      "predicate": "introduced-year"
+    },
+    {
+      "entity": "historical-computing#bliss",
+      "predicate": "designed-by"
+    },
+    {
+      "entity": "historical-computing#deltawrite",
+      "predicate": "introduced-year"
+    },
+    {
+      "entity": "historical-computing#dez-231",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#eisa",
+      "predicate": "designed-by"
+    },
+    {
+      "entity": "historical-computing#embermail",
+      "predicate": "introduced-year"
+    },
+    {
+      "entity": "historical-computing#eniac",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#ethernet",
+      "predicate": "published-by"
+    },
+    {
+      "entity": "historical-computing#faz-206",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#forth",
+      "predicate": "designed-by"
+    },
+    {
+      "entity": "historical-computing#har-640",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#ibm-5100",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#intel-pentium",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#kex-1039",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#keystonewrite-2",
+      "predicate": "developed-by"
+    },
+    {
+      "entity": "historical-computing#lay-449",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#meridianix",
+      "predicate": "introduced-year"
+    },
+    {
+      "entity": "historical-computing#nix-803",
+      "predicate": "word-size-bits"
+    },
+    {
+      "entity": "historical-computing#orz-201",
+      "predicate": "introduced-year"
+    },
+    {
+      "entity": "historical-computing#qux-259",
+      "predicate": "manufacturer"
+    },
+    {
+      "entity": "historical-computing#symbolics-3640",
+      "predicate": "runs-os"
+    },
+    {
+      "entity": "historical-computing#tex",
+      "predicate": "developed-by"
+    },
+    {
+      "entity": "historical-computing#vectordos-2",
+      "predicate": "developed-by"
+    },
+    {
+      "entity": "historical-computing#wang-2200",
+      "predicate": "word-size-bits"
+    },
+    {
+      "entity": "historical-computing#westgatemp",
+      "predicate": "developed-by"
+    },
+    {
+      "entity": "historical-computing#westol",
+      "predicate": "designed-by"
+    },
+    {
+      "entity": "historical-computing#zx81",
+      "predicate": "cpu"
+    }
+  ],
+  "single_valued_contradiction": [
+    {
+      "fact_ids": [
+        "01a248a8-09b1-7db1-a0df-1009a89328cf",
+        "01a248a8-0ee7-72e7-bea6-5d90cfb29dd9"
+      ],
+      "predicate": "introduced-year",
+      "subject": "historical-computing#corvlang"
+    },
+    {
+      "fact_ids": [
+        "01a248a8-0539-7939-b2e1-d54682c54f69",
+        "01a248a8-0ee9-72e9-9dd4-2902a8cd58aa"
+      ],
+      "predicate": "introduced-year",
+      "subject": "historical-computing#dey-424"
+    },
+    {
+      "fact_ids": [
+        "01a248a6-7cf6-70f6-a502-77b66dc071a6",
+        "01a248a6-803f-743f-9e10-cac1216f2da7"
+      ],
+      "predicate": "word-size-bits",
+      "subject": "historical-computing#intel-8088"
+    },
+    {
+      "fact_ids": [
+        "01a248a8-07d4-7bd4-93c1-3bef52daef83",
+        "01a248a8-0eea-72ea-9855-7cb6268fdcaa"
+      ],
+      "predicate": "introduced-year",
+      "subject": "historical-computing#pay-212"
+    },
+    {
+      "fact_ids": [
+        "01a248a8-03f0-77f0-99bf-baca12fdd641",
+        "01a248a8-0ee8-72e8-870c-5581a6fbf7ef"
+      ],
+      "predicate": "introduced-year",
+      "subject": "historical-computing#std-8495"
+    },
+    {
+      "fact_ids": [
+        "01a248a6-7edc-72dc-bb48-b2287ed9c7ac",
+        "01a248a6-803e-743e-aac6-7e870fc3ac0e"
+      ],
+      "predicate": "introduced-year",
+      "subject": "historical-computing#unix"
+    },
+    {
+      "fact_ids": [
+        "01a248a6-7dda-71da-8655-9c9e08b4011d",
+        "01a248a6-803d-743d-9bbc-66fd2dfb8cf2"
+      ],
+      "predicate": "introduced-year",
+      "subject": "historical-computing#vax-11-780"
+    },
+    {
+      "fact_ids": [
+        "01a248a8-0a8f-7e8f-90a9-28f9f5b1f63e",
+        "01a248a8-0ee5-72e5-8c95-4976a28af64b"
+      ],
+      "predicate": "introduced-year",
+      "subject": "historical-computing#westgate-x"
+    },
+    {
+      "fact_ids": [
+        "01a248a8-044c-784c-864e-84655607640c",
+        "01a248a8-0ee6-72e6-87be-8f1594074328"
+      ],
+      "predicate": "introduced-year",
+      "subject": "historical-computing#xb-88-bus"
+    }
+  ]
+}
