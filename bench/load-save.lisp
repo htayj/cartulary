@@ -64,11 +64,21 @@
 (defun make-bench-cluster (kb id)
   (engine:create-cluster kb :id id :layer-kind :general :description "Stage 1 bake-off" :agent-id "bakeoff"))
 
-(defun cold-loads (kb snapshot runs)
+(defun persist-source-justifications (backend snapshot)
+  (let* ((id (snapshot-cluster-id snapshot))
+         (cs (make-changeset :cluster-id id :expected-version 1 :agent-id "bakeoff")))
+    (dolist (fact (snapshot-facts snapshot))
+      (changeset-insert cs (make-instance 'justification :id (make-uuid-v7) :fact-id (fact-id fact)
+                                           :support :source :created-at (fact-created-at fact))))
+    (commit-changeset backend cs)
+    (length (snapshot-facts snapshot))))
+
+(defun cold-loads (kb snapshot runs &optional (justifications 0))
   (let ((id (snapshot-cluster-id snapshot)))
     ;; Populate durable derived vectors once. Each timed load discards both process caches.
-    (engine:ensure-cluster-state kb id)
-    (json-object "cluster" id "entities" (length (snapshot-entities snapshot))
+    (let ((loaded (engine:state-snapshot (engine:refresh-cluster-state kb id))))
+      (assert (= justifications (length (snapshot-justifications loaded)))))
+    (json-object "justifications" justifications "cluster" id "entities" (length (snapshot-entities snapshot))
                  "facts" (length (snapshot-facts snapshot))
                  "latency" (latency
                             (loop repeat runs
@@ -92,7 +102,11 @@
         (make-bench-cluster kb "save")
         (values
          (json-object "cache_scope" "KB cluster state and resolver index"
-                      "loads" (vector (cold-loads kb small runs) (cold-loads kb large runs)))
+                      "loads" (coerce
+                               (append (loop for s in (list small large) collect (cold-loads kb s runs))
+                                       (loop for s in (list small large)
+                                             collect (cold-loads kb s runs (persist-source-justifications backend s))))
+                               'vector))
          (json-object
           "facts_per_tell" 10
           "tell_latency" (latency

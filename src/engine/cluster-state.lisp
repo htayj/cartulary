@@ -34,7 +34,10 @@
     (dolist (entity (snapshot-entities snapshot))
       (dolist (text (list* (entity-slug entity) (entity-canonical-name entity) (entity-aliases entity)))
         (when text
-          (let ((term (normalize-term text)))
+          (let ((term (if (typep text 'simple-base-string)
+                          ;; On SBCL base strings contain ASCII only; NFKC is identity.
+                          (remove-if-not #'alphanumericp (string-downcase text))
+                          (normalize-term text))))
             (when (plusp (length term))
               (pushnew (entity-qid entity) (gethash term index) :test #'string=))))))
     (maphash (lambda (term qids) (setf (gethash term index) (sort qids #'string<))) index)
@@ -99,14 +102,89 @@ state so a half-applied JTMS is never reused."
                         (refresh-cluster-state kb cluster-id)))
                  (unless done (drop-cluster-state kb cluster-id)))))))
 
+(defun copy-field-tree (value)
+  (typecase value
+    (string (copy-seq value))
+    (cons (cons (copy-field-tree (car value)) (copy-field-tree (cdr value))))
+    (vector (map 'vector #'copy-field-tree value))
+    (hash-table (alexandria:copy-hash-table value :key #'copy-field-tree))
+    (t value)))
+
+(defun copy-state-record (record)
+  (let ((copy (allocate-instance (class-of record))))
+    (dolist (field (record-spec-fields (record-spec-for record)) copy)
+      (let ((slot (field-slot field)))
+        (setf (slot-value copy slot) (copy-field-tree (slot-value record slot)))))))
+
+(defun committed-snapshot (old changeset version)
+  ;; Readers of OLD (including concurrent importing clusters) retain their
+  ;; version. Share untouched records and list tails; copy before modifying.
+  (let* ((cluster (copy-state-record (or (changeset-cluster-record changeset) (snapshot-cluster old))))
+         (snapshot (make-cluster-snapshot :cluster cluster))
+         (indexes (make-hash-table)))
+    (dolist (entry +snapshot-record-slots+)
+      (setf (slot-value snapshot (cdr entry)) (slot-value old (cdr entry))))
+    (setf (cluster-version cluster) version
+          (cluster-created-at cluster) (cluster-created-at (snapshot-cluster old))
+          (cluster-last-commit cluster) (changeset-commit-id changeset))
+    (labels ((record-slot (record)
+               (cdr (assoc (record-spec-name (record-spec-for record)) +snapshot-record-slots+)))
+             (cells (slot key)
+               ;; Index the writable list cells once, even for a cascading retraction.
+               (or (gethash slot indexes)
+                   (let ((index (make-hash-table :test 'equal)))
+                     (loop for cell on (setf (slot-value snapshot slot) (copy-list (slot-value snapshot slot)))
+                           do (setf (gethash (funcall key (car cell)) index) cell))
+                     (setf (gethash slot indexes) index))))
+             (editable (slot key id)
+               (let ((cell (gethash id (cells slot key))))
+                 (setf (car cell) (copy-state-record (car cell))))))
+      (dolist (record (changeset-inserts changeset))
+        (unless (typep record 'event)
+          (push (copy-state-record record) (slot-value snapshot (record-slot record)))))
+      (dolist (record (changeset-upserts changeset))
+        (let* ((slot (record-slot record)) (index (cells slot #'record-sort-key))
+               (key (record-sort-key record)) (cell (gethash key index))
+               (copy (copy-state-record record)))
+          (if cell
+              (setf (car cell) copy)
+              (setf (gethash key index) (push copy (slot-value snapshot slot))))))
+      (loop for (op . args) in (changeset-updates changeset)
+            do (flet ((arg (key) (getf args key)))
+                 (ecase op
+                   (:fact-status
+                    (let ((f (editable 'cartulary.core::facts #'fact-id (arg :fact-id))))
+                      (setf (fact-status f) (arg :status)
+                            (fact-retracted-at f) (copy-seq (arg :retracted-at))
+                            (fact-retraction-cause f) (copy-seq (arg :cause)))))
+                   (:entity-define
+                    (let ((cell (gethash (arg :qid) (cells 'cartulary.core::entities #'entity-qid))))
+                      (setf (car cell) (copy-state-record (arg :entity)))))
+                   (:entity-aliases
+                    (setf (entity-aliases (editable 'cartulary.core::entities #'entity-qid (arg :qid)))
+                          (copy-field-tree (arg :aliases))))
+                   (:anchor-coverage
+                    (let ((r (editable 'cartulary.core::anchors #'source-anchor-id (arg :anchor-id))))
+                      (setf (source-anchor-coverage-status r) (arg :status))
+                      (when (arg :rationale) (setf (source-anchor-scope-rationale r) (copy-seq (arg :rationale))))))
+                   (:derivation-status
+                    (setf (derivation-status (editable 'cartulary.core::derivations #'derivation-id (arg :derivation-id)))
+                          (arg :status)))
+                   (:profile-active
+                    (setf (synthesis-profile-active-p
+                           (editable 'cartulary.core::profiles #'synthesis-profile-id (arg :profile-id)))
+                          (and (arg :active) t)))
+                   (:cluster-gate (setf (cluster-gate-status cluster) (arg :gate-status)))))))
+    snapshot))
+
 (defun commit-to-state (kb state changeset)
-  "Commit CHANGESET against STATE's version and install the rebuilt state. → the new state."
-  (let ((cluster-id (state-cluster-id state)))
-    (unless (= (changeset-expected-version changeset) (state-version state))
-      (invalid "expected_version" "Changeset expects ~D but the state is at ~D."
-               (changeset-expected-version changeset) (state-version state)))
-    (commit-changeset (kb-backend kb) changeset)
-    (install-state kb (build-cluster-state kb (load-cluster-snapshot (kb-backend kb) cluster-id)))))
+  "Commit against STATE, then publish a rebuilt state at the version returned by CAS."
+  (unless (and (equal (state-cluster-id state) (changeset-cluster-id changeset))
+               (= (changeset-expected-version changeset) (state-version state)))
+    (invalid "expected_version" "Changeset must target the cached cluster and version."))
+  (let* ((version (commit-changeset (kb-backend kb) changeset))
+         (snapshot (committed-snapshot (state-snapshot state) changeset version)))
+    (install-state kb (build-cluster-state kb snapshot))))
 
 ;;; Superseded revisions
 

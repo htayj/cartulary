@@ -84,20 +84,20 @@ and explicit initargs override the connection settings."
 
 (defmethod list-cluster-records ((backend postgres-backend) &key layer)
   (with-backend (backend)
-    (loop for row in (pg:query "SELECT to_jsonb(c)::text FROM clusters c
-                                WHERE $1::text IS NULL OR layer_kind = $1 ORDER BY id"
-                               (if layer (vocab-string (check-vocab 'layer-kind layer)) :null) :column)
-          collect (decode-row 'cluster row))))
+    (query-records 'cluster "WHERE $1::text IS NULL OR layer_kind = $1 ORDER BY id"
+                   (if layer (vocab-string (check-vocab 'layer-kind layer)) :null))))
 
 (defmethod load-cluster-snapshot ((backend postgres-backend) cluster-id)
   (with-backend (backend)
     (pg:with-transaction (:repeatable-read-ro)
-      (let ((cluster (or (first (read-cluster-rows 'cluster cluster-id))
-                         (error 'cluster-not-found :id cluster-id))))
+      (let* ((cluster (or (first (read-cluster-rows 'cluster cluster-id))
+                          (error 'cluster-not-found :id cluster-id)))
+             (skip (when (typep cluster 'general-cluster) (empty-layer-tables cluster-id))))
         (apply #'make-cluster-snapshot :cluster cluster
                (loop for (class . slot) in +snapshot-record-slots+
-                     append (list (alexandria:make-keyword slot)
-                                  (read-cluster-rows class cluster-id))))))))
+                     unless (member class skip)
+                       append (list (alexandria:make-keyword slot)
+                                    (read-cluster-rows class cluster-id))))))))
 
 (defun update-cluster-version (changeset)
   (let ((id (changeset-cluster-id changeset))
@@ -116,8 +116,7 @@ and explicit initargs override the connection settings."
                :actual (or (pg:query "SELECT version FROM clusters WHERE id = $1" id :single) 0)))
       (when (and record (plusp expected))
         (pg:execute "UPDATE clusters c SET description = r.description, prefix = r.prefix,
-                       layer_kind = r.layer_kind, gate_status = r.gate_status, created_at = r.created_at,
-                       created_at_wire = r.created_at_wire, parent_revision_id = r.parent_revision_id,
+                       layer_kind = r.layer_kind, gate_status = r.gate_status, parent_revision_id = r.parent_revision_id,
                        imported_cluster_ids = r.imported_cluster_ids
                      FROM jsonb_populate_record(NULL::clusters, $2) r WHERE c.id = $1"
                     id (json-string (encode-row record id))))
@@ -151,7 +150,7 @@ and explicit initargs override the connection settings."
                               WHERE cluster_id = $1 AND qid = $2"
                              cluster-id (arg :qid) (json-string (coerce (arg :aliases) 'vector))))
                 (:anchor-coverage
-                 (pg:execute "UPDATE source_anchors SET coverage_status = $3, scope_rationale = $4
+                 (pg:execute "UPDATE source_anchors SET coverage_status = $3, scope_rationale = coalesce($4, scope_rationale)
                               WHERE cluster_id = $1 AND id = $2"
                              cluster-id (arg :anchor-id) (vocab-string (arg :status)) (nullable :rationale)))
                 (:derivation-status
@@ -171,8 +170,7 @@ and explicit initargs override the connection settings."
     (pg:with-transaction (:read-committed-rw)
       (let ((version (update-cluster-version changeset))
             (id (changeset-cluster-id changeset)))
-        (dolist (record (changeset-inserts changeset))
-          (insert-row (record-spec-name (record-spec-for record)) (encode-row record id)))
+        (insert-records (changeset-inserts changeset) id)
         (dolist (record (changeset-upserts changeset))
           (upsert-record record id))
         (dolist (update (changeset-updates changeset))
@@ -188,12 +186,10 @@ and explicit initargs override the connection settings."
 
 (defmethod list-events ((backend postgres-backend) &key since cluster-id limit)
   (with-backend (backend)
-    (loop for row in (pg:query "SELECT to_jsonb(e)::text FROM review_events e
-                                WHERE ($1::timestamptz IS NULL OR created_at > $1)
-                                  AND ($2::text IS NULL OR cluster_id = $2)
-                                ORDER BY created_at, id LIMIT $3"
-                               (or since :null) (or cluster-id :null) (or limit :null) :column)
-          collect (decode-row 'event row))))
+    (query-records 'event "WHERE ($1::timestamptz IS NULL OR created_at > $1)
+                             AND ($2::text IS NULL OR cluster_id = $2)
+                           ORDER BY created_at, id LIMIT $3"
+                   (or since :null) (or cluster-id :null) (or limit :null))))
 
 (defmethod store-entity-vectors ((backend postgres-backend) cluster-id model rows)
   (with-backend (backend)

@@ -52,17 +52,19 @@
 
 (defun worker-key (worker i) (format nil "worker-~D-tell-~D" worker i))
 
-(defun concurrency-trial (kb client shared count)
-  (let* ((clusters (loop for w below 4 collect (if shared "shared" (format nil "separate-~D" w))))
+(defun concurrency-trial (kbs clients shared count &optional (shared-id "shared"))
+  (let* ((clusters (loop for w below 4 collect (if shared shared-id (format nil "separate-~D" w))))
          (ids (remove-duplicates clusters :test #'equal))
          (errors (make-array 4 :initial-element nil))
          (gate (sb-thread:make-semaphore))
          (ready (sb-thread:make-semaphore))
-         (before (engine:kb-retry-count kb)))
-    (dolist (id ids) (make-bench-cluster kb id))
+         (before (reduce #'+ kbs :key #'engine:kb-retry-count)))
+    (dolist (id ids) (make-bench-cluster (first kbs) id))
+    ;; Pin independent caches to the same expected version before releasing the writers.
+    (when shared (dolist (kb kbs) (engine:ensure-cluster-state kb shared-id)))
     (let ((threads
             (loop for id in clusters for w from 0
-                  collect (let ((cluster id) (worker w))
+                  collect (let ((cluster id) (worker w) (client (nth (mod w (length clients)) clients)))
                             (bt:make-thread
                              (lambda ()
                                (sb-thread:signal-semaphore ready)
@@ -83,7 +85,7 @@
     (loop for e across errors when e do (error e))
     (let ((keys (make-hash-table :test 'equal)) (fact-ids (make-hash-table :test 'equal)))
       (dolist (id ids)
-        (dolist (fact (snapshot-facts (load-cluster-snapshot (engine:kb-backend kb) id)))
+        (dolist (fact (snapshot-facts (load-cluster-snapshot (engine:kb-backend (first kbs)) id)))
           (assert (and (eq :active (fact-status fact)) (equal "observation" (fact-predicate fact))))
           (assert (not (gethash (fact-id fact) fact-ids)))
           (setf (gethash (fact-id fact) fact-ids) t)
@@ -92,5 +94,20 @@
             do (dotimes (i count)
                  (assert (= 1 (gethash (list cluster (format nil "worker-~D" worker) (worker-key worker i)) keys 0)))))
       (assert (= (* 4 count) (hash-table-count fact-ids)))
-      (json-object "workers" 4 "tells_per_worker" count "persisted_facts" (hash-table-count fact-ids)
-                   "lost" 0 "duplicated" 0 "cas_retries" (- (engine:kb-retry-count kb) before)))))
+      (json-object "workers" 4 "kb_instances" (length kbs) "tells_per_worker" count "persisted_facts" (hash-table-count fact-ids)
+                   "lost" 0 "duplicated" 0 "cas_retries" (- (reduce #'+ kbs :key #'engine:kb-retry-count) before)))))
+
+(defun independent-kb-trial (backend count)
+  ;; At most three peers can each win COUNT writes while one writer retries.
+  (let ((kbs (loop repeat 4 collect (engine:make-kb :backend backend :resolver (bench-resolver nil)
+                                                    :max-retries (* 3 count))))
+        (servers nil))
+    (unwind-protect
+         (progn
+           (dolist (kb kbs) (push (benchmark-server kb) servers))
+           (let* ((clients (loop for server in (reverse servers)
+                                 collect (gateway-client (format nil "http://127.0.0.1:~D" (gw:server-port server)))))
+                  (result (concurrency-trial kbs clients t count "shared-multi-kb")))
+             (assert (plusp (gethash "cas_retries" result)))
+             result))
+      (mapc #'gw:stop-server servers))))

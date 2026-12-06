@@ -55,32 +55,134 @@
                      (record-wire-name record) cluster-id))))
     row))
 
-(defun decode-row (class text)
-  (let ((row (parse-json text))
-        (wire (json-object)))
-    (dolist (field (record-spec-fields (record-spec-named class)))
-      (let ((column (field-column field)))
-        (setf (gethash (field-wire-key field) wire)
-              (case (field-kind field)
-                (:object-ref
-                 (let ((qid (gethash "object_qid" row)))
-                   (if (json-null-p qid)
-                       (gethash "object_literal" row)
-                       (json-object "entity" qid))))
-                (:timestamp
-                 (let ((original (gethash (concatenate 'string column "_wire") row)))
-                   (if (stringp original) original (gethash column row))))
-                (t (gethash column row))))))
-    (when (eq class 'cluster)
-      (setf (gethash "layer_kind" wire) (gethash "layer_kind" row)))
-    (json->record class wire)))
+;;; Generate the SQL projection and its positional row reader from the same
+;;; field declarations. Rows have already crossed the validation boundary at
+;;; commit. Read them straight into a fresh instance, including nullable slots.
+(defun select-column (field)
+  (let ((kind (field-kind field)) (column (field-column field)))
+    (cond ((eq kind :object-ref) "object_qid, object_literal::text")
+          ((eq kind :unit-interval) (format nil "~A::float8, scale(~A)" column column))
+          ((eq kind :timestamp)
+           (format nil "coalesce(~A_wire, to_json(~A) #>> '{}')" column column))
+          ((equal kind '(:list :uuid)) (format nil "~A::text[]" column))
+          ((member kind '(:uuid :json :weights)) (format nil "~A::text" column))
+          (t column))))
+
+(defun record-projection (class)
+  (format nil "~:[~;layer_kind, ~]~{~A~^, ~}" (eq class 'cluster)
+          (mapcar #'select-column (record-spec-fields (record-spec-named class)))))
+
+(declaim (inline nullable-column))
+(defun nullable-column (value) (unless (eq value :null) value))
+
+(defun literal-column (text)
+  (let* ((literal (parse-json text)) (datatype (gethash "datatype" literal)))
+    (list :literal (gethash "literal" literal)
+          (when datatype (parse-vocab 'literal-datatype datatype)))))
+
+;; The default cl-postgres text reader grows a vector one character at a
+;; time. PostgreSQL sends a byte length, so read each UTF-8 field in bulk.
+(defvar *text-buffer*)
+(declaim (type (simple-array (unsigned-byte 8) (*)) *text-buffer*))
+(defun read-text-column (stream length)
+  (declare (type fixnum length) (optimize (speed 3)))
+  (when (> length (length *text-buffer*))
+    (setf *text-buffer* (make-array length :element-type '(unsigned-byte 8))))
+  (sb-sys:read-n-bytes stream *text-buffer* 0 length)
+  (let ((result (make-string length :element-type 'base-char)))
+    (dotimes (i length result)
+      (let ((byte (aref *text-buffer* i)))
+        (when (>= byte 128)
+          (return (sb-ext:octets-to-string *text-buffer* :end length :external-format :utf-8)))
+        (setf (schar result i) (code-char byte))))))
+
+(defparameter *record-readtable*
+  (let ((table (cl-postgres:copy-sql-readtable)))
+    (cl-postgres:set-sql-reader cl-postgres-oid:+text+ #'read-text-column :binary-p t :table table)
+    table))
+
+(defmacro define-record-readers (&rest classes)
+  (labels ((reader-name (class) (alexandria:symbolicate class '-row-reader))
+           (field-expression (field next)
+             (let ((kind (field-kind field)) (value (funcall next)))
+               (cond ((eq kind :object-ref)
+                      `(let ((qid ,value) (literal ,(funcall next)))
+                         (if (eq qid :null) (literal-column literal) (list :entity qid))))
+                     ((and (consp kind) (eq :keyword (car kind)))
+                      `(let ((value ,value))
+                         (unless (eq value :null)
+                           (or (cdr (assoc value ',(loop for k in (vocabulary-members (second kind))
+                                                         collect (cons (vocab-string k) k)) :test #'string=))
+                               (invalid ,(field-wire-key field) "Unknown stored value ~S." value)))))
+                     ((and (consp kind) (eq :list (car kind)))
+                      (if (consp (second kind))
+                          `(decode-field-value ',kind ,value ,(field-wire-key field))
+                          `(coerce ,value 'list)))
+                     ((member kind '(:json :weights))
+                      `(let ((text ,value))
+                         (unless (eq text :null)
+                           (decode-field-value ',kind (parse-json text) ,(field-wire-key field)))))
+                     ((eq kind :unit-interval)
+                      `(let ((n ,value) (scale ,(funcall next))) (if (zerop scale) (round n) n)))
+                     (t `(nullable-column ,value))))))
+    `(progn
+       ,@(loop for class in classes collect
+               (let ((i -1))
+                 (flet ((next () `(cl-postgres:next-field (aref fields ,(incf i)))))
+                   `(cl-postgres:def-row-reader ,(reader-name class) (fields)
+                      (loop while (cl-postgres:next-row)
+                            collect (let ((record
+                                           (allocate-instance
+                                            ,(if (eq class 'cluster)
+                                                 `(find-class (layer-kind-cluster-class
+                                                               (parse-vocab 'layer-kind ,(next))))
+                                                 `(load-time-value (find-class ',class))))))
+                                      ,@(loop for field in (record-spec-fields (record-spec-named class))
+                                              collect `(setf (slot-value record ',(field-slot field))
+                                                             ,(field-expression field #'next)))
+                                      record))))))
+       (defun query-records (class clause &rest arguments)
+         (let ((cl-postgres:*sql-readtable* *record-readtable*)
+               (*text-buffer* (make-array 256 :element-type '(unsigned-byte 8)))
+               (sql (format nil "SELECT ~A FROM ~A ~A" (record-projection class)
+                            (record-table class) clause)))
+           (cl-postgres:prepare-query pg:*database* "" sql arguments)
+           (cl-postgres:exec-prepared pg:*database* "" arguments
+                                      (ecase class
+                                        ,@(loop for class in classes
+                                                collect `(,class #',(reader-name class))))))))))
+
+(define-record-readers cluster entity fact justification schema-card predicate-def
+                       source-anchor competency-question cq-resolution alignment
+                       synthesis-profile derivation event)
+
+(defparameter *layer-tables* '(source-anchor cq-resolution alignment synthesis-profile derivation))
+
+(defun empty-layer-tables (id)
+  ;; Direct backend clients can persist these records in a general cluster.
+  ;; Probe all five indexes together so cold loads skip only empty tables.
+  (let ((sql (load-time-value
+              (format nil "SELECT ~{~A~^, ~}"
+                      (loop for class in *layer-tables*
+                            collect (format nil "EXISTS (SELECT FROM ~A WHERE ~A = $1)"
+                                            (record-table class) (owner-column class)))))))
+    (loop for class in *layer-tables* for populated in (pg:query sql id :row)
+          unless populated collect class)))
 
 (defun read-cluster-rows (class cluster-id)
-  (let* ((table (record-table class))
-         (sql (format nil "SELECT to_jsonb(r)::text FROM ~A r WHERE ~A = $1"
-                      table (owner-column class))))
-    (loop for text in (pg:query sql cluster-id :column)
-          collect (decode-row class text))))
+  (query-records class (format nil "WHERE ~A = $1" (owner-column class)) cluster-id))
+
+(defun insert-records (records cluster-id)
+  (let ((groups (make-hash-table)))
+    (dolist (record records)
+      (push (encode-row record cluster-id)
+            (gethash (record-spec-name (record-spec-for record)) groups)))
+    (dolist (class +insert-record-types+)
+      (alexandria:when-let ((rows (gethash class groups)))
+        (let ((table (record-table class)))
+          (pg:execute (format nil "INSERT INTO ~A SELECT * FROM jsonb_populate_recordset(NULL::~A, $1)"
+                              table table)
+                      (json-string (coerce (nreverse rows) 'vector))))))))
 
 (defun insert-row (class row &optional (conflict-clause ""))
   (let* ((table (record-table class))
