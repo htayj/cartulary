@@ -141,6 +141,13 @@
    #:encode-field-value #:decode-field-value #:record->json #:json->record
    ;; normalize & export
    #:normalize-term #:slugify
-   #:snapshot->jsonl #:snapshot->jsonl-string #:jsonl->snapshot))
+   #:snapshot->jsonl #:snapshot->jsonl-string #:jsonl->snapshot
+   ;; rdf terms & trig
+   #:+meta+ #:+rdf+ #:+xsd+ #:cat #:cy #:rdf #:xsd #:entity-iri #:predicate-iri #:cluster-iri
+   #:work-graph #:prov-graph #:vec-graph #:main-graph #:literal
+   #:pn-base-p #:blank-char-p #:write-rdf-string #:write-term #:term-text #:write-spo
+   #:camel-name #:class-iri #:resource #:record-graph #:field-predicate #:special-field-p
+   #:encode-scalar-term #:object-term #:fact-spo #:record-quads #:quad-set
+   #:spo-less-p #:turtle-prefix-p #:snapshot->trig))
 
 (in-package #:cartulary.core)

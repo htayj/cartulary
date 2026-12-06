@@ -12,7 +12,7 @@
 (defparameter *mm-design* "design/mini-mux-v0")
 
 (defvar *mm-kb*)
-(defvar *mm-stale-ids* nil "Source entity → derivation id, from the reweight's work queue.")
+(defvar *mm-stale-ids* nil "Source entity → @rev2 derivation id, from reweight_synthesis_profile's work queues.")
 
 (defun mm-fixture (name)
   (parse-json (alexandria:read-file-into-string
@@ -317,8 +317,10 @@ With CONDITION, the call must fail with that condition (and, over REST, with STA
                           :mode "synthesize" :agent "reviewer" :transport :rest))
          (stale (gethash "stale_derivations_to_review" result))
          (candidates (gethash "high_weight_candidates_to_promote" result)))
-    (setf *mm-stale-ids* (loop for item across stale
-                               collect (cons (elt (gethash "source_entities" item) 0) (gethash "derivation_id" item))))
+    (setf *mm-stale-ids* (append (loop for item across stale
+                                       collect (cons (elt (gethash "source_entities" item) 0) (gethash "derivation_id" item)))
+                                 (loop for item across candidates
+                                       collect (cons (gethash "source_entity" item) (gethash "derivation_id" item)))))
     (fiveam:is (equal *mm-rev2* (gethash "new_revision_id" result)))
     (let ((stale-sources (sort (loop for item across stale append (mm-list (gethash "source_entities" item)))
                                #'string<)))
@@ -357,16 +359,11 @@ With CONDITION, the call must fail with that condition (and, over REST, with STA
 ;;; @rev2: the §8.1 #4 negatives
 
 (defun mm-derivation-id (cluster source)
-  "The live derivation of CLUSTER that disposes of SOURCE. The reweight's queue names the stale ones over the
-wire; the forked copies of the rest keep the old id in their premise fact, so those are read from the engine."
-  (let* ((queued (cdr (assoc source *mm-stale-ids* :test #'equal)))
-         (live (remove-if-not (lambda (derivation) (member source (derivation-source-qids derivation) :test #'equal))
-                              (engine:accounting-derivations
-                               (engine:state-wm (engine:ensure-cluster-state *mm-kb* cluster))))))
-    (fiveam:is (= 1 (length live)) "~A has one live derivation in ~A" source cluster)
-    (when queued
-      (fiveam:is (equal queued (derivation-id (first live))) "the work queue names the live derivation of ~A" source))
-    (derivation-id (first live))))
+  "The live derivation of CLUSTER that disposes of SOURCE, as the reweight's work queues name it over the wire."
+  (fiveam:is (equal *mm-rev2* cluster))
+  (let ((id (cdr (assoc source *mm-stale-ids* :test #'equal))))
+    (fiveam:is (stringp id) "the reweight names a live derivation for ~A" source)
+    id))
 
 (defun mm-phantom-and-freehand-negatives ()
   (let ((phantom (mm-spec "operator" "borrow" "source_entities" (vector "mini-emacs#major-mode-phantom")

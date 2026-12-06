@@ -578,7 +578,8 @@
                          (s-array (s-object (req "source_entity" (s-qid))
                                             (req "current_operator" (s-nullable (s-operator)))
                                             (req "aligned_with" (s-qid))
-                                            (req "alignment_rel" (s-vocab 'alignment-rel)))))))
+                                            (req "alignment_rel" (s-vocab 'alignment-rel))
+                                            (opt "derivation_id" (s-nullable (s-uuid))))))))
 
 (define-tool "diff_synthesis" (:synthesize :design)
   "Deterministic structured diff between two synthesis revisions."

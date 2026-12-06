@@ -272,7 +272,7 @@ within dispatch-order and within lifetime-decoupling."
 (defun high-weight-candidates-to-promote (wm)
   "Sources set aside (subsumed, deferred, dropped) under an older profile that are aligned with an
 entity of a source they now outweigh.
-→ JSON objects {source_entity, current_operator, aligned_with, alignment_rel}."
+→ JSON objects {source_entity, current_operator, aligned_with, alignment_rel, derivation_id}."
   (let ((profile (wm-active-profile wm)))
     (loop for derivation in (accounting-derivations wm)
           when (and (member (derivation-operator derivation) +disposition-operators+) (off-profile-p wm derivation))
@@ -287,7 +287,8 @@ entity of a source they now outweigh.
                                         collect (json-object "source_entity" source
                                                              "current_operator" (vocab-string (derivation-operator derivation))
                                                              "aligned_with" other
-                                                             "alignment_rel" (vocab-string (alignment-alignment-rel alignment))))))))
+                                                             "alignment_rel" (vocab-string (alignment-alignment-rel alignment))
+                                                             "derivation_id" (derivation-id derivation)))))))
 
 (define-finding-rule stale-derivations (wm :pack :synthesis)
   "Derivations flagged for review by a reweight."

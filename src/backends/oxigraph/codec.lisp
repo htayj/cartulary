@@ -1,59 +1,5 @@
 (in-package #:cartulary.oxigraph)
 
-(defun camel-name (name)
-  (with-output-to-string (out)
-    (loop with upper = nil for c across name
-          do (cond ((find c "_-") (setf upper t))
-                   (upper (write-char (char-upcase c) out) (setf upper nil))
-                   (t (write-char c out))))))
-
-(defun class-iri (class)
-  (let ((name (camel-name (record-spec-wire-name (record-spec-named class)))))
-    (cy (string-capitalize name :end 1))))
-
-(defun resource (record id)
-  (typecase record
-    (cluster (cluster-iri id))
-    (entity (entity-iri (entity-qid record)))
-    (fact (cat "fact:" (fact-id record)))
-    (justification (cat "just:" (justification-id record)))
-    (event (cat "ev:" (event-id record)))
-    (source-anchor (cat "anchor:" (source-anchor-id record)))
-    (competency-question (cat "urn:cartulary:cq:" (quri:url-encode (competency-question-cq-code record))))
-    (t (cat "urn:cartulary:" (record-wire-name record) ":"
-            (quri:url-encode (record-sort-key record))))))
-
-(defun record-graph (record cluster)
-  (typecase record
-    ((or cluster competency-question) +meta+)
-    (entity (main-graph cluster))
-    ((or fact justification event) (prov-graph (cluster-id cluster)))
-    (t (work-graph (cluster-id cluster)))))
-
-(defun field-predicate (class field)
-  (let ((key (field-wire-key field)))
-    (cond ((and (eq class 'entity) (string= key "canonical_name")) "http://www.w3.org/2000/01/rdf-schema#label")
-          ((and (eq class 'entity) (string= key "aliases")) "http://www.w3.org/2004/02/skos/core#altLabel")
-          ((and (eq class 'entity) (string= key "type")) (rdf "type"))
-          (t (cy (or (cdr (assoc key '(("source_ref" . "source") ("anchor_ids" . "anchor")
-                                        ("is_stub" . "stub")) :test #'equal))
-                     (camel-name key)))))))
-
-(defun special-field-p (class key)
-  (and (eq class 'fact) (member key '("subject" "predicate" "object") :test #'equal)))
-
-(defun encode-scalar-term (kind value pred id)
-  (cond ((equal pred (rdf "type")) (cat "urn:cartulary:t:" id "#" value))
-        ((eq kind :qid) (entity-iri value))
-        ((equal pred (cy "anchor")) (cat "anchor:" value))
-        ((equal pred (cy "factId")) (cat "fact:" value))
-        ((eq kind :integer) (literal (princ-to-string value) (xsd "integer")))
-        ((eq kind :boolean) (literal (if value "true" "false") (xsd "boolean")))
-        ((member kind '(:json :weights)) (literal (json-string value) (cy "json")))
-        ((member kind '(:unit-interval :number))
-         (literal (json-string value) (xsd (if (integerp value) "integer" "double"))))
-        (t (literal value))))
-
 (defun strip-prefix (prefix string)
   (unless (and (stringp string) (alexandria:starts-with-subseq prefix string))
     (error "Expected ~S IRI, got ~S" prefix string))
@@ -69,60 +15,6 @@
            (if (equal (third term) (xsd "double")) (coerce value 'double-float) value)))
         ((eq kind :boolean) (member (second term) '("true" "1") :test #'string=))
         (t (second term))))
-
-(defun object-term (ref)
-  (if (entity-object-p ref)
-      (entity-iri (object-qid ref))
-      (let ((val (object-literal-value ref)) (type (object-literal-datatype ref)))
-        (literal (if (and (stringp val) (not (eq type :json))) val (json-string val))
-                 (case type
-                   (:json (cy "json"))
-                   ((:integer :decimal :boolean :date) (xsd (vocab-string type)))
-                   (t (unless (stringp val) (cy "json"))))))))
-
-(defun fact-spo (fact)
-  (list (entity-iri (fact-subject fact)) (predicate-iri (fact-predicate fact))
-        (object-term (fact-object fact))))
-
-(defun record-quads (record cluster)
-  (let* ((id (and cluster (cluster-id cluster))) (g (record-graph record cluster))
-         (s (resource record id)) (spec (record-spec-for record)) (class (record-spec-name spec))
-         (quads nil))
-    (flet ((emit (p o &optional (graph g)) (push (list graph s p o) quads)))
-      ;; cy:metaKind identifies entity descriptions even for untyped stubs.
-      (unless (eq class 'entity) (emit (rdf "type") (class-iri class)))
-      (when (eq class 'cluster) (emit (cy "layerKind") (literal (vocab-string (cluster-layer-kind record)))))
-      (dolist (field (record-spec-fields spec))
-        (let* ((key (field-wire-key field)) (kind (field-kind field))
-               (value (slot-value record (field-slot field)))
-               (pred (field-predicate class field)))
-          (unless (or (special-field-p class key)
-                      (and (eq class 'entity) (member key '("qid" "slug" "cluster") :test #'equal)))
-            (let ((wire (encode-field-value kind value)))
-              (cond ((and (consp kind) (eq :list (first kind)))
-                     (loop for item across wire do (emit pred (encode-scalar-term (second kind) item pred id)))
-                     ;; RDF properties are sets. Preserve array order and duplicates for exact restore.
-                     (when (> (length wire) 1)
-                       (emit (cy (cat "order-" key)) (literal (json-string wire) (cy "json"))
-                             (if (eq class 'entity) (work-graph id) g))))
-                    ((not (json-null-p wire)) (emit pred (encode-scalar-term kind wire pred id))))))))
-      (when (eq class 'fact)
-        (let ((spo (fact-spo record)))
-          (emit (rdf "reifies") (cons :triple spo))
-          ;; RDF canonicalization can merge distinct wire literals (e.g. explicit
-          ;; :string vs unspecified, decimal lexical forms, JSON false vs null).
-          (when (literal-object-p (fact-object record))
-            (emit (cy "objectForm") (literal (json-string (encode-field-value :object-ref (fact-object record)))
-                                             (cy "json"))))
-          (when (member (fact-status record) '(:active :disputed))
-            (push (cons (main-graph cluster) spo) quads)))))
-    quads))
-
-(defun quad-set (records cluster)
-  (let ((table (make-hash-table :test 'equal)))
-    (dolist (record records table)
-      (dolist (quad (record-quads record cluster))
-        (setf (gethash quad table) t)))))
 
 (defun property-values (properties pred) (gethash pred properties))
 (defun first-object (properties pred) (first (property-values properties pred)))
@@ -183,34 +75,3 @@
                append (list (alexandria:make-keyword slot)
                             (stable-sort (remove-if-not (lambda (r) (typep r type)) records)
                                          #'string< :key #'record-sort-key)))))
-
-(defun spo-less-p (a b)
-  (loop for x in a for y in b
-        for left = (term-text x) for right = (term-text y)
-        unless (string= left right) return (string< left right)))
-
-(defun turtle-prefix-p (name)
-  (and (stringp name) (plusp (length name)) (pn-base-p (char name 0))
-       (not (eql #\. (char name (1- (length name))))) (every #'blank-char-p name)))
-
-(defun snapshot->trig (snapshot stream)
-  "Write main, provenance, workflow, then this cluster's restore metadata."
-  (let* ((cluster (snapshot-cluster snapshot)) (id (cluster-id cluster))
-         (ns (cat (entity-iri id) "#"))
-         (requested (cluster-prefix cluster))
-         (prefix (if (turtle-prefix-p requested) requested "e"))
-         (quads (alexandria:hash-table-keys
-                 (quad-set (cons cluster (snapshot-records snapshot)) cluster))))
-    (format stream "@prefix ~A: <~A> .~%~%" prefix ns)
-    (dolist (graph (list (main-graph cluster) (prov-graph id) (work-graph id) +meta+))
-      (let ((triples (loop for (g . spo) in quads when (equal g graph) collect spo)))
-        (when triples
-          (format stream "<~A> {~%" graph)
-          (dolist (spo (sort triples #'spo-less-p))
-            (write-string "  " stream)
-            (write-spo spo stream prefix ns))
-          (write-line "}" stream))))
-    snapshot))
-
-(defmethod write-snapshot ((format (eql :trig)) snapshot stream)
-  (snapshot->trig snapshot stream))
