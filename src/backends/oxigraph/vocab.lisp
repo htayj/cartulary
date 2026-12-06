@@ -8,20 +8,6 @@
     (error "Invalid Unicode scalar U+~X" n))
   (code-char n))
 
-(defun pn-base-p (c)
-  (and c (let ((n (char-code c)))
-           (or (<= 65 n 90) (<= 97 n 122) (<= #xc0 n #xd6) (<= #xd8 n #xf6)
-               (<= #xf8 n #x2ff) (<= #x370 n #x37d) (<= #x37f n #x1fff)
-               (<= #x200c n #x200d) (<= #x2070 n #x218f) (<= #x2c00 n #x2fef)
-               (<= #x3001 n #xd7ff) (<= #xf900 n #xfdcf) (<= #xfdf0 n #xfffd)
-               (<= #x10000 n #xeffff)))))
-
-(defun blank-char-p (c &optional first)
-  (and c (or (pn-base-p c) (char= c #\_) (char<= #\0 c #\9)
-             (and (not first)
-                  (or (find c "-.") (= (char-code c) #xb7)
-                      (<= #x300 (char-code c) #x36f) (<= #x203f (char-code c) #x2040))))))
-
 ;; RFC 5646 language, extlang, script, region, variants, extensions, and
 ;; private-use (including the grandfathered tags), with RDF 1.2 base direction.
 (defparameter +lang-tag+
