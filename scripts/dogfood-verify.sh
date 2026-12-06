@@ -176,7 +176,7 @@ synth_negatives() {
     reject "$rev2" general tell "$freehand" 422 freehand-target-noun
     # apply_derivation checks revision mutability before resolving the source.
     reject "$rev1" synthesize apply_derivation "$(jq -c --arg id "$rev1" '.synth_cluster=$id' <<< "$borrow")" \
-        422 revision-immutable
+        409 revision-immutable
 }
 
 diff_check() {
