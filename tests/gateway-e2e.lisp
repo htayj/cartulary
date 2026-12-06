@@ -304,3 +304,130 @@
                 (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
            (unwind-protect (run-catalog-mcp-workflow) (gw:stop-server server)))
       (backend-close backend))))
+
+(fiveam:test synthesis-and-design-tool-visibility
+  (with-wire-server ()
+    (flet ((names (mode)
+             (map 'list (lambda (tool) (gethash "name" tool))
+                  (wire-path (wire-request (format nil "/mcp?mode=~A" mode)
+                                           :body (rpc-request "tools/list"))
+                             "result" "tools"))))
+      (let ((synthesis (names "synthesize")) (design (names "design")))
+        (dolist (write '("record_alignment" "apply_derivation" "reweight_synthesis_profile"))
+          (fiveam:is (member write synthesis :test #'equal))
+          (fiveam:is (not (member write design :test #'equal))))
+        (fiveam:is (member "diff_synthesis" synthesis :test #'equal))
+        (fiveam:is (member "diff_synthesis" design :test #'equal))
+        (fiveam:is (member "tell" design :test #'equal))
+        (fiveam:is (not (member "tell" synthesis :test #'equal)))
+        (fiveam:is (not (member "define_type" synthesis :test #'equal)))))))
+
+(defun synthesis-mcp-tool (name arguments &key (mode "synthesize") (agent "planner") condition)
+  (let* ((reply (call-mcp name arguments :mode mode :agent agent))
+         (result (gethash "result" reply))
+         (content (gethash "structuredContent" result)))
+    (fiveam:is (eq (not (null condition)) (gethash "isError" result :absent)) "~A: ~A" name (json-string content))
+    (if condition
+        (fiveam:is (equal condition (wire-path content "error" "condition")))
+        (fiveam:is (null (output-errors name content)) "~A: ~A" name (json-string content)))
+    content))
+
+(defun check-design-mcp-diff (rev1 rev2)
+  (let ((request (json-string (rpc-request "tools/call"
+                               (json-object "name" "diff_synthesis" "arguments"
+                                            (json-object "rev_a" rev1 "rev_b" rev2))))))
+    (flet ((fetch ()
+             (dex:post (concatenate 'string *wire-url* "/mcp?mode=design")
+                       :content request :headers '(("Content-Type" . "application/json"))
+                       :proxy nil :keep-alive nil :force-binary t)))
+      (let* ((bytes (fetch))
+             (reply (parse-json (babel:octets-to-string bytes :encoding :utf-8)))
+             (result (gethash "result" reply))
+             (diff (gethash "structuredContent" result))
+             (impacted (gethash "impacted_design_entities" diff)))
+        (fiveam:is (equalp bytes (fetch)) "Identical MCP requests must return byte-identical JSON.")
+        (fiveam:is (null (gethash "isError" result :absent)) "~A" (json-string diff))
+        (fiveam:is (null (output-errors "diff_synthesis" diff)))
+        (fiveam:is (equal (json-string diff) (wire-path result "content" 0 "text")))
+        (fiveam:is (equalp #(0.8d0 0.2d0) (wire-path diff "profile_delta" "source/alpha")))
+        (fiveam:is (equalp #(0.2d0 0.8d0) (wire-path diff "profile_delta" "source/beta")))
+        (fiveam:is (equal "source/alpha#frame" (wire-path diff "demoted" 0 "source_entity")))
+        (fiveam:is (= 1 (length impacted)))
+        (fiveam:is (equal '("app/editor" "app/editor#viewport" "realizes" "synth/editor@rev1#frame" "active")
+                          (loop for key in '("cluster" "entity" "via" "target" "status")
+                                collect (wire-path impacted 0 key))))))))
+
+(defun run-synthesis-mcp-workflow ()
+  (let* ((created (synthesis-mcp-tool "create_cluster"
+                    (j "{'id':'synth/editor','layer_kind':'synthesis','description':'Editor components',
+                         'imports':['source/alpha','source/beta'],
+                         'profile':{'name':'alpha-first','source_weights':{'source/alpha':0.8,'source/beta':0.2}}}")))
+         (rev1 (wire-path created "cluster" "id"))
+         (alignment (json-object "synth_cluster" rev1 "left" "source/alpha#frame" "right" "source/beta#frame"
+                                 "alignment_rel" "partial-analog" "notes" "Both own a visible pane.")))
+    (fiveam:is (equal "synth/editor@rev1" rev1))
+    (let ((aligned (synthesis-mcp-tool "record_alignment" alignment :agent "aligner")))
+      (fiveam:is (= 1 (gethash "cleared_findings" aligned)))
+      (fiveam:is (zerop (gethash "remaining_unaligned_homonyms" aligned))))
+    (flet ((derive (rev operator sources rationale &rest fields)
+             (synthesis-mcp-tool "apply_derivation"
+                                 (apply #'json-object "synth_cluster" rev "operator" operator
+                                        "source_entities" sources "rationale" rationale fields))))
+      (let ((borrow (derive rev1 "borrow" #("source/alpha#frame") "Use the alpha frame."
+                            "target" (j "{'slug':'frame','canonical_name':'Editor frame','meta_kind':'concept'}"))))
+        (fiveam:is (equalp #("synth/editor@rev1#frame") (gethash "derived_entity_ids" borrow)))
+        (fiveam:is (equal "draft" (gethash "gate_status" borrow))))
+      (let ((merge (derive rev1 "merge" #("source/alpha#commands" "source/beta#encoder") "Combine dispatch stages."
+                           "target" (j "{'slug':'dispatch','canonical_name':'Dispatch','meta_kind':'concept'}")
+                           "added_invariants"
+                           (j "[{'slug':'dispatch-order','statement':'Encode before routing.',
+                                 'invariant_family':'dispatch-order','applies_to':['dispatch'],
+                                 'resolves':['source/alpha#route-order','source/beta#encode-order']}]"))))
+        (fiveam:is (equalp #("synth/editor@rev1#dispatch" "synth/editor@rev1#dispatch-order")
+                           (gethash "derived_entity_ids" merge)))
+        (fiveam:is (equalp #() (gethash "active_invariant_conflicts" merge)))
+        (fiveam:is (equal "draft" (gethash "gate_status" merge))))
+      (let ((drop (derive rev1 "drop" #("source/beta#frame") "Alpha already supplies the frame."
+                          "reason" "out-of-product-scope")))
+        (fiveam:is (equal "ready" (gethash "gate_status" drop))))
+      (let ((design (synthesis-mcp-tool "create_cluster"
+                      (json-object "id" "app/editor" "layer_kind" "app-design" "description" "Editor interface"
+                                   "imports" (vector rev1)) :mode "design" :agent "designer")))
+        (fiveam:is (equalp (vector rev1) (wire-path design "cluster" "imports"))))
+      (synthesis-mcp-tool "tell"
+        (j "{'cluster':'app/editor','source_ref':'design:viewport',
+             'entities':[{'slug':'viewport','canonical_name':'Viewport'},{'slug':'keyboard','canonical_name':'Keyboard'}],
+             'facts':[{'subject':'viewport','predicate':'realizes','object':{'entity':'synth/editor@rev1#frame'}},
+                      {'subject':'keyboard','predicate':'realizes','object':{'entity':'synth/editor@rev1#dispatch'}}]}")
+        :mode "design" :agent "designer")
+      (let* ((fork (synthesis-mcp-tool "reweight_synthesis_profile"
+                     (json-object "synth_cluster" rev1 "profile_name" "beta-first"
+                                  "source_weights" (j "{'source/alpha':0.2,'source/beta':0.8}")) :agent "reviewer"))
+             (rev2 (gethash "new_revision_id" fork))
+             (queue (gethash "stale_derivations_to_review" fork)))
+        (fiveam:is (equal "synth/editor@rev2" rev2))
+        (fiveam:is (= 1 (length queue)))
+        (fiveam:is (equalp #("source/alpha#frame") (wire-path queue 0 "source_entities")))
+        (synthesis-mcp-tool "record_alignment" alignment :condition "revision-immutable")
+        (derive rev2 "drop" #("source/alpha#frame") "Remove the alpha frame under the revised profile."
+                "reason" "out-of-product-scope" "supersedes" (wire-path queue 0 "derivation_id"))
+        (check-design-mcp-diff rev1 rev2)))
+    (let ((events (wire-path (wire-request "/api/review-feed" :method :get) "events")))
+      (loop for (kind actor) in '(("alignment-recorded" "aligner") ("derivation-applied" "planner")
+                                  ("profile-reweighted" "reviewer"))
+            for event = (find kind events :test #'equal :key (lambda (e) (gethash "kind" e)))
+            do (fiveam:is (and event (equal actor (gethash "actor" event))) "Actor for ~A" kind)))))
+
+(fiveam:test synthesis-revisions-and-design-impact-over-mcp
+  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
+         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+    (unwind-protect
+         (progn
+           (seed-source backend "source/alpha" '(("frame" :concept) ("commands" :concept) ("route-order" :invariant))
+                        (invariant-facts "route-order" :dispatch-order "commands"))
+           (seed-source backend "source/beta" '(("frame" :concept) ("encoder" :concept) ("encode-order" :invariant))
+                        (invariant-facts "encode-order" :dispatch-order "encoder"))
+           (let* ((server (gw:start-server :port 0 :context kb :backend backend))
+                  (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
+             (unwind-protect (run-synthesis-mcp-workflow) (gw:stop-server server))))
+      (backend-close backend))))
