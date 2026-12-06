@@ -35,6 +35,10 @@
   (setf (hunchentoot:return-code*) status)
   (json-string (json-object "error" (json-object "message" message))))
 
+(defun redirect-to-ui ()
+  (setf (hunchentoot:header-out :cache-control) "no-store")
+  (hunchentoot:redirect "/ui" :code 302))
+
 (defmacro with-method (method &body body)
   `(if (eq (hunchentoot:request-method*) ,method)
        (progn ,@body)
@@ -42,7 +46,9 @@
               (http-error-body 405 "Method not allowed"))))
 
 (defun route-request (path)
-  (cond ((equal path "/mcp") (with-method :post (serve-rpc #'mcp-method :mcp-p t)))
+  (cond ((equal path "/") (with-method :get (redirect-to-ui)))
+        ((equal path "/ui") (with-method :get (serve-ui)))
+        ((equal path "/mcp") (with-method :post (serve-rpc #'mcp-method :mcp-p t)))
         ((equal path "/api/rpc") (with-method :post (serve-rpc #'rest-rpc-method)))
         ((alexandria:starts-with-subseq "/api/tools/" path)
          (with-method :post
