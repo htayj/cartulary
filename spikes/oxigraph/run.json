@@ -1,0 +1,535 @@
+{
+  "host": {
+    "kernel": "7.3.0",
+    "load_before": [
+      9.59423828125,
+      11.81591796875,
+      10.37353515625
+    ],
+    "load_after": [
+      10.57421875,
+      11.876953125,
+      10.4326171875
+    ]
+  },
+  "oxigraph": "oxigraph 0.5.11",
+  "sbcl": "SBCL 2.6.8",
+  "checks": {
+    "restored_quads": 2,
+    "winner_quads": 7,
+    "stale_added": 0,
+    "stale_deleted": 0,
+    "stale_dataset_sha256": "1f19a039c2098b0dcdeafdd1ee15139df334d091b8efe15444ccf8136802a4e3",
+    "vector_bytes": 1536,
+    "vector_quads": 3,
+    "review_quads": 5
+  },
+  "wire": {
+    "insert_fact": {
+      "method": "POST",
+      "path": "/update",
+      "headers": {
+        "Content-Type": "application/sparql-update"
+      },
+      "request": "PREFIX cy: <urn:cartulary:v:>\nPREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\nINSERT DATA {\nGRAPH <urn:cluster:general:test> { <urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> . }\nGRAPH <urn:cluster-prov:test> { <fact:00000000-0000-4000-8000-000000000001> rdf:reifies <<( <urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> )>> . }\n}",
+      "status": 204,
+      "content_type": null,
+      "body": ""
+    },
+    "select_fact": {
+      "method": "POST",
+      "path": "/query",
+      "headers": {
+        "Content-Type": "application/sparql-query",
+        "Accept": "application/sparql-results+json"
+      },
+      "request": "SELECT ?g ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } }",
+      "status": 200,
+      "content_type": "application/sparql-results+json",
+      "body": "{\"head\":{\"vars\":[\"g\",\"s\",\"p\",\"o\"]},\"results\":{\"bindings\":[{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster-prov:test\"},\"s\":{\"type\":\"uri\",\"value\":\"fact:00000000-0000-4000-8000-000000000001\"},\"p\":{\"type\":\"uri\",\"value\":\"http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies\"},\"o\":{\"type\":\"triple\",\"value\":{\"subject\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#alpha\"},\"predicate\":{\"type\":\"uri\",\"value\":\"urn:cartulary:p:relates\"},\"object\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#beta\"}}}},{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster:general:test\"},\"s\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#alpha\"},\"p\":{\"type\":\"uri\",\"value\":\"urn:cartulary:p:relates\"},\"o\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#beta\"}}]}}"
+    },
+    "trig": {
+      "method": "GET",
+      "path": "/store",
+      "headers": {
+        "Accept": "application/trig"
+      },
+      "request": null,
+      "status": 200,
+      "content_type": "application/trig",
+      "body": "<urn:cluster-prov:test> {\n\t<fact:00000000-0000-4000-8000-000000000001> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> )>> .\n}\n<urn:cluster:general:test> {\n\t<urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> .\n}\n"
+    },
+    "reload": {
+      "method": "POST",
+      "path": "/store",
+      "headers": {
+        "Content-Type": "application/trig"
+      },
+      "request": "<urn:cluster-prov:test> {\n\t<fact:00000000-0000-4000-8000-000000000001> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> )>> .\n}\n<urn:cluster:general:test> {\n\t<urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> .\n}\n",
+      "status": 204,
+      "content_type": null,
+      "body": ""
+    },
+    "reload_select": {
+      "method": "POST",
+      "path": "/query",
+      "headers": {
+        "Content-Type": "application/sparql-query",
+        "Accept": "application/sparql-results+json"
+      },
+      "request": "SELECT ?g ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } }",
+      "status": 200,
+      "content_type": "application/sparql-results+json",
+      "body": "{\"head\":{\"vars\":[\"g\",\"s\",\"p\",\"o\"]},\"results\":{\"bindings\":[{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster-prov:test\"},\"s\":{\"type\":\"uri\",\"value\":\"fact:00000000-0000-4000-8000-000000000001\"},\"p\":{\"type\":\"uri\",\"value\":\"http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies\"},\"o\":{\"type\":\"triple\",\"value\":{\"subject\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#alpha\"},\"predicate\":{\"type\":\"uri\",\"value\":\"urn:cartulary:p:relates\"},\"object\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#beta\"}}}},{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster:general:test\"},\"s\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#alpha\"},\"p\":{\"type\":\"uri\",\"value\":\"urn:cartulary:p:relates\"},\"o\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#beta\"}}]}}"
+    },
+    "matching": {
+      "method": "POST",
+      "path": "/update",
+      "headers": {
+        "Content-Type": "application/sparql-update"
+      },
+      "request": "PREFIX cy: <urn:cartulary:v:>\nPREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\nDELETE {\nGRAPH <urn:cluster:general:test> { <urn:cartulary:e:test#alpha> cy:marker \"initial\" . }\nGRAPH <urn:cluster-prov:test> { <urn:cartulary:e:test#alpha> cy:marker \"initial\" . }\nGRAPH <urn:cluster-work:test> { <urn:cartulary:e:test#alpha> cy:marker \"initial\" . }\nGRAPH <urn:cartulary:meta> { <urn:cartulary:cluster:test> cy:version ?v ; cy:lastCommit ?previous . }\n}\nINSERT {\nGRAPH <urn:cluster:general:test> { <urn:cartulary:e:test#alpha> cy:marker \"winner\" . }\nGRAPH <urn:cluster-prov:test> { <urn:cartulary:e:test#alpha> cy:marker \"winner\" . }\nGRAPH <urn:cluster-work:test> { <urn:cartulary:e:test#alpha> cy:marker \"winner\" . }\nGRAPH <urn:cartulary:meta> { <urn:cartulary:cluster:test> cy:version 8 ; cy:lastCommit \"winner\" . }\n}\nWHERE { GRAPH <urn:cartulary:meta> { <urn:cartulary:cluster:test> cy:version ?v ; cy:lastCommit ?previous . FILTER(?v = 7) } }",
+      "status": 204,
+      "content_type": null,
+      "body": ""
+    },
+    "ask_winner": {
+      "method": "POST",
+      "path": "/query",
+      "headers": {
+        "Content-Type": "application/sparql-query",
+        "Accept": "application/sparql-results+json"
+      },
+      "request": "PREFIX cy: <urn:cartulary:v:>\nPREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\nASK {\nGRAPH <urn:cluster:general:test> { <urn:cartulary:e:test#alpha> cy:marker \"winner\" . }\nGRAPH <urn:cluster-prov:test> { <urn:cartulary:e:test#alpha> cy:marker \"winner\" . }\nGRAPH <urn:cluster-work:test> { <urn:cartulary:e:test#alpha> cy:marker \"winner\" . }\nGRAPH <urn:cartulary:meta> { <urn:cartulary:cluster:test> cy:version 8 ; cy:lastCommit \"winner\" . }\n}",
+      "status": 200,
+      "content_type": "application/sparql-results+json",
+      "body": "{\"head\":{},\"boolean\":true}"
+    },
+    "stale": {
+      "method": "POST",
+      "path": "/update",
+      "headers": {
+        "Content-Type": "application/sparql-update"
+      },
+      "request": "PREFIX cy: <urn:cartulary:v:>\nPREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\nDELETE {\nGRAPH <urn:cluster:general:test> { <urn:cartulary:e:test#alpha> cy:marker \"winner\" . }\nGRAPH <urn:cluster-prov:test> { <urn:cartulary:e:test#alpha> cy:marker \"winner\" . }\nGRAPH <urn:cluster-work:test> { <urn:cartulary:e:test#alpha> cy:marker \"winner\" . }\nGRAPH <urn:cartulary:meta> { <urn:cartulary:cluster:test> cy:version ?v ; cy:lastCommit ?previous . }\n}\nINSERT {\nGRAPH <urn:cluster:general:test> { <urn:cartulary:e:test#alpha> cy:marker \"stale\" . }\nGRAPH <urn:cluster-prov:test> { <urn:cartulary:e:test#alpha> cy:marker \"stale\" . }\nGRAPH <urn:cluster-work:test> { <urn:cartulary:e:test#alpha> cy:marker \"stale\" . }\nGRAPH <urn:cartulary:meta> { <urn:cartulary:cluster:test> cy:version 8 ; cy:lastCommit \"stale\" . }\n}\nWHERE { GRAPH <urn:cartulary:meta> { <urn:cartulary:cluster:test> cy:version ?v ; cy:lastCommit ?previous . FILTER(?v = 7) } }",
+      "status": 204,
+      "content_type": null,
+      "body": ""
+    },
+    "ask_stale": {
+      "method": "POST",
+      "path": "/query",
+      "headers": {
+        "Content-Type": "application/sparql-query",
+        "Accept": "application/sparql-results+json"
+      },
+      "request": "PREFIX cy: <urn:cartulary:v:>\nPREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\nASK { GRAPH <urn:cartulary:meta> { <urn:cartulary:cluster:test> cy:lastCommit \"stale\" } }",
+      "status": 200,
+      "content_type": "application/sparql-results+json",
+      "body": "{\"head\":{},\"boolean\":false}"
+    },
+    "vector_details": {
+      "method": "POST",
+      "path": "/query",
+      "headers": {
+        "Content-Type": "application/sparql-query",
+        "Accept": "application/sparql-results+json"
+      },
+      "request": "PREFIX cy: <urn:cartulary:v:>\nPREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\nSELECT (DATATYPE(?v) AS ?dt) (STRLEN(STR(?v)) AS ?chars) (SUBSTR(STR(?v), 1, 16) AS ?prefix) WHERE { GRAPH <urn:cluster-vec:test> { <urn:cartulary:e:test#alpha> cy:embedding ?v } }",
+      "status": 200,
+      "content_type": "application/sparql-results+json",
+      "body": "{\"head\":{\"vars\":[\"dt\",\"chars\",\"prefix\"]},\"results\":{\"bindings\":[{\"dt\":{\"type\":\"uri\",\"value\":\"urn:cartulary:v:f32vec\"},\"chars\":{\"type\":\"literal\",\"value\":\"2048\",\"datatype\":\"http://www.w3.org/2001/XMLSchema#integer\"},\"prefix\":{\"type\":\"literal\",\"value\":\"AAAAAKuqKjurqqo7\"}}]}}"
+    },
+    "graph_urn:cluster:general:test": {
+      "method": "GET",
+      "path": "/store?graph=urn:cluster:general:test",
+      "headers": {
+        "Accept": "application/n-quads"
+      },
+      "request": null,
+      "status": 200,
+      "content_type": "application/n-quads",
+      "body": "<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" .\n<urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> .\n"
+    },
+    "graph_urn:cluster-prov:test": {
+      "method": "GET",
+      "path": "/store?graph=urn:cluster-prov:test",
+      "headers": {
+        "Accept": "application/n-quads"
+      },
+      "request": null,
+      "status": 200,
+      "content_type": "application/n-quads",
+      "body": "<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" .\n<fact:00000000-0000-4000-8000-000000000001> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> )>> .\n"
+    },
+    "graph_urn:cluster-work:test": {
+      "method": "GET",
+      "path": "/store?graph=urn:cluster-work:test",
+      "headers": {
+        "Accept": "application/n-quads"
+      },
+      "request": null,
+      "status": 200,
+      "content_type": "application/n-quads",
+      "body": "<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" .\n"
+    },
+    "reload_review": {
+      "method": "POST",
+      "path": "/store",
+      "headers": {
+        "Content-Type": "application/trig"
+      },
+      "request": "<urn:cluster:general:test> {\n<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" .\n<urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> .\n}\n<urn:cluster-prov:test> {\n<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" .\n<fact:00000000-0000-4000-8000-000000000001> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> )>> .\n}\n<urn:cluster-work:test> {\n<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" .\n}\n",
+      "status": 204,
+      "content_type": null,
+      "body": ""
+    },
+    "reload_review_select": {
+      "method": "POST",
+      "path": "/query",
+      "headers": {
+        "Content-Type": "application/sparql-query",
+        "Accept": "application/sparql-results+json"
+      },
+      "request": "SELECT ?g ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } }",
+      "status": 200,
+      "content_type": "application/sparql-results+json",
+      "body": "{\"head\":{\"vars\":[\"g\",\"s\",\"p\",\"o\"]},\"results\":{\"bindings\":[{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster-prov:test\"},\"s\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#alpha\"},\"p\":{\"type\":\"uri\",\"value\":\"urn:cartulary:v:marker\"},\"o\":{\"type\":\"literal\",\"value\":\"winner\"}},{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster-prov:test\"},\"s\":{\"type\":\"uri\",\"value\":\"fact:00000000-0000-4000-8000-000000000001\"},\"p\":{\"type\":\"uri\",\"value\":\"http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies\"},\"o\":{\"type\":\"triple\",\"value\":{\"subject\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#alpha\"},\"predicate\":{\"type\":\"uri\",\"value\":\"urn:cartulary:p:relates\"},\"object\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#beta\"}}}},{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster:general:test\"},\"s\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#alpha\"},\"p\":{\"type\":\"uri\",\"value\":\"urn:cartulary:v:marker\"},\"o\":{\"type\":\"literal\",\"value\":\"winner\"}},{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster:general:test\"},\"s\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#alpha\"},\"p\":{\"type\":\"uri\",\"value\":\"urn:cartulary:p:relates\"},\"o\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#beta\"}},{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster-work:test\"},\"s\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#alpha\"},\"p\":{\"type\":\"uri\",\"value\":\"urn:cartulary:v:marker\"},\"o\":{\"type\":\"literal\",\"value\":\"winner\"}}]}}"
+    },
+    "bench_300_json": {
+      "method": "POST",
+      "path": "/query",
+      "headers": {
+        "Content-Type": "application/sparql-query",
+        "Accept": "application/sparql-results+json"
+      },
+      "request": "SELECT ?g ?s ?p ?o WHERE { VALUES ?g { <urn:cluster:general:test> <urn:cluster-prov:test> <urn:cluster-work:test> <urn:cartulary:meta> } GRAPH ?g { ?s ?p ?o } }",
+      "status": 200,
+      "content_type": "application/sparql-results+json",
+      "body": "{\"head\":{\"vars\":[\"g\",\"s\",\"p\",\"o\"]},\"results\":{\"bindings\":[{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster:general:test\"},\"s\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#e92\"},\"p\":{\"type\":\"uri\",\"value\":\"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\"},\"o\":{\"type\":\"uri\",\"value\":\"urn:cartulary:t:test#concept\"}},{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster:general:test\"},\"s\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#e92\"},\"p\":{\"type\":\"uri\",\"value\":\"urn:cartulary:v:stub\"},\"o\":{\"type\":\"literal\",\"value\":\"false\",\"datatype\":\"http://www.w3.org/2001/XMLSchema#boole",
+      "total_bytes": 721908
+    },
+    "bench_300_nq": {
+      "method": "GET",
+      "path": "/store?graph=urn:cluster-prov:test",
+      "headers": {
+        "Accept": "application/n-quads"
+      },
+      "request": null,
+      "status": 200,
+      "content_type": "application/n-quads",
+      "body": "<fact:00000000-0000-0000-0000-0000000000d4> <urn:cartulary:v:assertedBy> \"spike\" .\n<fact:00000000-0000-0000-0000-0000000000d4> <urn:cartulary:v:status> \"active\" .\n<fact:00000000-0000-0000-0000-0000000000d4> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <urn:cartulary:e:test#e211> <http://www.w3.org/2000/01/rdf-schema#label> \"Entity 211\" )>> .\n<fact:00000000-0000-0000-0000-0000000000d4> <urn:cartulary:v:source> \"fixture\" .\n<fact:00000000-0000-0000-0000-000000000078> <urn:cartulary:v:assertedBy> \"spike\" .\n<fact:00000000-0000-0000-0000-",
+      "total_bytes": 130880
+    },
+    "bench_1000_json": {
+      "method": "POST",
+      "path": "/query",
+      "headers": {
+        "Content-Type": "application/sparql-query",
+        "Accept": "application/sparql-results+json"
+      },
+      "request": "SELECT ?g ?s ?p ?o WHERE { VALUES ?g { <urn:cluster:general:test> <urn:cluster-prov:test> <urn:cluster-work:test> <urn:cartulary:meta> } GRAPH ?g { ?s ?p ?o } }",
+      "status": 200,
+      "content_type": "application/sparql-results+json",
+      "body": "{\"head\":{\"vars\":[\"g\",\"s\",\"p\",\"o\"]},\"results\":{\"bindings\":[{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster:general:test\"},\"s\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#e92\"},\"p\":{\"type\":\"uri\",\"value\":\"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\"},\"o\":{\"type\":\"uri\",\"value\":\"urn:cartulary:t:test#concept\"}},{\"g\":{\"type\":\"uri\",\"value\":\"urn:cluster:general:test\"},\"s\":{\"type\":\"uri\",\"value\":\"urn:cartulary:e:test#e92\"},\"p\":{\"type\":\"uri\",\"value\":\"http://www.w3.org/2000/01/rdf-schema#label\"},\"o\":{\"type\":\"literal\",\"value\":\"Entity 92\"}},{\"g\":{\"type\":\"uri\",\"va",
+      "total_bytes": 1318538
+    },
+    "bench_1000_nq": {
+      "method": "GET",
+      "path": "/store?graph=urn:cluster-prov:test",
+      "headers": {
+        "Accept": "application/n-quads"
+      },
+      "request": null,
+      "status": 200,
+      "content_type": "application/n-quads",
+      "body": "<fact:00000000-0000-0000-0000-0000000001e0> <urn:cartulary:v:status> \"active\" .\n<fact:00000000-0000-0000-0000-0000000001e0> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <urn:cartulary:e:test#e479> <http://www.w3.org/2000/01/rdf-schema#label> \"Entity 479\" )>> .\n<fact:00000000-0000-0000-0000-0000000003a3> <urn:cartulary:v:status> \"active\" .\n<fact:00000000-0000-0000-0000-0000000003a3> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <urn:cartulary:e:test#e930> <http://www.w3.org/2000/01/rdf-schema#label> \"Entity 930\" )>> .\n<fac",
+      "total_bytes": 272780
+    },
+    "before_stale": {
+      "method": "GET",
+      "path": "/store",
+      "headers": {
+        "Accept": "application/n-quads"
+      },
+      "request": null,
+      "status": 200,
+      "content_type": "application/n-quads",
+      "body": "<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" <urn:cluster-prov:test> .\n<fact:00000000-0000-4000-8000-000000000001> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> )>> <urn:cluster-prov:test> .\n<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" <urn:cluster:general:test> .\n<urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> <urn:cluster:general:test> .\n<urn:cartulary:cluster:test> <urn:cartulary:v:lastCommit> \"winner\" <urn:cartulary:meta> .\n<urn:cartulary:cluster:test> <urn:cartulary:v:version> \"8\"^^<http://www.w3.org/2001/XMLSchema#integer> <urn:cartulary:meta> .\n<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" <urn:cluster-work:test> .\n"
+    },
+    "after_stale": {
+      "method": "GET",
+      "path": "/store",
+      "headers": {
+        "Accept": "application/n-quads"
+      },
+      "request": null,
+      "status": 200,
+      "content_type": "application/n-quads",
+      "body": "<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" <urn:cluster-prov:test> .\n<fact:00000000-0000-4000-8000-000000000001> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> )>> <urn:cluster-prov:test> .\n<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" <urn:cluster:general:test> .\n<urn:cartulary:e:test#alpha> <urn:cartulary:p:relates> <urn:cartulary:e:test#beta> <urn:cluster:general:test> .\n<urn:cartulary:cluster:test> <urn:cartulary:v:lastCommit> \"winner\" <urn:cartulary:meta> .\n<urn:cartulary:cluster:test> <urn:cartulary:v:version> \"8\"^^<http://www.w3.org/2001/XMLSchema#integer> <urn:cartulary:meta> .\n<urn:cartulary:e:test#alpha> <urn:cartulary:v:marker> \"winner\" <urn:cluster-work:test> .\n"
+    },
+    "insert_vector": {
+      "method": "POST",
+      "path": "/update",
+      "headers": {
+        "Content-Type": "application/sparql-update"
+      },
+      "request": "PREFIX cy: <urn:cartulary:v:>\nPREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\nINSERT DATA { GRAPH <urn:cluster-vec:test> { <urn:cartulary:e:test#alpha> cy:embedding \"AAAAAKuqKjurqqo7AAAAPKuqKjxVVVU8AACAPFVVlTyrqqo8AADAPFVV1Tyrquo8AAAAPauqCj1VVRU9AAAgPauqKj1VVTU9AABAPauqSj1VVVU9AABgPauqaj1VVXU9AACAPVVVhT2rqoo9AACQPVVVlT2rqpo9AACgPVVVpT2rqqo9AACwPVVVtT2rqro9AADAPVVVxT2rqso9AADQPVVV1T2rqto9AADgPVVV5T2rquo9AADwPVVV9T2rqvo9AAAAPquqAj5VVQU+AAAIPquqCj5VVQ0+AAAQPquqEj5VVRU+AAAYPquqGj5VVR0+AAAgPquqIj5VVSU+AAAoPquqKj5VVS0+AAAwPquqMj5VVTU+AAA4PquqOj5VVT0+AABAPquqQj5VVUU+AABIPquqSj5VVU0+AABQPquqUj5VVVU+AABYPquqWj5VVV0+AABgPquqYj5VVWU+AABoPquqaj5VVW0+AABwPquqcj5VVXU+AAB4Pquqej5VVX0+AACAPlVVgT6rqoI+AACEPlVVhT6rqoY+AACIPlVViT6rqoo+AACMPlVVjT6rqo4+AACQPlVVkT6rqpI+AACUPlVVlT6rqpY+AACYPlVVmT6rqpo+AACcPlVVnT6rqp4+AACgPlVVoT6rqqI+AACkPlVVpT6rqqY+AACoPlVVqT6rqqo+AACsPlVVrT6rqq4+AACwPlVVsT6rqrI+AAC0PlVVtT6rqrY+AAC4PlVVuT6rqro+AAC8PlVVvT6rqr4+AADAPlVVwT6rqsI+AADEPlVVxT6rqsY+AADIPlVVyT6rqso+AADMPlVVzT6rqs4+AADQPlVV0T6rqtI+AADUPlVV1T6rqtY+AADYPlVV2T6rqto+AADcPlVV3T6rqt4+AADgPlVV4T6rquI+AADkPlVV5T6rquY+AADoPlVV6T6rquo+AADsPlVV7T6rqu4+AADwPlVV8T6rqvI+AAD0PlVV9T6rqvY+AAD4PlVV+T6rqvo+AAD8PlVV/T6rqv4+AAAAP6uqAD9VVQE/AAACP6uqAj9VVQM/AAAEP6uqBD9VVQU/AAAGP6uqBj9VVQc/AAAIP6uqCD9VVQk/AAAKP6uqCj9VVQs/AAAMP6uqDD9VVQ0/AAAOP6uqDj9VVQ8/AAAQP6uqED9VVRE/AAASP6uqEj9VVRM/AAAUP6uqFD9VVRU/AAAWP6uqFj9VVRc/AAAYP6uqGD9VVRk/AAAaP6uqGj9VVRs/AAAcP6uqHD9VVR0/AAAeP6uqHj9VVR8/AAAgP6uqID9VVSE/AAAiP6uqIj9VVSM/AAAkP6uqJD9VVSU/AAAmP6uqJj9VVSc/AAAoP6uqKD9VVSk/AAAqP6uqKj9VVSs/AAAsP6uqLD9VVS0/AAAuP6uqLj9VVS8/AAAwP6uqMD9VVTE/AAAyP6uqMj9VVTM/AAA0P6uqND9VVTU/AAA2P6uqNj9VVTc/AAA4P6uqOD9VVTk/AAA6P6uqOj9VVTs/AAA8P6uqPD9VVT0/AAA+P6uqPj9VVT8/AABAP6uqQD9VVUE/AABCP6uqQj9VVUM/AABEP6uqRD9VVUU/AABGP6uqRj9VVUc/AABIP6uqSD9VVUk/AABKP6uqSj9VVUs/AABMP6uqTD9VVU0/AABOP6uqTj9VVU8/AABQP6uqUD9VVVE/AABSP6uqUj9VVVM/AABUP6uqVD9VVVU/AABWP6uqVj9VVVc/AABYP6uqWD9VVVk/AABaP6uqWj9VVVs/AABcP6uqXD9VVV0/AABeP6uqXj9VVV8/AABgP6uqYD9VVWE/AABiP6uqYj9VVWM/AABkP6uqZD9VVWU/AABmP6uqZj9VVWc/AABoP6uqaD9VVWk/AABqP6uqaj9VVWs/AABsP6uqbD9VVW0/AABuP6uqbj9VVW8/AABwP6uqcD9VVXE/AAByP6uqcj9VVXM/AAB0P6uqdD9VVXU/AAB2P6uqdj9VVXc/AAB4P6uqeD9VVXk/AAB6P6uqej9VVXs/AAB8P6uqfD9VVX0/AAB+P6uqfj9VVX8/\"^^cy:f32vec ; cy:embeddingModel \"spike\" ; cy:textHash \"abc\" . } }",
+      "status": 204,
+      "content_type": null,
+      "body": ""
+    }
+  },
+  "benchmarks": [
+    {
+      "entities": 300,
+      "graph_counts": {
+        "urn:cluster:general:test": 1200,
+        "urn:cluster-prov:test": 1200,
+        "urn:cluster-work:test": 600,
+        "urn:cartulary:meta": 1
+      },
+      "samples_ms": {
+        "JSON": [
+          41.818789,
+          40.392508,
+          52.474891,
+          55.864333,
+          154.288131,
+          52.254882,
+          48.920541,
+          44.030978,
+          55.782833,
+          47.408949,
+          51.638246,
+          49.555177,
+          39.442382,
+          39.983839,
+          36.474339,
+          37.559423,
+          34.757009,
+          36.974596,
+          39.374943,
+          39.665121,
+          37.255704,
+          42.247118,
+          37.034486,
+          38.761476,
+          44.184026,
+          38.733697,
+          41.73114,
+          36.648007,
+          34.943258,
+          39.774711,
+          39.305213,
+          41.890009,
+          41.254272,
+          36.819607,
+          36.081851,
+          34.778598,
+          36.059751,
+          36.090981,
+          42.450846,
+          36.640568,
+          35.123737,
+          44.831743,
+          40.051298,
+          49.579726,
+          36.455949,
+          37.454683,
+          33.923432,
+          35.037737,
+          45.707518,
+          36.384219
+        ],
+        "NQ": [
+          22.031169,
+          22.816144,
+          22.682305,
+          29.832176,
+          26.416205,
+          23.386441,
+          26.647353,
+          24.090777,
+          26.717123,
+          29.08026,
+          23.736399,
+          21.72901,
+          19.687951,
+          24.164067,
+          20.612886,
+          24.077287,
+          23.6521,
+          23.55752,
+          28.005356,
+          23.62245,
+          19.98551,
+          25.921648,
+          20.636887,
+          23.61841,
+          21.78975,
+          20.920955,
+          25.771428,
+          19.923711,
+          24.978512,
+          20.466597,
+          23.837018,
+          20.974315,
+          25.824867,
+          20.535867,
+          22.967953,
+          24.181937,
+          26.299965,
+          28.134854,
+          25.672798,
+          22.112078,
+          21.617331,
+          22.647965,
+          24.598564,
+          23.420481,
+          21.993769,
+          22.894483,
+          20.935475,
+          21.141504,
+          21.688921,
+          19.9101
+        ]
+      },
+      "summary_ms": {
+        "JSON": {
+          "median": 39.553751500000004,
+          "p95": 55.782833
+        },
+        "NQ": {
+          "median": 23.403461,
+          "p95": 28.134854
+        }
+      }
+    },
+    {
+      "entities": 1000,
+      "graph_counts": {
+        "urn:cluster:general:test": 2000,
+        "urn:cluster-prov:test": 2000,
+        "urn:cluster-work:test": 1000,
+        "urn:cartulary:meta": 1
+      },
+      "samples_ms": {
+        "JSON": [
+          75.878481,
+          78.942064,
+          73.310394,
+          79.60674,
+          79.305702,
+          75.589242,
+          67.0023,
+          60.497735,
+          74.042501,
+          82.383195,
+          71.245206,
+          61.884148,
+          66.79022,
+          74.634637,
+          99.685538,
+          85.963624,
+          85.907405,
+          82.003516,
+          79.621859,
+          86.356312,
+          83.193359,
+          90.356709,
+          79.407961,
+          84.76125,
+          149.259863,
+          96.502075,
+          90.634257,
+          91.824952,
+          85.062898,
+          76.324617,
+          67.885574,
+          77.195612,
+          79.43993,
+          82.661761,
+          97.046762,
+          109.594982,
+          80.022356,
+          70.792997,
+          77.247531,
+          84.78281,
+          75.327492,
+          77.750098,
+          80.071825,
+          74.695765,
+          76.938392,
+          77.867778,
+          89.057086,
+          156.006944,
+          89.607522,
+          101.703145
+        ],
+        "NQ": [
+          42.797224,
+          40.750665,
+          120.879072,
+          47.370278,
+          45.049111,
+          44.864922,
+          47.08415,
+          37.035105,
+          41.372421,
+          44.596213,
+          40.510826,
+          56.900675,
+          40.273917,
+          43.199901,
+          45.941675,
+          47.123239,
+          42.101397,
+          42.127167,
+          42.797833,
+          43.529609,
+          39.545642,
+          43.458799,
+          39.78106,
+          46.519493,
+          45.298139,
+          45.802076,
+          46.202234,
+          54.404759,
+          42.155196,
+          44.062586,
+          48.184493,
+          48.035873,
+          50.911698,
+          52.859407,
+          40.845534,
+          52.007292,
+          44.403934,
+          37.418202,
+          41.808298,
+          45.980045,
+          56.263738,
+          42.689323,
+          49.044808,
+          53.206595,
+          46.221453,
+          42.606413,
+          45.546817,
+          47.484726,
+          47.490427,
+          48.927748
+        ]
+      },
+      "summary_ms": {
+        "JSON": {
+          "median": 79.6142995,
+          "p95": 109.594982
+        },
+        "NQ": {
+          "median": 45.173625,
+          "p95": 56.263738
+        }
+      }
+    }
+  ]
+}
