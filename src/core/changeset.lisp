@@ -1,1 +1,106 @@
 (in-package #:cartulary.core)
+
+(alexandria:define-constant +insert-record-types+
+    '(entity fact justification source-anchor alignment synthesis-profile derivation event)
+  :test #'equal
+  :documentation "Append-only record classes a changeset may insert.")
+
+(alexandria:define-constant +upsert-record-types+
+    '(schema-card predicate-def cq-resolution)
+  :test #'equal
+  :documentation "Keyed record classes a changeset may upsert.")
+
+(alexandria:define-constant +update-ops+
+    '((:fact-status (:fact-id :status) (:retracted-at :cause))
+      (:entity-define (:qid :entity) ())
+      (:entity-aliases (:qid :aliases) ())
+      (:anchor-coverage (:anchor-id :status) (:rationale))
+      (:derivation-status (:derivation-id :status) ())
+      (:profile-active (:profile-id :active) ())
+      (:cluster-gate (:cluster-id :gate-status) ()))
+  :test #'equal
+  :documentation "The closed list of in-place updates: (op required-keys optional-keys).")
+
+(defclass changeset ()
+  ((cluster-id :initarg :cluster-id :reader changeset-cluster-id)
+   (expected-version :initarg :expected-version :reader changeset-expected-version)
+   (commit-id :initarg :commit-id :initform (make-uuid-v7) :reader changeset-commit-id)
+   (agent-id :initarg :agent-id :initform nil :reader changeset-agent-id)
+   (created-at :initarg :created-at :initform (now-timestamp) :reader changeset-created-at)
+   (cluster-record :initarg :cluster-record :initform nil :accessor changeset-cluster-record)
+   (inserts :initform '())
+   (upserts :initform '())
+   (updates :initform '()))
+  (:documentation "One atomic commit against one cluster. EXPECTED-VERSION 0 with a
+CLUSTER-RECORD creates the cluster at version 1; otherwise the backend compares and
+swaps EXPECTED-VERSION → EXPECTED-VERSION + 1 or signals STALE-CLUSTER-VERSION."))
+
+(defun make-changeset (&key cluster-id expected-version agent-id cluster-record)
+  (check-cluster-id cluster-id)
+  (unless (and (integerp expected-version) (>= expected-version 0))
+    (invalid "expected_version" "~S is not a non-negative integer." expected-version))
+  (when (and (zerop expected-version) (null cluster-record))
+    (invalid "cluster" "Creating ~A (expected version 0) requires a cluster record." cluster-id))
+  (when (and cluster-record (string/= (cluster-id cluster-record) cluster-id))
+    (invalid "cluster" "Cluster record ~A does not match changeset cluster ~A."
+             (cluster-id cluster-record) cluster-id))
+  (make-instance 'changeset :cluster-id cluster-id :expected-version expected-version
+                            :agent-id agent-id :cluster-record cluster-record))
+
+(defun changeset-inserts (changeset) (reverse (slot-value changeset 'inserts)))
+(defun changeset-upserts (changeset) (reverse (slot-value changeset 'upserts)))
+(defun changeset-updates (changeset) (reverse (slot-value changeset 'updates)))
+
+(defun changeset-empty-p (changeset)
+  (and (null (changeset-cluster-record changeset))
+       (null (slot-value changeset 'inserts))
+       (null (slot-value changeset 'upserts))
+       (null (slot-value changeset 'updates))))
+
+(defun record-of-types-p (record types)
+  (some (lambda (type) (typep record type)) types))
+
+(defun changeset-insert (changeset record)
+  (unless (record-of-types-p record +insert-record-types+)
+    (invalid "changeset" "~A records cannot be inserted." (type-of record)))
+  (push record (slot-value changeset 'inserts))
+  record)
+
+(defun changeset-upsert (changeset record)
+  (unless (record-of-types-p record +upsert-record-types+)
+    (invalid "changeset" "~A records cannot be upserted." (type-of record)))
+  (push record (slot-value changeset 'upserts))
+  record)
+
+(defun check-update-value (op key value)
+  (flet ((vocab (name) (check-vocab name value :field (kebab->snake key))))
+    (case key
+      (:status (ecase op
+                 (:fact-status (vocab 'fact-status))
+                 (:anchor-coverage (vocab 'coverage-status))
+                 (:derivation-status (vocab 'derivation-status))))
+      (:gate-status (vocab 'gate-status))
+      ((:fact-id :anchor-id :derivation-id :profile-id :cause) (check-uuid value :field (kebab->snake key)))
+      (:qid (check-qid value))
+      (:cluster-id (check-cluster-id value))
+      (:entity (unless (typep value 'entity) (invalid "entity" "~S is not an entity." value)))
+      (:aliases (unless (and (listp value) (every #'stringp value))
+                  (invalid "aliases" "~S is not a list of strings." value)))
+      ((:retracted-at :rationale) (unless (stringp value) (invalid (kebab->snake key) "~S is not a string." value))))))
+
+(defun changeset-update (changeset op &rest arguments)
+  "Record a closed-list update, e.g. (changeset-update cs :fact-status :fact-id id :status :retracted)."
+  (let ((entry (assoc op +update-ops+)))
+    (unless entry
+      (invalid "update" "~S is not an update op." op))
+    (destructuring-bind (required optional) (rest entry)
+      (loop for (key value) on arguments by #'cddr
+            do (unless (or (member key required) (member key optional))
+                 (invalid "update" "~S does not take ~S." op key))
+               (when (or value (member key required))
+                 (check-update-value op key value)))
+      (dolist (key required)
+        (unless (get-properties arguments (list key))
+          (invalid "update" "~S requires ~S." op key)))
+      (push (cons op (copy-list arguments)) (slot-value changeset 'updates))
+      op)))

@@ -1,4 +1,146 @@
 (defpackage #:cartulary.core
-  (:use #:cl))
+  (:use #:cl)
+  (:local-nicknames (#:jzon #:com.inuoe.jzon))
+  (:export
+   ;; vocab
+   #:+contract-version+
+   #:layer-kind #:+layer-kinds+ #:meta-kind #:+meta-kinds+
+   #:fact-status #:+fact-statuses+ #:derivation-operator #:+derivation-operators+
+   #:alignment-rel #:+alignment-rels+ #:invariant-family #:+invariant-families+
+   #:finding-kind #:+finding-kinds+ #:gate-status #:+gate-statuses+
+   #:anchor-kind #:+anchor-kinds+ #:cardinality #:+cardinalities+
+   #:value-kind #:+value-kinds+ #:support-type #:+support-types+
+   #:coverage-status #:+coverage-statuses+ #:cq-status #:+cq-statuses+
+   #:derivation-status #:+derivation-statuses+ #:severity #:+severities+
+   #:drop-reason #:+drop-reasons+ #:literal-datatype #:+literal-datatypes+
+   #:on-conflict-policy #:+on-conflict-policies+ #:tool-mode #:+tool-modes+
+   #:export-format #:+export-formats+ #:match-kind #:+match-kinds+
+   #:event-kind #:+event-kinds+
+   #:vocabulary-members #:vocabulary-strings #:vocab-string #:vocab-member-p
+   #:parse-vocab #:check-vocab
+   ;; ids
+   #:+cluster-id-pattern+ #:+slug-pattern+ #:+qid-pattern+ #:+ref-pattern+
+   #:+uuid-pattern+ #:+uuid-v7-pattern+
+   #:valid-cluster-id-p #:valid-slug-p #:valid-qid-p #:valid-ref-p #:valid-uuid-p #:uuid-v7-p
+   #:check-cluster-id #:check-slug #:check-qid #:check-uuid
+   #:make-qid #:parse-qid #:qid-cluster-id #:qid-slug #:resolve-ref
+   #:cluster-id-revision #:cluster-id-base #:cluster-id-at-revision
+   #:unix-time-ms #:unix-ms->timestamp #:now-timestamp #:make-uuid-v7 #:uuid-v7-unix-ms
+   ;; conditions
+   #:cartulary-error #:error-message
+   #:condition-json-rpc-code #:condition-rest-status #:condition-data #:condition-wire-name
+   #:validation-error #:validation-error-field
+   #:duplicate-entity #:duplicate-entity-existing-qid
+   #:not-found #:not-found-kind #:not-found-id
+   #:cluster-not-found #:entity-not-found #:fact-not-found
+   #:layer-boundary-violation #:layer-boundary-violation-cluster-id
+   #:layer-boundary-violation-rule #:layer-boundary-violation-offending
+   #:layer-boundary-violation-reason
+   #:missing-source-anchor #:forbidden-predicate #:cross-layer-reference
+   #:phantom-import #:freehand-target-noun #:untraceable-design-entity
+   #:single-valued-conflict #:single-valued-conflict-predicate
+   #:single-valued-conflict-subject #:single-valued-conflict-existing-fact-ids
+   #:gate-not-ready #:gate-not-ready-cluster-id #:gate-not-ready-counters
+   #:stale-cluster-version #:stale-cluster-version-expected #:stale-cluster-version-actual
+   #:revision-immutable #:revision-immutable-cluster-id #:revision-immutable-superseded-by
+   #:backend-error #:backend-error-backend #:backend-error-cause
+   #:invalid
+   ;; record machinery
+   #:record #:define-record #:validate-record #:kebab->snake
+   #:record-spec-for #:record-spec-named #:record-spec-by-wire-name #:record-wire-name
+   #:record-sort-key
+   #:record-spec-name #:record-spec-wire-name #:record-spec-key-slots #:record-spec-fields
+   #:field-slot #:field-accessor #:field-wire-key #:field-kind #:field-required
+   ;; object refs
+   #:make-entity-object #:make-literal-object #:entity-object-p #:literal-object-p
+   #:object-qid #:object-literal-value #:object-literal-datatype #:object-ref-p
+   ;; clusters
+   #:cluster #:cluster-id #:cluster-description #:cluster-prefix #:cluster-gate-status
+   #:cluster-version #:cluster-parent-revision-id #:cluster-imported-cluster-ids
+   #:cluster-last-commit #:cluster-created-at
+   #:general-cluster #:source-catalog-cluster #:synthesis-cluster #:app-design-cluster
+   #:cluster-layer-kind #:layer-kind-cluster-class #:make-cluster-instance
+   ;; entity
+   #:entity #:make-entity #:entity-qid #:entity-cluster-id #:entity-slug
+   #:entity-canonical-name #:entity-aliases #:entity-summary #:entity-type-slug
+   #:entity-meta-kind #:entity-stub-p #:entity-created-by #:entity-created-at
+   ;; fact
+   #:fact #:fact-id #:fact-cluster-id #:fact-subject #:fact-predicate #:fact-object
+   #:fact-asserted-by #:fact-source-ref #:fact-anchor-ids #:fact-confidence
+   #:fact-created-at #:fact-retracted-at #:fact-retraction-cause
+   ;; justification
+   #:justification #:justification-id #:justification-fact-id #:justification-support
+   #:justification-rule-name #:justification-antecedents #:justification-detail
+   #:justification-created-at
+   ;; schema cards & predicates
+   #:schema-card #:schema-card-cluster-id #:schema-card-type-slug
+   #:schema-card-parent-type-slug #:schema-card-meta-kind #:schema-card-expected-predicates
+   #:schema-card-updated-at
+   #:predicate-def #:predicate-def-cluster-id #:predicate-def-slug #:predicate-def-cardinality
+   #:predicate-def-value-kind #:predicate-def-inverse-slug #:predicate-def-description
+   ;; layer 1
+   #:source-anchor #:source-anchor-id #:source-anchor-cluster-id #:source-anchor-anchor-key
+   #:source-anchor-kind #:source-anchor-locator #:source-anchor-title
+   #:source-anchor-coverage-status #:source-anchor-scope-rationale
+   #:competency-question #:competency-question-id #:competency-question-domain-pack
+   #:competency-question-cq-code #:competency-question-question-text
+   #:competency-question-required-meta-kinds
+   #:competency-pack #:competency-pack-name #:competency-pack-questions
+   #:cq-resolution #:cq-resolution-cluster-id #:cq-resolution-cq-code #:cq-resolution-status
+   #:cq-resolution-supporting-fact-ids #:cq-resolution-rationale
+   #:cq-resolution-source-anchor-keys #:cq-resolution-updated-at
+   ;; layer 2
+   #:alignment #:alignment-id #:alignment-synth-cluster-id #:alignment-left-qid
+   #:alignment-right-qid #:alignment-alignment-rel #:alignment-distinguishing-invariant-qids
+   #:alignment-notes #:alignment-asserted-by #:alignment-created-at
+   #:synthesis-profile #:synthesis-profile-id #:synthesis-profile-synth-cluster-id
+   #:synthesis-profile-profile-name #:synthesis-profile-source-weights
+   #:synthesis-profile-design-axes #:synthesis-profile-active-p #:synthesis-profile-created-at
+   #:derivation #:derivation-id #:derivation-lineage-id #:derivation-synth-cluster-id
+   #:derivation-profile-id #:derivation-operator #:derivation-source-qids
+   #:derivation-target-qids #:derivation-dropped-invariant-qids
+   #:derivation-added-invariant-qids #:derivation-by-qids #:derivation-connects-qids
+   #:derivation-until #:derivation-drop-reason #:derivation-rationale
+   #:derivation-jtms-fact-id #:derivation-supersedes-id #:derivation-status
+   #:derivation-created-by #:derivation-created-at
+   ;; events
+   #:event #:event-id #:event-cluster-id #:event-kind #:event-actor #:event-payload
+   #:event-created-at
+   ;; changeset
+   #:+insert-record-types+ #:+upsert-record-types+ #:+update-ops+
+   #:changeset #:make-changeset #:changeset-cluster-id #:changeset-expected-version
+   #:changeset-commit-id #:changeset-agent-id #:changeset-created-at
+   #:changeset-cluster-record #:changeset-inserts #:changeset-upserts #:changeset-updates
+   #:changeset-empty-p #:changeset-insert #:changeset-upsert #:changeset-update
+   ;; snapshot
+   #:+snapshot-record-slots+ #:cluster-snapshot #:make-cluster-snapshot
+   #:snapshot-cluster #:snapshot-entities #:snapshot-facts #:snapshot-justifications
+   #:snapshot-schema-cards #:snapshot-predicate-defs #:snapshot-anchors
+   #:snapshot-cq-resolutions #:snapshot-alignments #:snapshot-profiles
+   #:snapshot-derivations #:snapshot-version #:snapshot-cluster-id #:snapshot-records
+   ;; storage-backend protocol
+   #:storage-backend #:backend-open #:backend-close #:backend-reset
+   #:list-cluster-records #:load-cluster-snapshot #:commit-changeset
+   #:ensure-competency-pack #:list-events #:store-entity-vectors #:load-entity-vectors
+   #:export-cluster #:write-snapshot
+   ;; entity-resolver protocol
+   #:entity-resolver #:resolver-name #:index-cluster #:note-entities
+   #:drop-cluster-index #:resolve-candidates
+   #:candidate #:candidate-qid #:candidate-score #:candidate-match-kind
+   #:candidate-matched-text
+   #:union-resolver #:union-resolver-members #:make-union-resolver
+   ;; findings
+   #:finding #:finding-cluster-id #:finding-severity #:finding-subjects
+   #:finding-detail
+   ;; protocol of inference
+   #:tell #:untell #:ask #:list-all #:explain #:get-gaps #:get-frontier
+   #:derive-findings #:rule-packs
+   ;; wire / json
+   #:wire-form #:result->json
+   #:json-object #:parse-json #:json-null-p #:write-json #:json-string #:snake->kebab
+   #:encode-field-value #:decode-field-value #:record->json #:json->record
+   ;; normalize & export
+   #:normalize-term #:slugify
+   #:snapshot->jsonl #:snapshot->jsonl-string #:jsonl->snapshot))
 
 (in-package #:cartulary.core)
