@@ -96,7 +96,7 @@
   (let ((general (make-cluster-instance :layer-kind :general :id "historical-computing"))
         (probe (make-instance 'probe-catalog-cluster :id "source/probe")))
     (fiveam:is (equal '(:baseline) (rule-packs general)))
-    (fiveam:is (equal '(:baseline :probe) (rule-packs probe)))
+    (fiveam:is (equal '(:baseline :catalog :probe) (rule-packs probe)))
     (fiveam:is (equal '(:probe-finding) (derive-findings nil probe nil)))))
 
 (fiveam:test contract-version
