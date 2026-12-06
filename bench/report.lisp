@@ -20,7 +20,12 @@
   (let ((session (project-file "fixtures/sessions/herdr-core.jsonl")))
     (if (probe-file session)
         (multiple-value-bind (calls gate advisory-differences)
-            (replay-session session caller :resolver-varies (equal "embedding" (resolver-name (engine:kb-resolver kb))))
+            ;; The pilot recorded lexical hints at 0.50. Changing the cutoff
+            ;; can remove boundary candidates; replay still checks all other fields.
+            (let ((resolver (engine:kb-resolver kb)))
+              (replay-session session caller
+                              :resolver-varies (or (equal "embedding" (resolver-name resolver))
+                                                   (/= 0.5d0 (cartulary.lexical:lexical-resolver-threshold resolver)))))
           (json-object "source" "fixtures/sessions/herdr-core.jsonl" "pilot_session_replayed" t
                        "calls" calls "final_gate" gate "advisory_differences" advisory-differences))
         ;; The corpus generator publishes the 36 reference operations independently of its query labels.
@@ -59,6 +64,42 @@
            (json-object "file" "session.jsonl" "matched_calls" (replay-session file target)))
       (backend-close fresh))))
 
+(defun process-memory (pid)
+  (let ((result (json-object)))
+    (with-open-file (in (format nil "/proc/~D/smaps_rollup" pid))
+      (loop for line = (read-line in nil) while line
+            do (dolist (field '(("Rss:" . "rss_kib") ("Pss:" . "pss_kib")))
+                 (when (alexandria:starts-with-subseq (car field) line)
+                   (setf (gethash (cdr field) result)
+                         (parse-integer line :start (length (car field)) :junk-allowed t))))))
+    (assert (= 2 (hash-table-count result)))
+    result))
+
+(defun gateway-footprint ()
+  ;; A separate production entry point excludes the fixture builder, benchmark
+  ;; clients and their garbage from both measurements. Inherit this run's PG*.
+  (let* ((process (uiop:launch-program
+                   (list "env" "-u" "CARTULARY_PG_URL" "CARTULARY_BACKEND=postgres" "CARTULARY_RESOLVER=lexical"
+                         "CARTULARY_BIND=127.0.0.1" "CARTULARY_PORT=0" (namestring (project-file "scripts/sbcl"))
+                         "--non-interactive" "--eval" "(asdf:load-system \"cartulary/server\")"
+                         "--eval" "(cartulary.gateway:main nil)")
+                   :output :stream :error-output *error-output*))
+         (pid (uiop:process-info-pid process)))
+    (unwind-protect
+         (let* ((port (loop for line = (read-line (uiop:process-info-output process) nil) while line
+                            when (alexandria:starts-with-subseq "Cartulary listening on " line)
+                              return (parse-integer line :start (1+ (position #\: line :from-end t)))
+                            finally (error "Gateway exited before listening.")))
+                (idle (process-memory pid))
+                (client (gateway-client (format nil "http://127.0.0.1:~D" port))))
+           (multiple-value-bind (reply status)
+               (funcall client "general" "resolve_entity" (json-object "cluster" "scaled-computing" "name" "DEC") "M6")
+             (assert (and (= status 200) (equal "scaled-computing#dec" (gethash "exact" reply)))))
+           (json-object "idle" idle "loaded_1k" (process-memory pid)))
+      (when (uiop:process-alive-p process) (uiop:terminate-process process))
+      (uiop:wait-process process)
+      (close (uiop:process-info-output process)))))
+
 (defun write-summary (path report)
   (let* ((loads (gethash "loads" (gethash "M1" report))) (save (gethash "M2" report))
          (trials (gethash "M3" report)) (dedup (gethash "M4" report)) (diff (gethash "M5" report))
@@ -70,17 +111,18 @@
       (flet ((row (name latency)
                (format out "| ~A | ~D | ~,3F | ~,3F |~%" name (gethash "n" latency)
                        (gethash "p50_ms" latency) (gethash "p95_ms" latency))))
-        (loop for load across loads do (row (format nil "Cold load, ~D entities" (gethash "entities" load))
+        (loop for load across loads do (row (format nil "Cold load, ~D entities, ~D justifications"
+                                                   (gethash "entities" load) (gethash "justifications" load))
                                             (gethash "latency" load)))
         (row "Tell, ten facts" (gethash "tell_latency" save))
         (row "Dedup, held-out queries" (gethash "latency" dedup))
         (when (gethash "entity_embedding_latency" ops) (row "Embed one entity" (gethash "entity_embedding_latency" ops))))
       (format out "~%Bulk commit of ~D entities and ~D facts took ~,2F ms.~%~%"
               (gethash "bulk_entities" save) (gethash "bulk_facts" save) (gethash "bulk_commit_ms" save))
-      (dolist (name '("shared" "separate"))
+      (dolist (name (remove-if-not (lambda (key) (gethash key trials)) '("shared" "separate" "multi_kb")))
         (let ((trial (gethash name trials)))
-          (format out "Four workers, ~A clusters, persisted ~D facts with ~D missing, ~D duplicated and ~D CAS retries.~%~%"
-                  name (gethash "persisted_facts" trial) (gethash "lost" trial)
+          (format out "Four workers, ~D KB(s), ~A trial, persisted ~D facts with ~D missing, ~D duplicated and ~D CAS retries.~%~%"
+                  (gethash "kb_instances" trial) name (gethash "persisted_facts" trial) (gethash "lost" trial)
                   (gethash "duplicated" trial) (gethash "cas_retries" trial))))
       (format out "At the dev-selected threshold of ~,2F, the ~D test queries gave syntactic recall@5 ~,3F, semantic recall@5 ~,3F, top-1 precision ~,3F and false-positive rate ~,3F.~%~%Herdr candidate data came from ~A.~%~%"
               (gethash "threshold" dedup) (gethash "queries" dedup) (gethash "syntactic_recall_at_5" dedup)
@@ -91,6 +133,11 @@
           (format out "The ~A export changed ~D lines (+~D / −~D). [Unified diff](~A/~A)~%~%"
                   format (gethash "changed_lines" patch) (gethash "added" patch) (gethash "removed" patch)
                   artifacts (gethash "patch" patch))))
+      (alexandria:when-let ((memory (gethash "gateway_memory" report)))
+        (dolist (stage '("idle" "loaded_1k"))
+          (let ((sample (gethash stage memory)))
+            (format out "Gateway (~A): ~D KiB RSS, ~D KiB PSS.~%~%"
+                    stage (gethash "rss_kib" sample) (gethash "pss_kib" sample)))))
       (if (gethash "rss_kib" ops)
           (format out "The embedder used ~D KiB RSS. Stopping it returned degraded=true.~%" (gethash "rss_kib" ops))
           (format out "M8 applies to embedding combinations only.~%")))))
@@ -125,12 +172,15 @@
                  (writes (if smoke 2 200)))
              (multiple-value-bind (load save) (load-save kb runs writes)
                (setf (gethash "M1" report) load (gethash "M2" report) save))
-             (setf (gethash "M3" report) (json-object "shared" (concurrency-trial kb client t writes)
-                                                       "separate" (concurrency-trial kb client nil writes))
+             (setf (gethash "M3" report) (json-object "shared" (concurrency-trial (list kb) (list client) t writes)
+                                                       "separate" (concurrency-trial (list kb) (list client) nil writes))
                    (gethash "herdr_input" report) (prepare-herdr kb client)
                    (gethash "M4" report) (dedup kb)
                    (gethash "M5" report) (diffability backend directory)
                    (gethash "replay" report) (session-demo client directory))
+             (when (equal combo "1A3A")
+               (setf (gethash "multi_kb" (gethash "M3" report)) (independent-kb-trial backend writes)
+                     (gethash "gateway_memory" report) (gateway-footprint)))
              (when embedding (setf (gethash "M4_union" report) (dedup kb :union t)))
              (setf (gethash "M8" report)
                    (if embedding (embedding-ops kb process runs) (json-object "applicable" nil))))

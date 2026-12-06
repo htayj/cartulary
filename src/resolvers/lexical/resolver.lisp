@@ -1,6 +1,6 @@
 (in-package #:cartulary.lexical)
 
-(defconstant +default-lexical-threshold+ 0.5d0)
+(defconstant +default-lexical-threshold+ 0.51d0)
 
 (defclass lexical-resolver (entity-resolver)
   ((threshold :initarg :threshold :initform +default-lexical-threshold+
