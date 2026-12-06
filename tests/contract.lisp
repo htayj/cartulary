@@ -100,7 +100,7 @@
     (fiveam:is (equal '(:probe-finding) (derive-findings nil probe nil)))))
 
 (fiveam:test contract-version
-  (fiveam:is (string= "1.0.0" +contract-version+)))
+  (fiveam:is (string= "1.1.0" +contract-version+)))
 
 ;;; Identity & vocabulary
 
@@ -146,7 +146,8 @@
   (fiveam:is (eq :human-verified (parse-vocab 'fact-status "human-verified")))
   (fiveam:is (equal '("general" "source-catalog" "synthesis" "app-design") (vocabulary-strings 'layer-kind)))
   (fiveam:is (= 9 (length +derivation-operators+)))
-  (fiveam:is (= 15 (length +finding-kinds+)))
+  (fiveam:is (= 16 (length +finding-kinds+)))
+  (fiveam:is (eq :dangling-disposition-target (parse-vocab 'finding-kind "dangling-disposition-target")))
   (fiveam:is (= 7 (length +invariant-families+)))
   (fiveam:is (null (find-symbol "ZZ-NOT-A-LAYER" :keyword)))
   (signals-validation ("layer_kind") (parse-vocab 'layer-kind "zz-not-a-layer"))
@@ -376,7 +377,8 @@
     "get_frontier" "get_gaps" "explain" "get_review_feed"
     "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
     "check_catalog_gate"
-    "record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis"))
+    "record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis"
+    "suggest_merge"))
 
 (defparameter *expected-mode-matrix*
   '((:general "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "ask"
@@ -387,9 +389,9 @@
      "check_catalog_gate")
     (:synthesize "list_clusters" "create_cluster" "resolve_entity" "untell" "ask" "list_all"
      "get_frontier" "get_gaps" "explain"
-     "record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis")
-    (:design "list_clusters" "create_cluster" "resolve_entity" "tell" "untell" "ask" "list_all"
-     "get_gaps" "explain" "diff_synthesis")))
+     "record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis" "suggest_merge")
+    (:design "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "ask" "list_all"
+     "get_gaps" "explain" "diff_synthesis" "suggest_merge")))
 
 (defparameter *schema-keywords*
   '("$schema" "$defs" "$ref" "type" "enum" "const" "pattern" "minLength" "format" "minimum" "maximum"
@@ -573,9 +575,9 @@
     (append (instance-errors value schema)
             (instance-errors (parse-json (json-string value)) schema))))
 
-(fiveam:test twenty-one-tools-in-table-order
+(fiveam:test twenty-two-tools-in-table-order
   (fiveam:is (equal *expected-tools* (gw::all-tool-names)))
-  (fiveam:is (= 21 (length (gw::all-tool-names)))))
+  (fiveam:is (= 22 (length (gw::all-tool-names)))))
 
 (fiveam:test mode-visibility-matrix
   (loop for (mode . names) in *expected-mode-matrix*
@@ -583,6 +585,12 @@
            (fiveam:is (equal names (map 'list (lambda (d) (gethash "name" d))
                                         (gethash "tools" (gw::tools-list-result mode))))))
   (fiveam:is (gw::find-tool "tell" :catalog))
+  (fiveam:is (gw::find-tool "define_type" :design) "design clusters define scenario types without ?mode=general")
+  (fiveam:is (null (gw::find-tool "define_type" :synthesize)))
+  (fiveam:is (gw::find-tool "suggest_merge" :design))
+  (fiveam:is (null (gw::find-tool "suggest_merge" :catalog)))
+  (fiveam:is (null (gw::find-tool "suggest_merge" :general)))
+  (fiveam:is (null (gw::write-tool-p "suggest_merge")) "suggest_merge is read-only")
   (fiveam:is (null (gw::find-tool "tell" :synthesize)))
   (fiveam:is (null (gw::find-tool "apply_derivation" :catalog)))
   (fiveam:is (null (gw::find-tool "nonexistent"))))
@@ -668,3 +676,46 @@
                                                               "rule" 'null "source" "hc-schema"
                                                               "antecedents" (vector)))))))
     (fiveam:is (output-errors "ask" (result->json (list :facts (snapshot-facts snapshot)))))))
+
+;;; Contract 1.1.0 (W7.1)
+
+(fiveam:test contract-1.1-schemas
+  (fiveam:is (input-valid-p "suggest_merge" "{'synth_cluster':'synth/common-mux@rev2'}" :synthesize))
+  (fiveam:is (input-valid-p "suggest_merge" "{'synth_cluster':'synth/common-mux@rev2'}" :design))
+  (fiveam:is (not (input-valid-p "suggest_merge" "{}")))
+  (fiveam:is (not (input-valid-p "suggest_merge" "{'synth_cluster':'Synth Mux'}")))
+  (fiveam:is (not (input-valid-p "suggest_merge" "{'synth_cluster':'synth/mux','limit':3}")))
+  (fiveam:is (input-valid-p "define_type" "{'cluster':'design/common-mux-v0','type':'scenario','meta_kind':'scenario','expected_predicates':[{'slug':'realizes','cardinality':'multi','value_kind':'entity'}]}" :design))
+  (let ((component (j "{'id':'dispatch-order:source/clim-2#inv-a','families':['dispatch-order'],'invariants':['source/clim-2#inv-a','source/gnu-emacs#inv-b'],'conflict_count':1,'source_entities':['source/clim-2#table','source/gnu-emacs#mode'],'suggested_operator':'merge','skeleton':{'operator':'merge'}}")))
+    (fiveam:is (null (output-errors "suggest_merge" (json-object "synth_cluster" "synth/mux@rev1" "open_conflict_count" 1
+                                                                 "components" (vector component)))))
+    (fiveam:is (null (output-errors "suggest_merge" (json-object "synth_cluster" "synth/mux@rev1" "open_conflict_count" 0
+                                                                 "components" (vector)))))
+    (setf (gethash "suggested_operator" component) "split")
+    (fiveam:is (output-errors "suggest_merge" (json-object "synth_cluster" "synth/mux@rev1" "open_conflict_count" 1
+                                                           "components" (vector component)))
+               "only merge and bridge-new are suggested"))
+  (let* ((properties (gethash "properties" (gw::tool-output-schema (tool "diff_synthesis"))))
+         (changed (gethash "items" (gethash "operator_changed" properties)))
+         (conflicts (gethash "properties" (gethash "conflicts" properties))))
+    (fiveam:is (equal '("carried" "introduced" "newly_resolved" "resolved" "still_open")
+                      (sort (alexandria:hash-table-keys conflicts) #'string<)))
+    (dolist (value '("inherited" "subsumed"))
+      (fiveam:is (null (instance-errors (json-object "source_entity" "source/stumpwm#x" "from_operator" value
+                                                     "to_operator" 'null)
+                                        changed))))
+    (fiveam:is (instance-errors (json-object "source_entity" "source/stumpwm#x" "from_operator" "adopted" "to_operator" 'null)
+                                changed))))
+
+(fiveam:test cq-pack-fixture-matches-the-engine-pack
+  (let ((fixture (parse-json (uiop:read-file-string
+                              (asdf:system-relative-pathname "cartulary" "fixtures/cq-packs/ui-multiplexer-core.json"))))
+        (pack (cartulary.engine:find-competency-pack "ui-multiplexer-core")))
+    (fiveam:is (equal (mapcar (lambda (question)
+                                (list (competency-question-cq-code question)
+                                      (mapcar #'vocab-string (competency-question-required-meta-kinds question))))
+                              (competency-pack-questions pack))
+                      (map 'list (lambda (question)
+                                   (list (gethash "cq_code" question)
+                                         (coerce (gethash "required_meta_kinds" question) 'list)))
+                           (gethash "questions" fixture))))))

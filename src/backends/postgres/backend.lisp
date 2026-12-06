@@ -166,8 +166,11 @@ and explicit initargs override the connection settings."
           (invalid "update" "~A has no matching record in cluster ~A." op cluster-id))))))
 
 (defmethod commit-changeset ((backend postgres-backend) changeset)
+  ;; Replicas queue per cluster on a transaction-scoped advisory lock; the version CAS still
+  ;; decides which commit wins.
   (with-backend (backend)
     (pg:with-transaction (:read-committed-rw)
+      (pg:query "SELECT pg_advisory_xact_lock(hashtext($1))" (changeset-cluster-id changeset) :none)
       (let ((version (update-cluster-version changeset))
             (id (changeset-cluster-id changeset)))
         (insert-records (changeset-inserts changeset) id)

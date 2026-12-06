@@ -1,6 +1,6 @@
 (in-package #:cartulary.core)
 
-(alexandria:define-constant +contract-version+ "1.0.0"
+(alexandria:define-constant +contract-version+ "1.1.0"
   :test #'string=
   :documentation "Version of the frozen ACTION_PLAN §2 contract. Bump on any contract change.")
 
@@ -38,7 +38,8 @@
   :uncataloged-anchor :four-pillar-gap :missing-behavioral-facets :unanswered-cq
   :unaligned-homonym :unaccounted-source-entity :invariant-conflict
   :re-derivation-prompt :stale-derivation
-  :blocked-by-unverified-synthesis :untraced-design-entity)
+  :blocked-by-unverified-synthesis :untraced-design-entity
+  :dangling-disposition-target)
 
 (define-vocabulary gate-status +gate-statuses+
   :draft :ready :stale-under-reweight :blocked)

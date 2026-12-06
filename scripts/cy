@@ -19,7 +19,7 @@ agent="${CARTULARY_AGENT:-operator}"
 record_file="${CARTULARY_SESSION_LOG:-}"
 
 py_code='
-import json, os, sys, urllib.error, urllib.parse, urllib.request
+import datetime, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 
 url, mode, tool, agent, record_file = sys.argv[1:6]
 args = json.loads(sys.stdin.read())
@@ -35,6 +35,8 @@ req = urllib.request.Request(
     headers={"Content-Type": "application/json", "X-Cartulary-Agent": agent},
 )
 status = 200
+started_at = datetime.datetime.now(datetime.timezone.utc)
+started = time.monotonic()
 try:
     with urllib.request.urlopen(req, timeout=120) as resp:
         status = resp.status
@@ -42,10 +44,20 @@ try:
 except urllib.error.HTTPError as exc:
     status = exc.code
     raw = exc.read().decode("utf-8")
+duration_ms = round((time.monotonic() - started) * 1000, 3)
 parsed = json.loads(raw) if raw.strip() else {}
 if record_file:
     os.makedirs(os.path.dirname(os.path.abspath(record_file)), exist_ok=True)
-    entry = {"actor": agent, "arguments": args, "mode": mode, "result": parsed, "status": status, "tool": tool}
+    entry = {
+        "actor": agent,
+        "arguments": args,
+        "duration_ms": duration_ms,
+        "mode": mode,
+        "result": parsed,
+        "status": status,
+        "timestamp": started_at.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "tool": tool,
+    }
     with open(record_file, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, separators=(",", ":"), sort_keys=True) + "\n")
 print(json.dumps(parsed, indent=2, sort_keys=True))

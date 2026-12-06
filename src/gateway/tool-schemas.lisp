@@ -1,6 +1,6 @@
 (in-package #:cartulary.gateway)
 
-;;; The 21 agent tools (ACTION_PLAN §2.4) as JSON Schema 2020-12, plus mode visibility.
+;;; The 22 agent tools (ACTION_PLAN §2.4, plus suggest_merge in contract 1.1.0) as JSON Schema 2020-12, plus mode visibility.
 ;;; Schemas are jzon-shaped values (see CARTULARY.CORE:JSON-OBJECT); NIL means JSON false.
 ;;; Every object schema with "properties" sets additionalProperties:false; map-shaped
 ;;; objects constrain propertyNames and additionalProperties instead.
@@ -228,6 +228,9 @@
 
 (defun s-operator () (s-vocab 'derivation-operator))
 
+(defun s-operator-or-inherited ()
+  (s-nullable (s-enum (append (vocabulary-strings 'derivation-operator) (list "inherited")))))
+
 (defun operator-rule (operator then)
   (json-object "if" (json-object "properties" (json-object "operator" (json-object "const" operator))
                                  "required" (vector "operator"))
@@ -357,7 +360,7 @@
                     (req "resolver" (s-enum '("lexical" "embedding" "union")))
                     (req "degraded" (s-boolean))))
 
-(define-tool "define_type" (:general :catalog)
+(define-tool "define_type" (:general :catalog :design)
   "Create or extend a schema card: parent type and expected predicates with cardinality."
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "type" (s-slug))
@@ -598,14 +601,16 @@
                                              (req "to_operator" (s-operator))
                                              (req "by" (s-array (s-qid))))))
            (req "operator_changed" (s-array (s-object (req "source_entity" (s-qid))
-                                                      (req "from_operator" (s-nullable (s-operator)))
-                                                      (req "to_operator" (s-nullable (s-operator))))))
+                                                      (req "from_operator" (s-operator-or-inherited))
+                                                      (req "to_operator" (s-operator-or-inherited)))))
            (req "added_targets" (s-array (s-qid)))
            (req "removed_targets" (s-array (s-qid)))
            (req "invariants" (s-object (req "added" (s-array (s-qid)))
                                        (req "dropped" (s-array (s-qid)))
                                        (req "unchanged_count" (s-count))))
            (req "conflicts" (s-object (req "resolved" (s-array (s-conflict)))
+                                      (req "newly_resolved" (s-array (s-conflict)))
+                                      (req "carried" (s-array (s-conflict)))
                                       (req "introduced" (s-array (s-conflict)))
                                       (req "still_open" (s-array (s-conflict)))))
            (req "unaccounted" (s-object (req "rev_a" (s-count))
@@ -617,3 +622,22 @@
                                    (req "via" (s-enum '("realizes" "tests-invariant")))
                                    (req "target" (s-qid))
                                    (req "status" (s-vocab 'fact-status)))))))
+
+;;; 22: conflict components (contract 1.1.0)
+
+(define-tool "suggest_merge" (:synthesize :design)
+  "Group open invariant conflicts into connected components. Each component carries a ready-to-apply
+apply_derivation skeleton whose added invariant resolves every component invariant, plus any other
+invariant the new axiom would otherwise collide with."
+  :input (s-object (req "synth_cluster" (s-cluster-id)))
+  :output (s-object
+           (req "synth_cluster" (s-cluster-id))
+           (req "open_conflict_count" (s-count))
+           (req "components"
+                (s-array (s-object (req "id" (s-text))
+                                   (req "families" (s-array (s-vocab 'invariant-family)))
+                                   (req "invariants" (s-array (s-qid)))
+                                   (req "conflict_count" (s-count))
+                                   (req "source_entities" (s-array (s-qid)))
+                                   (req "suggested_operator" (s-enum '("merge" "bridge-new")))
+                                   (req "skeleton" (s-free-object)))))))

@@ -439,13 +439,17 @@
     (setf (injected-failures backend) 3)
     (fiveam:is (= 5 (getf (itell kb (list (iassert "pdp-11" "word-size" 16))) :cluster-version)))
     (fiveam:is (= 3 (engine:kb-retry-count kb)))
-    (setf (injected-failures backend) 4)
-    (fiveam:is (typep (signals-condition (stale-cluster-version) (itell kb (list (iassert "vax" "word-size" 32))))
+    (fiveam:is (= 10 (engine:kb-max-retries kb)) "the default tolerates ten lost swaps")
+    (setf (injected-failures backend) 10)
+    (fiveam:is (= 6 (getf (itell kb (list (iassert "vax" "word-size" 32))) :cluster-version)))
+    (fiveam:is (= 13 (engine:kb-retry-count kb)))
+    (setf (injected-failures backend) 11)
+    (fiveam:is (typep (signals-condition (stale-cluster-version) (itell kb (list (iassert "vt100" "word-size" 8))))
                       'stale-cluster-version)
-               "the fourth lost swap surfaces")
+               "the eleventh lost swap surfaces")
     (setf (injected-failures backend) 0)
-    (fiveam:is (= 1 (getf (ask kb *ic* (list :predicate "word-size")) :total)))
-    (fiveam:is (= 6 (getf (itell kb (list (iassert "vax" "word-size" 32))) :cluster-version)))))
+    (fiveam:is (= 2 (getf (ask kb *ic* (list :predicate "word-size")) :total)))
+    (fiveam:is (= 7 (getf (itell kb (list (iassert "vt100" "word-size" 8))) :cluster-version)))))
 
 ;;; Guards
 
