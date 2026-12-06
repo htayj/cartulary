@@ -7,8 +7,66 @@ Cartulary is a Common Lisp (SBCL) shared ontology, truth-maintenance (JTMS), and
 - *General Knowledge Base (=?mode=general=):* Typed entities with subtype inheritance, first-class reified facts with provenance and confidence, persistent JTMS justification/retraction cascading (=tell=, =untell=, =explain=), explicit dispute tracking (=dispute_fact=, =resolve_dispute=), exhaustive pattern queries (=ask=, =list_all=), and lexical entity deduplication.
 - *Exhaustive Source Cataloging (=?mode=catalog=):* Four-pillar cataloging (=concept=, =operation=, =invariant=, =relation=) grounded in mechanically seeded source anchors, frontier-stub tracking, competency-question subgraph verification, and a 4×0 readiness gate.
 - *Non-Lossy Multi-Source Synthesis (=?mode=synthesize=, =?mode=design=):* Cross-source homonym alignment, structured derivation operators (=borrow=, =adapt=, =merge=, =rename=, =bridge-new=, =subsumed=, =defer=, =drop=), formal source-entity conservation, invariant-conflict detection with connected-component =suggest_merge=, immutable revisions (=reweight_synthesis_profile=), deterministic =diff_synthesis=, and Layer-3 design traceability.
-- *Dual Wire Protocol & Review UI:* Serves 22 tools over both MCP Streamable HTTP (=/mcp?mode=...=) and REST/JSON-RPC (=/api/tools/...=, =/api/rpc=), plus a zero-dependency Human Review Web UI at =GET /ui= and deterministic exports at =GET /api/clusters/<id>/export?format=trig|jsonl=.
+- *Dual Wire Protocol & Review UI:* Serves 22 tools over both MCP Streamable HTTP (=/mcp?mode=...=) and REST/JSON-RPC (=/api/tools/...=, =/api/rpc=), plus a zero-CDN, strict-CSP modular Web UI at =GET /ui= (10 display/edit views + 5 review views, split-pane mode, Neutral & Symbolics Genera themes) and deterministic exports at =GET /api/clusters/<id>/export?format=trig|jsonl=.
 - *Storage:* PostgreSQL 18 (with atomic MVCC CAS + =pg_advisory_xact_lock= multi-replica serialization), plus in-memory and Oxigraph RDF 1.2 backends behind the same CLOS protocol.
+
+* Web UI (=/ui=)
+
+Cartulary ships a self-contained, zero-CDN Web UI compiled directly into the SBCL FASL from =src/gateway/ui/=. It combines Symbolics Genera interaction idioms (typed presentations, pointer-documentation line, Statice-style =Begin Edits / End Edits / Abort Edits= transaction queue, optional 1px monochrome Genera theme, and side-by-side =#split/<viewA>/<viewB>= mode) with multiple complementary ways to explore and edit ontologies. Views can be toggled live via the *Views* menu or restricted at startup with =CARTULARY_UI_VIEWS= (and live-reloaded in development via =CARTULARY_UI_DIR=).
+
+** Force-Directed Semantic Graph (=Graph=)
+
+Zero-CDN SVG force layout (velocity-Verlet + Barnes-Hut approximation) with shape/color encoding by =meta_kind=, facet-completeness rings, ego-graph filtering (1-hop / 2-hop), drag-to-pin, and interactive edge assertion.
+
+[[file:docs/screenshots/ui-graph.png]]
+
+** Layered DAG Hierarchy (=Hierarchy=)
+
+CLIM =format-graph-from-roots= layered DAG with Taxonomy, Derivation lineage, and Any-predicate presets, Top-Down / Left-Right orientation, expand/collapse, and DAG shared-node badges (=◫n=) vs. tree expansion.
+
+[[file:docs/screenshots/ui-hierarchy.png]]
+
+** HyperCard Entity Cards & Side-by-Side Compare (=Cards=)
+
+Human-readable pillar prose cards with clickable entity links, backlinks, inline Quick-Assert, and a 4-slot pinned comparison strip.
+
+[[file:docs/screenshots/ui-cards.png]]
+
+** Symbolics Genera Theme & Split View (=Inspector= + =Wiki=)
+
+Three-pane Genera Inspector (history, slots with Statice-style =… N more= elision, Modify mode) paired side-by-side with the Concordia-style narrative Wiki and superscript anchor citations in the monochrome Genera theme.
+
+[[file:docs/screenshots/ui-genera-split.png]]
+
+** Four-Column Taxonomy Browser (=Miller=)
+
+Keyboard-navigable Smalltalk/Statice Miller columns (=Cluster → Meta-kind/Type → Entity → Facts & Backlinks=) with completion glyphs (=●/◐/○=) and inline Tell/Untell.
+
+[[file:docs/screenshots/ui-miller.png]]
+
+** Facet Completeness & Adjacency Matrix (=Matrix=)
+
+Three-mode matrix covering pillar/schema facet completeness (with click-to-fill and multi-cell Bulk Tell), entity adjacency, and pinned-entity comparison with TSV export.
+
+[[file:docs/screenshots/ui-matrix.png]]
+
+** Accepting-Values Frame & Schema Editor (=Frame=)
+
+Protégé-style slot form driven by pillar rules and schema cards, with Genera accept-context entity pickers, live diff preview, =catalog_entity= creation, and =define_type= schema editing.
+
+[[file:docs/screenshots/ui-frame.png]]
+
+** Joshua Justification Explorer & Retraction Simulator (=JTMS=)
+
+Interactive justification DAG with client-side least-fixpoint "What if I retract?" simulation showing directly retracted facts, cascaded OUT facts, and facts surviving via alternate support before committing =untell=.
+
+[[file:docs/screenshots/ui-jtms.png]]
+
+** Multi-Source Synthesis & Alignment Canvas (=Alignment=)
+
+Cross-source alignment ribbons (=equivalent-role=, =partial-analog=, =subsumes=, =complementary-layer=, =false-friend=), derivation flow, =suggest_merge= conflict-component resolver, and =reweight_synthesis_profile= sliders.
+
+[[file:docs/screenshots/ui-alignment.png]]
 
 * Quickstart
 
