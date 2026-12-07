@@ -25,6 +25,13 @@
       ("cardinality" :single :literal nil "One of 1:1, 1:N, N:1, M:N.")
       ("mutability" :single :literal nil "Whether and how the relation changes after creation.")
       ("inverse-slug" :single :literal nil "Slug of the inverse relation.")
+      ("relation-kind" :single :literal nil
+       "Ontological relation category: is-a, contains, part-of, owns, uses, mutates, constrains, derives-from, succeeds.")
+      ("forward-verb" :single :literal nil
+       "Active human-readable verb phrase from domain to range (e.g. belongs to, manages, uses).")
+      ("inverse-verb" :single :literal nil
+       "Active human-readable verb phrase from range to domain (e.g. contains, managed by, used by).")
+      ("owned-by" :single :entity :concept "Concept that owns the lifetime of instances of this concept.")
       ("applies-to" :multi :entity :concept "Concepts an invariant constrains.")
       ("invariant-family" :single :literal nil "Controlled invariant family tag.")
       ("statement" :single :literal nil "The law, stated precisely.")
@@ -35,7 +42,8 @@
       ("anchored-in" :multi :literal nil "Source anchor key an entity was cataloged from."))
   :test #'equal
   :documentation "(slug cardinality value-kind inferred-target-meta-kind description). An entity-valued
-facet's target meta-kind types the frontier stub it spawns.")
+facet's target meta-kind types the frontier stub it spawns. relation-kind, forward-verb, inverse-verb and
+owned-by are optional: no pillar facet requires them.")
 
 (alexandria:define-constant +pillar-facets+
     '((:concept ("supertype" "root") ("identity-basis") ("lifetime-owner") ("structural-relations")

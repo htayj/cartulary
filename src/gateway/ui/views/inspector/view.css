@@ -15,6 +15,12 @@
 [data-view="inspector"] .isec-h{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin-bottom:3px}
 [data-view="inspector"] .grid.facts td:first-child{width:28%;white-space:nowrap}
 [data-view="inspector"] .fact-handle{color:var(--mut);padding:0 3px}
+[data-view="inspector"] .irel .rp-gh{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin-top:3px}
+[data-view="inspector"] .irel .rp-line{padding-left:8px;line-height:1.45}
+[data-view="inspector"] .irel .rp-glyph{color:var(--acc);font-family:var(--mono)}
+[data-view="inspector"] .irel .rp-verb{font-style:italic}
+[data-view="inspector"] .irel .rp-card{font-family:var(--mono);font-size:12px;color:var(--mut)}
+[data-view="inspector"] .irel .rp-mut,[data-view="inspector"] .irel .rp-via{color:var(--mut);font-size:12px}
 [data-view="inspector"] .facet.missing{color:var(--mut)}
 [data-view="inspector"] .facet.ok{color:var(--fg)}
 [data-view="inspector"] .tree{margin:2px 0;padding-left:16px;list-style:'└ '}
@@ -25,4 +31,5 @@
 [data-view="inspector"].modify-mode .val.modifiable .fact-handle{color:var(--warn);font-weight:700}
 html[data-theme=genera] [data-view="inspector"] .ipane-h{background:#000;color:#fff}
 html[data-theme=genera] [data-view="inspector"] .ipane-h .pres,html[data-theme=genera] [data-view="inspector"] .ipane-h .mut{color:#fff}
+html[data-theme=genera] [data-view="inspector"] .irel .rp-glyph{color:#000}
 html[data-theme=genera] [data-view="inspector"] .ipane,html[data-theme=genera] [data-view="inspector"] .iside{border:1px solid #000;border-radius:0}

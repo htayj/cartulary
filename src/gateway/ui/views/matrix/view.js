@@ -36,6 +36,73 @@ function statusMap(m, qid) {
 
 function hashIndex(list, x) { var i = list.indexOf(x); return i < 0 ? 0 : i % PALETTE; }
 
+var PRED_GLYPHS = {'supertype': ['▷', 'is-a'], 'is-a': ['▷', 'is-a'], 'owned-by': ['━', 'owns'], 'mutates': ['✎', 'mutates'],
+  'applies-to': ['§', 'constrains'], 'typed-inputs': ['→', 'uses']};
+var GLYPH_LEGEND = [['▷', 'is-a'], ['◆', 'contains / part of'], ['━', 'owns'], ['→', 'relates / uses'], ['✎', 'mutates'], ['§', 'constrains']];
+
+function mermaidText(s) { return String(s).replace(/"/g, '#quot;').replace(/[\r\n]+/g, ' '); }
+
+function mermaidNode(m, id, qid) {
+  var e = m.entity(qid) || {};
+  var label = mermaidText(m.label(qid));
+  if (e.meta_kind === 'invariant') return id + '{{"' + label + '"}}';
+  if (e.meta_kind === 'operation') return id + '(["' + label + '"])';
+  if (e.meta_kind === 'concept') return id + '["' + label + '"]';
+  return id + '("' + label + '")';
+}
+
+function linkText(x) {
+  if (x.type === 'relation') return x.glyph + ' ' + x.verb + (x.cardinality ? ' ' + x.cardinality : '');
+  var g = PRED_GLYPHS[x.label];
+  return (g ? g[0] + ' ' : '') + x.label;
+}
+
+function mermaidFlowchart(m, data) {
+  var ids = {};
+  data.ents.forEach(function (q, i) { ids[q] = 'n' + i; });
+  var inverted = {};
+  data.ents.forEach(function (a) {
+    data.ents.forEach(function (b) {
+      (data.links[a + '\u0000' + b] || []).forEach(function (x) { if (x.type === 'relation' && x.inverse) inverted[x.qid] = 1; });
+    });
+  });
+  var lines = ['flowchart LR', '  %% ' + mermaidText(m.id) + ' v' + m.version];
+  data.ents.forEach(function (q) { lines.push('  ' + mermaidNode(m, ids[q], q)); });
+  var edges = 0;
+  data.ents.forEach(function (a) {
+    data.ents.forEach(function (b) {
+      var seen = {};
+      (data.links[a + '\u0000' + b] || []).forEach(function (x) {
+        if (x.type === 'relation' && !x.inverse && inverted[x.qid]) return;
+        var label = linkText(x);
+        if (seen[label]) return;
+        seen[label] = 1;
+        edges++;
+        lines.push('  ' + ids[a] + ' -->|"' + mermaidText(label) + '"| ' + ids[b]);
+      });
+    });
+  });
+  return {text: lines.join('\n') + '\n', nodes: data.ents.length, edges: edges};
+}
+
+function copyMermaid(diagram) {
+  var preview = h('pre', {style: {maxHeight: '220px', maxWidth: '460px', overflow: 'auto', fontSize: '11px', margin: '4px 0 0', whiteSpace: 'pre'}},
+    diagram.text.split('\n').slice(0, 14).join('\n') + (diagram.text.split('\n').length > 15 ? '\n  …' : ''));
+  var summary = diagram.nodes + ' node(s), ' + diagram.edges + ' edge(s) as a Mermaid flowchart';
+  function fallback() {
+    var ta = h('textarea', {rows: 10, cols: 60, readonly: true, value: diagram.text, 'aria-label': 'Mermaid diagram'});
+    Cart.toast('Copy Mermaid', [h('p', {'class': 'mut'}, 'Clipboard unavailable; select and copy:'), ta], 'warn', true);
+    setTimeout(function () { ta.focus(); ta.select(); }, 0);
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(diagram.text).then(function () {
+      Cart.toast('Mermaid copied', [h('p', null, summary), preview], 'ok');
+    }, fallback);
+  }
+  fallback();
+  return Promise.resolve();
+}
+
 function layerDepth(m, qid, memo) {
   if (memo[qid] !== undefined) return memo[qid];
   memo[qid] = F.slots.supertypeChain(m, qid).length - 1;
@@ -60,6 +127,9 @@ Cart.registerView({
     var bodyEl = h('div', {'class': 'xbody'});
     var sideEl = h('div', {'class': 'xside'});
     var tsvBtn = d.button('Copy TSV', function () { F.tsv.copy(tsvRows, 'Matrix TSV'); }, {title: 'Copy the visible matrix as tab-separated values'});
+    var mermaidBtn = d.button('Copy Mermaid', function () {
+      try { copyMermaid(mermaidFlowchart(m, adjacencyData())); } catch (e) { Cart.toast('Copy Mermaid', String(e && e.message || e), 'bad'); }
+    }, {title: 'Copy the adjacency entities and their labeled semantic relations as a Mermaid flowchart (LR)'});
 
     function save() { d.storeJson('cart.matrix', saved); }
     function metaOptions() {
@@ -80,7 +150,7 @@ Cart.registerView({
       d.replace(modeBar, MODES.map(function (md) {
         return h('button', {type: 'button', role: 'tab', 'class': 'xmode', 'aria-selected': String(md[0] === mode),
           onclick: function () { mode = md[0]; saved.mode = mode; save(); render(); }}, md[1]);
-      }), ' ', tsvBtn);
+      }), ' ', tsvBtn, ' ', mermaidBtn);
     }
 
     var cm = {meta: null, type: null, incomplete: null, sort: null};
@@ -283,23 +353,34 @@ Cart.registerView({
       am.meta = d.select(metaOptions(), saved.ameta || '', {'aria-label': 'Meta kind'});
       am.pred = d.select([['', 'all predicates']].concat(Object.keys(preds).sort().map(function (p) { return [p, p]; })), saved.apred || '', {'aria-label': 'Predicate'});
       am.limit = d.select([['30', '30'], ['60', '60'], ['120', '120']], saved.alimit || '60', {'aria-label': 'Entity limit'});
-      am.rel = h('input', {type: 'checkbox', checked: saved.arel !== false, 'aria-label': 'Include relation entities'});
+      am.rel = h('input', {type: 'checkbox', checked: saved.arel !== false, 'aria-label': 'Project semantic relations'});
       [am.meta, am.pred, am.limit, am.rel].forEach(function (c) {
         c.addEventListener('change', function () {
           saved.ameta = am.meta.value; saved.apred = am.pred.value; saved.alimit = am.limit.value; saved.arel = am.rel.checked;
           save(); adjSel = null; renderBody();
         });
       });
-      d.replace(filtersEl, am.meta, ' ', am.pred, ' ', d.field('max', am.limit), ' ', d.field('relation entities (domain→range)', am.rel),
-        h('span', {'class': 'mut xlegend'}, ' rows are subjects, columns objects; ordered by supertype depth'));
+      d.replace(filtersEl, am.meta, ' ', am.pred, ' ', d.field('max', am.limit), ' ', d.field('semantic relations (verb glyphs)', am.rel),
+        h('span', {'class': 'mut xlegend'}, ' rows are subjects, columns objects; ordered by supertype depth · ',
+          GLYPH_LEGEND.map(function (g, i) { return [i ? ' ' : '', h('span', {'class': 'xg'}, g[0]), ' ' + g[1]]; })));
+    }
+
+    function adjOpts() {
+      return {
+        meta: am.meta ? am.meta.value : (saved.ameta || ''),
+        pred: am.pred ? am.pred.value : (saved.apred || ''),
+        limit: am.limit ? am.limit.value : (saved.alimit || '60'),
+        rel: am.rel ? am.rel.checked : saved.arel !== false
+      };
     }
 
     function adjacencyData() {
+      var o = adjOpts();
       var inSet = {};
       m.entities.forEach(function (e) {
         if (e.is_stub) return;
-        if (am.meta.value && e.meta_kind !== am.meta.value) return;
-        if (am.rel.checked && e.meta_kind === 'relation' && !am.meta.value) return;
+        if (o.meta && e.meta_kind !== o.meta) return;
+        if (o.rel && e.meta_kind === 'relation' && !o.meta) return;
         inSet[e.qid] = 1;
       });
       var links = {};
@@ -307,26 +388,33 @@ Cart.registerView({
       var preds = [];
       function link(a, b, label, obj) {
         if (!inSet[a] || !inSet[b]) return;
-        if (am.pred.value && label !== am.pred.value) return;
+        if (o.pred && label !== o.pred) return;
         var k = a + '\u0000' + b;
         (links[k] = links[k] || []).push(obj);
         degree[a] = (degree[a] || 0) + 1; degree[b] = (degree[b] || 0) + 1;
-        if (preds.indexOf(label) < 0) preds.push(label);
+        if (obj.type === 'fact' && !PRED_GLYPHS[label] && preds.indexOf(label) < 0) preds.push(label);
       }
       m.facts.forEach(function (f) {
         var q = S.objectQid(f);
         if (q && S.isLive(f)) link(f.subject, q, f.predicate, {type: 'fact', fact: f, label: f.predicate});
       });
-      if (am.rel.checked) {
+      if (o.rel && Cart.relprose) {
+        Cart.relprose.edges(m).forEach(function (x) {
+          var slug = (m.entity(x.relation) || {}).slug || x.relation;
+          link(x.from, x.to, slug, {type: 'relation', qid: x.relation, label: slug, glyph: x.glyph, verb: x.verb, kind: x.kind,
+            cardinality: x.cardinality, mutability: x.mutability, inverse: x.inverse, sentence: x.sentence});
+        });
+      } else if (o.rel) {
         m.relations().forEach(function (r) {
           if (typeof r.domain === 'string' && typeof r.range === 'string') {
             var slug = (m.entity(r.qid) || {}).slug || r.qid;
-            link(r.domain, r.range, slug, {type: 'relation', qid: r.qid, label: slug});
+            link(r.domain, r.range, slug, {type: 'relation', qid: r.qid, label: slug, glyph: '→', verb: slug, kind: 'relates',
+              cardinality: r.cardinality, inverse: false, sentence: m.label(r.domain) + ' → ' + slug + ' → ' + m.label(r.range)});
           }
         });
       }
       var memo = {};
-      var max = parseInt(am.limit.value, 10) || 60;
+      var max = parseInt(o.limit, 10) || 60;
       var ents = Object.keys(inSet).filter(function (q) { return degree[q]; });
       ents.sort(function (a, b) { return (degree[b] || 0) - (degree[a] || 0); });
       var truncated = ents.length > max;
@@ -342,7 +430,7 @@ Cart.registerView({
       tsvRows = [['subject \\ object'].concat(data.ents.map(function (q) { return m.label(q); }))];
       data.ents.forEach(function (a) {
         tsvRows.push([m.label(a)].concat(data.ents.map(function (b) {
-          return (data.links[a + '\u0000' + b] || []).map(function (x) { return x.label; }).join(', ');
+          return (data.links[a + '\u0000' + b] || []).map(linkText).join(', ');
         })));
       });
       if (!data.ents.length) return h('p', {'class': 'mut'}, 'No entity-to-entity links among these entities.');
@@ -356,14 +444,22 @@ Cart.registerView({
           return h('tr', {'class': ctx.selection.has(a) ? 'sel' : null}, h('th', {'class': 'xrh'}, P(a, 'entity')), data.ents.map(function (b) {
             var ls = data.links[a + '\u0000' + b] || [];
             var picked = adjSel && adjSel.a === a && adjSel.b === b;
-            var labels = [];
-            ls.forEach(function (x) { if (labels.indexOf(x.label) < 0) labels.push(x.label); });
+            var marks = [], sentences = [], seen = {};
+            ls.forEach(function (x) {
+              var g = x.type === 'relation' ? x.glyph : (PRED_GLYPHS[x.label] || [null])[0];
+              var key = g ? 'g' + g : 'p' + x.label;
+              sentences.push(x.type === 'relation' ? x.sentence : m.label(a) + ' ' + linkText(x) + ' → ' + m.label(b));
+              if (seen[key]) return;
+              seen[key] = 1;
+              marks.push(g ? h('span', {'class': 'xg' + (x.type === 'relation' ? ' k-' + x.kind : '')}, g)
+                : h('span', {'class': 'xsw pc' + hashIndex(data.preds, x.label)}, x.label.charAt(0).toUpperCase()));
+            });
             return h('td', {'class': 'xa' + (ls.length ? ' on' : '') + (picked ? ' picked' : '') + (a === b ? ' diag' : '')},
-              h('button', {type: 'button', 'class': 'xab', title: m.label(a) + ' → ' + m.label(b) + (labels.length ? ': ' + labels.join(', ') : ' (no link; click to assert)'),
-                'aria-label': m.label(a) + ' to ' + m.label(b),
+              h('button', {type: 'button', 'class': 'xab', title: sentences.length ? sentences.join('\n') : m.label(a) + ' → ' + m.label(b) + ' (no link; click to assert)',
+                'aria-label': sentences.length ? sentences.join('; ') : m.label(a) + ' to ' + m.label(b),
                 onclick: function () { adjSel = {a: a, b: b, links: ls}; renderBody(); renderSide(); }},
-                labels.slice(0, 3).map(function (p) { return h('span', {'class': 'xsw pc' + hashIndex(data.preds, p)}, p.charAt(0).toUpperCase()); }),
-                labels.length > 3 ? h('span', {'class': 'mut'}, '+' + (labels.length - 3)) : null));
+                marks.slice(0, 3),
+                marks.length > 3 ? h('span', {'class': 'mut'}, '+' + (marks.length - 3)) : null));
           }));
         })));
       return [legend, h('div', {'class': 'xscroll'}, table)];
@@ -374,7 +470,8 @@ Cart.registerView({
       if (mode !== 'adjacency' || !adjSel) { d.clear(sideEl); return; }
       var a = adjSel.a, b = adjSel.b;
       var linksEl = adjSel.links.length ? h('ul', {'class': 'plain'}, adjSel.links.map(function (x) {
-        return h('li', null, x.type === 'fact' ? [P(x.fact.predicate, 'predicate'), ' ', P(x.fact, 'fact', {label: '•'})] : ['relation ', P(x.qid, 'entity')]);
+        return h('li', null, x.type === 'fact' ? [P(x.fact.predicate, 'predicate'), ' ', P(x.fact, 'fact', {label: '•'})]
+          : [h('span', {'class': 'xg'}, x.glyph), ' ', x.sentence, ' · ', P(x.qid, 'entity', {label: 'relation'})]);
       })) : h('p', {'class': 'mut'}, 'No link yet.');
       var form = null;
       if (F.slots.canTell(m)) {

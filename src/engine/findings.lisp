@@ -102,3 +102,88 @@ POSSIBLE-DUPLICATES: list of POSSIBLE-DUPLICATE-ENTRY objects."
                   (findings-of-kind scoped :frontier-stub))
           :active-contradictions (findings-of-kind scoped :single-valued-contradiction)
           :possible-duplicates possible-duplicates)))
+
+;;; Ontology-quality pack: advisory lints over modeled ontology entities (every meta-kind but
+;;; :general). They never feed a gate counter.
+
+(defmethod rule-packs append ((cluster general-cluster))
+  '(:ontology-quality))
+
+(defmethod rule-packs append ((cluster app-design-cluster))
+  '(:ontology-quality))
+
+(alexandria:define-constant +taxonomy-predicates+ '("supertype" "is-a" "subsumes") :test #'equal)
+
+(alexandria:define-constant +flat-taxonomy-min-concepts+ 15)
+
+(alexandria:define-constant +isolation-min-entities+ 3)
+
+(alexandria:define-constant +sentence-predicate-min-segments+ 4)
+
+(defun ontology-entity-p (entity)
+  (and (not (entity-stub-p entity)) (not (eq (entity-meta-kind entity) :general))))
+
+(defun wm-ontology-entities (wm)
+  (sort (remove-if-not #'ontology-entity-p (alexandria:hash-table-values (wm-entities wm)))
+        #'string< :key #'entity-qid))
+
+(defun blank-string-p (value)
+  (or (null value)
+      (and (stringp value)
+           (every (lambda (c) (member c '(#\Space #\Tab #\Newline #\Return #\Page))) value))))
+
+(defun slug-segment-count (slug)
+  (1+ (count #\- slug)))
+
+(define-finding-rule missing-summaries (wm :pack :ontology-quality)
+  "Ontology entities with no summary, or a blank one."
+  (loop for entity in (wm-ontology-entities wm)
+        when (blank-string-p (entity-summary entity))
+          collect (make-finding* :missing-summary (wm-cluster-id wm) (list (entity-qid entity))
+                                 :severity :advisory
+                                 :detail (json-object "meta_kind" (vocab-string (entity-meta-kind entity))))))
+
+(define-finding-rule overly-specific-predicates (wm :pack :ontology-quality)
+  "Non-pillar predicates used by exactly one live fact whose slug reads like a sentence: a claim that
+should be an invariant or typed entity rather than a predicate."
+  (loop for predicate being the hash-keys of (wm-facts-by-predicate wm) using (hash-value facts)
+        when (and (null (rest facts))
+                  (null (pillar-predicate predicate))
+                  (>= (slug-segment-count predicate) +sentence-predicate-min-segments+))
+          collect (let ((fact (first facts)))
+                    (make-finding* :overly-specific-predicate (wm-cluster-id wm) (list (fact-subject fact))
+                                   :severity :advisory
+                                   :detail (json-object "predicate" predicate "fact_id" (fact-id fact))))))
+
+(defun entity-linked-p (wm qid)
+  (or (wm-facts-referencing wm qid)
+      (some (lambda (fact) (entity-object-p (fact-object fact))) (wm-facts-about wm qid))
+      (some (lambda (info) (or (equal qid (relation-info-domain info)) (equal qid (relation-info-range info))))
+            (wm-relations wm))))
+
+(define-finding-rule isolated-entities (wm :pack :ontology-quality)
+  "Ontology entities with no entity-valued fact in either direction, in clusters large enough to have
+a graph."
+  (let ((entities (wm-ontology-entities wm)))
+    (when (>= (length entities) +isolation-min-entities+)
+      (loop for entity in entities
+            for qid = (entity-qid entity)
+            unless (entity-linked-p wm qid)
+              collect (make-finding* :isolated-entity (wm-cluster-id wm) (list qid)
+                                     :severity :advisory
+                                     :detail (json-object "meta_kind" (vocab-string (entity-meta-kind entity))))))))
+
+(defun taxonomy-present-p (wm)
+  (or (some (lambda (predicate) (wm-facts-with-predicate wm predicate)) +taxonomy-predicates+)
+      (some #'schema-card-parent-type-slug (alexandria:hash-table-values (wm-schema-cards wm)))
+      (some (lambda (info) (equal "is-a" (wm-first-value wm (relation-info-qid info) "relation-kind")))
+            (wm-relations wm))))
+
+(define-finding-rule flat-taxonomy (wm :pack :ontology-quality)
+  "A cluster with many concepts and no subsumption at all: no supertype/is-a/subsumes fact, no is-a
+relation and no schema card with a parent type."
+  (let ((concepts (length (wm-entities-of-meta-kind wm :concept))))
+    (when (and (>= concepts +flat-taxonomy-min-concepts+) (not (taxonomy-present-p wm)))
+      (list (make-finding* :flat-taxonomy (wm-cluster-id wm) '()
+                           :severity :advisory
+                           :detail (json-object "concepts" concepts))))))

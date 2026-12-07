@@ -14,6 +14,14 @@
 [data-view="wiki"] .warticle .aka{margin:0;font-size:13px;color:var(--mut)}
 [data-view="wiki"] .warticle .body{margin:4px 0}
 [data-view="wiki"] .warticle .missing{font-size:13px}
+[data-view="wiki"] .wrel{margin:4px 0 6px;font-size:14px}
+[data-view="wiki"] .wrel .rp-group{margin:2px 0}
+[data-view="wiki"] .wrel .rp-gh{font-family:var(--sans);font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
+[data-view="wiki"] .wrel .rp-line{padding-left:10px}
+[data-view="wiki"] .wrel .rp-glyph{color:var(--acc);font-family:var(--mono)}
+[data-view="wiki"] .wrel .rp-verb{font-style:italic}
+[data-view="wiki"] .wrel .rp-card{font-family:var(--mono);font-size:12px;color:var(--mut)}
+[data-view="wiki"] .wrel .rp-mut,[data-view="wiki"] .wrel .rp-via{color:var(--mut);font-size:12px;font-family:var(--sans)}
 [data-view="wiki"] .wnote{font-size:13px;color:var(--warn);font-family:var(--sans)}
 [data-view="wiki"] .bm{margin-left:auto;background:none;border:0;cursor:pointer;color:var(--acc);font-size:15px}
 [data-view="wiki"] .cite{font-family:var(--sans);font-size:10px;margin-left:1px}
@@ -30,3 +38,4 @@ html[data-theme=genera] [data-view="wiki"] .wpane{border:1px solid #000;border-r
 html[data-theme=genera] [data-view="wiki"] .warticle.current{background:none;outline:1px dashed #000}
 html[data-theme=genera] [data-view="wiki"] .bm,html[data-theme=genera] [data-view="wiki"] .cite .pres,html[data-theme=genera] [data-view="wiki"] .linkish,html[data-theme=genera] [data-view="wiki"] .wnote{color:#000}
 html[data-theme=genera] [data-view="wiki"] .bib li.current{background:#000;color:#fff}
+html[data-theme=genera] [data-view="wiki"] .wrel .rp-glyph{color:#000}

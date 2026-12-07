@@ -86,7 +86,7 @@
         (fiveam:is (equal (if (equal version "unknown") "2025-11-25" version) (gethash "protocolVersion" result)))
         (fiveam:is (equal "{\"tools\":{\"listChanged\":false}}" (json-string (gethash "capabilities" result))))
         (fiveam:is (equal "cartulary" (wire-path result "serverInfo" "name")))
-        (fiveam:is (equal "1.1.0" (wire-path result "serverInfo" "version")))))
+        (fiveam:is (equal "1.2.0" (wire-path result "serverInfo" "version")))))
     (fiveam:is (equal "" (wire-request "/mcp" :status 202
                                        :body (json-object "jsonrpc" "2.0" "method" "notifications/initialized"))))
     (fiveam:is (equal "{}" (json-string (wire-path (wire-request "/mcp" :body (rpc-request "ping")) "result"))))

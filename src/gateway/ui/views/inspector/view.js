@@ -80,6 +80,8 @@ function inspectEntity(m, qid, cluster) {
       })));
   });
   out.push(section('Facts', rows.length ? h('table', {'class': 'grid facts'}, h('tbody', null, rows)) : h('p', {'class': 'mut'}, 'No live facts.'), facts.length));
+  var rel = e && Cart.relprose ? Cart.relprose.prose(src, qid) : null;
+  if (rel && rel.node) out.push(section('Relations (reading)', h('div', {'class': 'irel'}, rel.node), rel.lines.length || undefined));
   if (own && e) {
     var status = m.facetStatus(qid);
     if (status.length) {

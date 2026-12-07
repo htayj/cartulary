@@ -8,7 +8,7 @@
 ;;; four catalog gate counters.
 
 (defmethod rule-packs append ((cluster source-catalog-cluster))
-  '(:catalog))
+  '(:catalog :ontology-quality))
 
 (alexandria:define-constant +gate-finding-kinds+
     '((:uncataloged-anchors :uncataloged-anchor)

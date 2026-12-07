@@ -95,12 +95,12 @@
 (fiveam:test rule-packs-and-findings-append
   (let ((general (make-cluster-instance :layer-kind :general :id "historical-computing"))
         (probe (make-instance 'probe-catalog-cluster :id "source/probe")))
-    (fiveam:is (equal '(:baseline) (rule-packs general)))
-    (fiveam:is (equal '(:baseline :catalog :probe) (rule-packs probe)))
+    (fiveam:is (equal '(:baseline :ontology-quality) (rule-packs general)))
+    (fiveam:is (equal '(:baseline :catalog :ontology-quality :probe) (rule-packs probe)))
     (fiveam:is (equal '(:probe-finding) (derive-findings nil probe nil)))))
 
 (fiveam:test contract-version
-  (fiveam:is (string= "1.1.0" +contract-version+)))
+  (fiveam:is (string= "1.2.0" +contract-version+)))
 
 ;;; Identity & vocabulary
 
@@ -146,8 +146,9 @@
   (fiveam:is (eq :human-verified (parse-vocab 'fact-status "human-verified")))
   (fiveam:is (equal '("general" "source-catalog" "synthesis" "app-design") (vocabulary-strings 'layer-kind)))
   (fiveam:is (= 9 (length +derivation-operators+)))
-  (fiveam:is (= 16 (length +finding-kinds+)))
+  (fiveam:is (= 20 (length +finding-kinds+)))
   (fiveam:is (eq :dangling-disposition-target (parse-vocab 'finding-kind "dangling-disposition-target")))
+  (fiveam:is (eq :overly-specific-predicate (parse-vocab 'finding-kind "overly-specific-predicate")))
   (fiveam:is (= 7 (length +invariant-families+)))
   (fiveam:is (null (find-symbol "ZZ-NOT-A-LAYER" :keyword)))
   (signals-validation ("layer_kind") (parse-vocab 'layer-kind "zz-not-a-layer"))

@@ -57,7 +57,10 @@ Bibliography.prototype.cite = function (fact) {
 
 function article(m, e, ctx, bib, b) {
   var qid = e.qid;
+  var rp = Cart.relprose;
+  var rel = rp ? rp.prose(m, qid) : null;
   var prose = Cart.prose.facets(m, qid, {cluster: ctx.cluster, cite: function (f) { return bib.cite(f); }});
+  if (rel) prose = rp.prune(m, qid, prose, rel);
   var marked = b.current.indexOf(qid) >= 0;
   var findings = m.findingsBySubject.get(qid) || [];
   return h('article', {'class': 'warticle', 'data-qid': qid},
@@ -67,6 +70,7 @@ function article(m, e, ctx, bib, b) {
     e.summary ? h('p', {'class': 'lede'}, e.summary) : null,
     (e.aliases || []).length ? h('p', {'class': 'aka'}, 'Also called ', e.aliases.join(', '), '.') : null,
     h('p', {'class': 'body'}, prose.map(function (s) { return [s.node, ' ']; })),
+    rel && rel.node ? h('div', {'class': 'wrel'}, rel.node) : null,
     findings.length ? h('p', {'class': 'wnote'}, 'Open findings: ', findings.map(function (f, i) { return [i ? ', ' : '', P(f, 'finding', {label: f.kind})]; }), '.') : null);
 }
 

@@ -80,7 +80,7 @@
     (fiveam:is (member "CQ-PROCESS-GEOMETRY" (mapcar (lambda (finding) (gethash "cq_code" (finding-detail finding)))
                                                      (cfindings kb :unanswered-cq))
                        :test #'string=))
-    (fiveam:is (equal '(:baseline :catalog) (rule-packs (engine:find-cluster kb *cc*)))))
+    (fiveam:is (equal '(:baseline :catalog :ontology-quality) (rule-packs (engine:find-cluster kb *cc*)))))
   (signals-validation ("cq_packs")
     (engine:create-cluster (engine:make-kb :backend (backend-open (cartulary.memory:make-memory-backend)))
                            :id "source/other" :description "x" :layer-kind :source-catalog :cq-packs '("no-such-pack")))

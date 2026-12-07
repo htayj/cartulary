@@ -375,6 +375,51 @@
     (fiveam:is (= 2 (length (getf (get-gaps kb *ic* :target "computer") :findings))))
     (signals-validation ("kinds") (get-gaps kb *ic* :kinds '("not-a-kind")))))
 
+(defun quality-kb ()
+  (let ((kb (ikb)))
+    (engine:create-cluster kb :id *ic* :description "Multiplexer ontology" :layer-kind :general :agent-id "tester")
+    (engine:define-type kb *ic* "thing" :meta-kind "concept")
+    (itell kb (list (iassert "pane" "belongs-to" "frame")
+                    (iassert "frame" "changed-incarnation-clears-short-id-table" 1)
+                    (iassert "orphan" "note" 1)
+                    (iassert "dec" "founded" 1957))
+           :entities (list (list :slug "frame" :type "thing" :summary "Top-level frame.")
+                           (list :slug "pane" :type "thing" :summary "   ")
+                           (list :slug "orphan" :type "thing" :summary "Nothing points here.")
+                           (list :slug "dec")))
+    kb))
+
+(defun quality-subjects (kb kind)
+  (mapcar (lambda (finding) (first (finding-subjects finding)))
+          (getf (get-gaps kb *ic* :kinds (list kind)) :findings)))
+
+(fiveam:test ontology-quality-lints-are-advisory
+  (let ((kb (quality-kb)))
+    (fiveam:is (equal (list (iq "pane")) (quality-subjects kb "missing-summary"))
+               "blank summaries count as missing; :general entities are exempt")
+    (fiveam:is (equal (list (iq "frame")) (quality-subjects kb "overly-specific-predicate")))
+    (fiveam:is (equal "changed-incarnation-clears-short-id-table"
+                      (gethash "predicate" (finding-detail (first (getf (get-gaps kb *ic* :kinds '("overly-specific-predicate"))
+                                                                       :findings))))))
+    (fiveam:is (equal (list (iq "orphan")) (quality-subjects kb "isolated-entity")))
+    (fiveam:is (null (quality-subjects kb "flat-taxonomy")))
+    (let ((all (get-gaps kb *ic*)))
+      (fiveam:is (null (result-schema-errors "get_gaps" all)))
+      (fiveam:is (every (lambda (finding) (eq :advisory (finding-severity finding))) (getf all :findings))))
+    (itell kb (list (iassert "frame" "changed-incarnation-clears-short-id-table" 2)))
+    (fiveam:is (null (quality-subjects kb "overly-specific-predicate")) "a predicate used twice is vocabulary")))
+
+(fiveam:test flat-taxonomy-needs-many-concepts-and-no-subsumption
+  (let ((kb (quality-kb)))
+    (itell kb (loop for i below 12 collect (iassert (format nil "c~D" i) "belongs-to" "frame"))
+           :entities (loop for i below 12 collect (list :slug (format nil "c~D" i) :type "thing" :summary "c")))
+    (fiveam:is (equal '(nil) (mapcar #'finding-subjects
+                                     (getf (get-gaps kb *ic* :kinds '("flat-taxonomy")) :findings))))
+    (fiveam:is (= 15 (gethash "concepts" (finding-detail (first (getf (get-gaps kb *ic* :kinds '("flat-taxonomy"))
+                                                                     :findings))))))
+    (itell kb (list (iassert "c1" "supertype" "c0")))
+    (fiveam:is (null (getf (get-gaps kb *ic* :kinds '("flat-taxonomy")) :findings)))))
+
 ;;; resolve-entity and duplicates
 
 (fiveam:test exact-normalized-match-precedes-resolver
