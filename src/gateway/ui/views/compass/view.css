@@ -1,0 +1,83 @@
+[data-view="compass"] .compassview{display:flex;flex-direction:column;gap:6px}
+[data-view="compass"] .cp-controls .bar{gap:6px;margin-bottom:4px;align-items:center}
+[data-view="compass"] .cp-status{font-size:12px;font-style:italic}
+[data-view="compass"] .cp-pathbar{font-size:13px;padding:4px 6px;border:1px solid var(--line);border-radius:var(--radius);background:var(--card)}
+[data-view="compass"] .cp-pf{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--mut)}
+[data-view="compass"] .cp-paths{display:flex;flex-direction:column;gap:4px;font-size:13px}
+[data-view="compass"] .cp-paths:empty{display:none}
+[data-view="compass"] .cp-chain{display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px;padding:4px 8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--card)}
+[data-view="compass"] .cp-pnum{font-family:var(--mono);margin-right:4px}
+[data-view="compass"] .cp-plen{margin-left:auto;font-size:11px}
+[data-view="compass"] .cp-pclear{align-self:flex-start}
+[data-view="compass"] .cp-chip{display:inline-block;padding:1px 8px;border:1.5px solid var(--meta-general);border-radius:5px;background:var(--bg);font-weight:600;font-size:12px;color:var(--fg);text-decoration:none}
+[data-view="compass"] .cp-chip.k-concept{border-color:var(--meta-concept)}
+[data-view="compass"] .cp-chip.k-relation{border-color:var(--meta-relation)}
+[data-view="compass"] .cp-chip.k-invariant{border-color:var(--meta-invariant)}
+[data-view="compass"] .cp-chip.k-operation{border-color:var(--meta-operation)}
+[data-view="compass"] .cp-hop{display:inline-flex;align-items:center;gap:1px;font:11px var(--mono);color:var(--rk-assoc);border-bottom:0;text-decoration:none}
+[data-view="compass"] .cp-hop-verb{padding:0 6px;border:1px solid currentColor;border-radius:8px;background:var(--card);color:var(--fg)}
+[data-view="compass"] .cp-hop-line{color:inherit;font-weight:700}
+[data-view="compass"] .cp-hop.rk-taxonomy{color:var(--rk-taxonomy)}
+[data-view="compass"] .cp-hop.rk-contains{color:var(--rk-contains)}
+[data-view="compass"] .cp-hop.rk-owns{color:var(--rk-owns)}
+[data-view="compass"] .cp-hop.rk-process{color:var(--rk-process)}
+[data-view="compass"] .cp-hop.rk-constraint{color:var(--rk-constraint)}
+[data-view="compass"] .cp-trail{font-size:12px;display:flex;flex-wrap:wrap;align-items:center;gap:2px}
+[data-view="compass"] .cp-crumb{font:inherit;font-size:12px;background:none;border:0;padding:0 2px;color:var(--acc);cursor:pointer;text-decoration:underline dotted}
+[data-view="compass"] .cp-crumb.cur{color:var(--fg);text-decoration:none}
+[data-view="compass"] .cp-stage{position:relative}
+[data-view="compass"] .cpsvg{display:block;width:100%;height:calc(100vh - 300px);min-height:380px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);touch-action:none;user-select:none;cursor:grab}
+[data-view="compass"] .cpsvg.panning{cursor:grabbing}
+[data-view="compass"] .cp-empty{position:absolute;top:40%;left:0;right:0;text-align:center}
+[data-view="compass"] .cp-empty[hidden]{display:none}
+[data-view="compass"] .cp-cbox{fill:var(--card);stroke:var(--meta-general);stroke-width:2}
+[data-view="compass"] .cp-cband{fill:var(--meta-general)}
+[data-view="compass"] .cp-center.k-concept .cp-cbox{stroke:var(--meta-concept)}
+[data-view="compass"] .cp-center.k-concept .cp-cband{fill:var(--meta-concept)}
+[data-view="compass"] .cp-center.k-relation .cp-cbox{stroke:var(--meta-relation)}
+[data-view="compass"] .cp-center.k-relation .cp-cband{fill:var(--meta-relation)}
+[data-view="compass"] .cp-center.k-invariant .cp-cbox{stroke:var(--meta-invariant)}
+[data-view="compass"] .cp-center.k-invariant .cp-cband{fill:var(--meta-invariant)}
+[data-view="compass"] .cp-center.k-operation .cp-cbox{stroke:var(--meta-operation)}
+[data-view="compass"] .cp-center.k-operation .cp-cband{fill:var(--meta-operation)}
+[data-view="compass"] .cp-center{cursor:default;outline:none}
+[data-view="compass"] .cp-cname{font:700 15px var(--sans);fill:var(--fg)}
+[data-view="compass"] .cp-cmeta{font:11px var(--mono);fill:var(--mut)}
+[data-view="compass"] .cp-csum{font:11.5px var(--sans);fill:var(--fg)}
+[data-view="compass"] .cp-btn{cursor:pointer;outline:none}
+[data-view="compass"] .cp-btn rect{fill:var(--bg);stroke:var(--line)}
+[data-view="compass"] .cp-btn:hover rect,[data-view="compass"] .cp-btn:focus rect{stroke:var(--acc);stroke-width:1.6}
+[data-view="compass"] .cp-btxt{font:11px var(--sans);fill:var(--fg);pointer-events:none}
+[data-view="compass"] .cp-ncard{cursor:pointer;outline:none}
+[data-view="compass"] .cp-nbox{fill:var(--card);stroke:var(--line);stroke-width:1.2}
+[data-view="compass"] .cp-nband{fill:var(--meta-general)}
+[data-view="compass"] .cp-ncard.k-concept .cp-nband{fill:var(--meta-concept)}
+[data-view="compass"] .cp-ncard.k-relation .cp-nband{fill:var(--meta-relation)}
+[data-view="compass"] .cp-ncard.k-invariant .cp-nband{fill:var(--meta-invariant)}
+[data-view="compass"] .cp-ncard.k-operation .cp-nband{fill:var(--meta-operation)}
+[data-view="compass"] .cp-ncard.k-stub .cp-nbox{stroke-dasharray:3 2}
+[data-view="compass"] .cp-ncard:hover .cp-nbox,[data-view="compass"] .cp-ncard:focus .cp-nbox,[data-view="compass"] .cp-ncard.on .cp-nbox{stroke:var(--fg);stroke-width:2}
+[data-view="compass"] .cp-nname{font:600 12px var(--sans);fill:var(--fg);pointer-events:none}
+[data-view="compass"] .cp-nmeta{font:10.5px var(--mono);fill:var(--mut);pointer-events:none}
+[data-view="compass"] .cp-more{cursor:pointer;outline:none}
+[data-view="compass"] .cp-more rect{fill:var(--bg);stroke:var(--line);stroke-dasharray:4 3}
+[data-view="compass"] .cp-more:hover rect,[data-view="compass"] .cp-more:focus rect{stroke:var(--fg)}
+[data-view="compass"] .cp-arrow{opacity:.9}
+[data-view="compass"] .cp-ztitle{font:11px var(--sans);fill:var(--mut);letter-spacing:.03em}
+[data-view="compass"] .cp-detail{border:1px solid var(--line);border-radius:var(--radius);background:var(--card);padding:6px 10px;font-size:13px}
+[data-view="compass"] .cp-detail[hidden]{display:none}
+[data-view="compass"] .cp-dhead{display:flex;gap:6px;align-items:baseline;border-bottom:1px solid var(--line);padding-bottom:4px;margin-bottom:4px}
+[data-view="compass"] .cp-dx{margin-left:auto;padding:0 6px}
+[data-view="compass"] .cp-dlist li{margin:3px 0}
+[data-view="compass"] .cp-dkind{font:11px var(--mono);padding:0 4px;border:1px solid var(--line);border-radius:var(--radius)}
+[data-view="compass"] .cp-dverb{font-family:var(--mono);font-size:12px}
+[data-view="compass"] .cp-dmut{font-size:12px;margin-left:16px}
+html[data-theme=genera] [data-view="compass"] .cpsvg,html[data-theme=genera] [data-view="compass"] .cp-detail,html[data-theme=genera] [data-view="compass"] .cp-pathbar,html[data-theme=genera] [data-view="compass"] .cp-chain{border:1px solid #000;border-radius:0;background:#fff}
+html[data-theme=genera] [data-view="compass"] .cp-cbox{fill:#fff;stroke:#000;stroke-width:2;rx:0;ry:0}
+html[data-theme=genera] [data-view="compass"] .cp-cband,html[data-theme=genera] [data-view="compass"] .cp-nband{fill:#000}
+html[data-theme=genera] [data-view="compass"] .cp-nbox,html[data-theme=genera] [data-view="compass"] .cp-btn rect,html[data-theme=genera] [data-view="compass"] .cp-more rect{fill:#fff;stroke:#000;rx:0;ry:0}
+html[data-theme=genera] [data-view="compass"] .cp-cname,html[data-theme=genera] [data-view="compass"] .cp-csum,html[data-theme=genera] [data-view="compass"] .cp-nname,html[data-theme=genera] [data-view="compass"] .cp-btxt{fill:#000;font-family:var(--mono)}
+html[data-theme=genera] [data-view="compass"] .cp-cmeta,html[data-theme=genera] [data-view="compass"] .cp-nmeta,html[data-theme=genera] [data-view="compass"] .cp-ztitle{fill:#000}
+html[data-theme=genera] [data-view="compass"] .cp-ncard.on .cp-nbox,html[data-theme=genera] [data-view="compass"] .cp-ncard:hover .cp-nbox{stroke-width:3}
+html[data-theme=genera] [data-view="compass"] .cp-chip,html[data-theme=genera] [data-view="compass"] .cp-hop-verb,html[data-theme=genera] [data-view="compass"] .cp-dkind{border:1px solid #000;border-radius:0;color:#000;background:#fff}
+html[data-theme=genera] [data-view="compass"] .cp-hop,html[data-theme=genera] [data-view="compass"] .cp-crumb{color:#000}

@@ -1,10 +1,14 @@
 'use strict';
-var d = Cart.dom, h = d.h, P = Cart.present, S = Cart.store, L = Cart.lib.layout;
+var d = Cart.dom, h = d.h, P = Cart.present, S = Cart.store, L = Cart.lib.layout, R = L.relations;
 
 var VIEW = 'graph';
 var EGO_DEFAULT_ABOVE = 1500;
 var FADE_EGO_BELOW = 600;
 var EDGE_LABELS_MAX = 400;
+var EDGE_PILLS_AUTO = 80;
+var FOCUS_PILLS_MAX = 120;
+var FAN = 26;
+var PILL_CHARS = 30;
 var DERIV_PRODUCT_MAX = 64;
 var FAMILIES = ['concept', 'relation', 'invariant', 'operation', 'synthesis', 'other'];
 var TAXONOMY = ['supertype', 'subsumes', 'is-a', 'instance-of', 'subclass-of', 'kind-of'];
@@ -12,6 +16,7 @@ var live = {instance: null};
 var markerSeq = 0;
 
 function familyOf(pred) {
+  if (/^relation:/.test(pred)) return 'relation';
   if (/^(align|deriv):/.test(pred) || pred === 'derived-from' || pred === 'derives-from') return 'synthesis';
   var hit = null;
   S.PILLARS.forEach(function (kind) {
@@ -43,8 +48,17 @@ function shapeEl(kind, r) {
   }
 }
 
-function universe(m, cluster) {
+function derivationSem(m, dv, s, t) {
+  var v = R.predicateVerbs(m, 'deriv:' + dv.operator);
+  return {id: 'deriv:' + dv.id + ':' + s + '>' + t, from: s, to: t, s: s, t: t, kind: 'assoc', verb: v.forward, inverseVerb: v.inverse,
+    card: '', inverseCard: '', label: v.forward, inverseLabel: v.inverse, pred: 'deriv:' + dv.operator, name: dv.operator,
+    relator: null, fact: null, obj: dv, objType: 'derivation', mutability: null, live: dv.status !== 'superseded', collapsed: false};
+}
+
+function universe(m, cluster, collapse) {
   var nodes = new Map(), edges = [];
+  var idx = R.index(m);
+  var stats = {collapsed: 0, suppressed: 0};
   function node(qid) {
     var n = nodes.get(qid);
     if (n) return n;
@@ -53,35 +67,36 @@ function universe(m, cluster) {
     nodes.set(qid, n);
     return n;
   }
-  m.entities.forEach(function (e) { node(e.qid); });
+  function addSem(sem, extra) {
+    node(sem.from); node(sem.to);
+    edges.push(Object.assign({s: sem.from, t: sem.to, pred: sem.pred, kind: 'fact', obj: sem, type: 'semantic-edge', sem: sem,
+      relKind: sem.kind, live: sem.live !== false, disputed: !!sem.disputed}, extra || {}));
+  }
+  m.entities.forEach(function (e) { if (!(collapse && idx.hidesNode(e.qid))) node(e.qid); });
   var retracting = Cart.cmd.pendingRetractions(cluster);
   m.facts.forEach(function (f) {
-    var t = S.objectQid(f);
-    if (!t) return;
-    node(f.subject); node(t);
-    edges.push({s: f.subject, t: t, pred: f.predicate, kind: 'fact', obj: f, type: 'fact',
-      live: S.isLive(f), disputed: f.status === 'disputed', pendingRetract: retracting.has(f.id)});
+    if (!S.objectQid(f)) return;
+    if (collapse && idx.collapsesFact(f)) return;
+    if (collapse && S.isLive(f) && idx.redundant(f)) { stats.suppressed++; return; }
+    addSem(R.factEdge(m, f), {pendingRetract: retracting.has(f.id)});
   });
+  if (collapse) idx.relators.forEach(function (sem) { stats.collapsed++; addSem(sem, {kind: 'relation'}); });
   m.alignments.forEach(function (a) {
-    if (!a.left || !a.right) return;
-    node(a.left); node(a.right);
-    edges.push({s: a.left, t: a.right, pred: 'align:' + a.alignment_rel, kind: 'align', obj: a, type: 'alignment', live: true});
+    var sem = R.alignmentEdge(m, a);
+    if (sem) addSem(sem, {kind: 'align'});
   });
   m.derivations.forEach(function (dv) {
     var src = dv.source_entities || [], tgt = dv.target_entities || [];
     if (src.length * tgt.length > DERIV_PRODUCT_MAX) return;
     src.forEach(function (s) {
-      tgt.forEach(function (t) {
-        node(s); node(t);
-        edges.push({s: s, t: t, pred: 'deriv:' + dv.operator, kind: 'deriv', obj: dv, type: 'derivation', live: dv.status !== 'superseded'});
-      });
+      tgt.forEach(function (t) { addSem(derivationSem(m, dv, s, t), {kind: 'deriv'}); });
     });
   });
   Cart.cmd.pendingFacts(cluster).forEach(function (f) {
-    var t = f.object && typeof f.object.entity === 'string' ? f.object.entity : null;
-    if (!t) return;
-    node(f.subject); node(t);
-    edges.push({s: f.subject, t: t, pred: f.predicate, kind: 'pending', obj: f, type: 'pending-fact', live: true, pending: true});
+    if (!(f.object && typeof f.object.entity === 'string')) return;
+    var sem = R.factEdge(m, Object.assign({status: 'active'}, f));
+    sem.pending = true;
+    addSem(sem, {kind: 'pending', pending: true, live: true});
   });
   var preds = new Map();
   edges.forEach(function (e, i) {
@@ -90,11 +105,12 @@ function universe(m, cluster) {
     preds.set(e.pred, (preds.get(e.pred) || 0) + 1);
     if (e.live) { nodes.get(e.s).degree++; nodes.get(e.t).degree++; }
   });
-  return {nodes: nodes, edges: edges, preds: preds};
+  return {nodes: nodes, edges: edges, preds: preds, stats: stats};
 }
 
 function defaultFilters() {
-  return {kinds: {}, preds: {}, family: 'all', imported: true, retracted: false, unlinked: true, ego: 'all', labels: 'auto'};
+  return {kinds: {}, preds: {}, family: 'all', imported: true, retracted: false, unlinked: true, ego: 'all', labels: 'auto',
+    collapse: true, edgeLabels: 'auto', edgeKinds: {}};
 }
 
 function loadFilters() {
@@ -121,12 +137,12 @@ function mountGraph(el, ctx) {
 
   Object.keys(stored.pos || {}).forEach(function (q) { var p = stored.pos[q]; pos.set(q, {x: p[0], y: p[1]}); });
 
+  if (!filters.edgeKinds || typeof filters.edgeKinds !== 'object') filters.edgeKinds = {};
+  var selectedEdge = null;
+  var pillEls = [];
+
   var svg = d.svg('svg', {'class': 'gsvg', role: 'img', 'aria-label': 'Entity graph of ' + m.id, preserveAspectRatio: 'xMidYMid meet'});
-  var defs = d.svg('defs', null,
-    d.svg('marker', {id: mid, viewBox: '0 -4 8 8', refX: 7, refY: 0, markerWidth: 7, markerHeight: 7, orient: 'auto'},
-      d.svg('path', {d: 'M0,-4L8,0L0,4Z', 'class': 'arrowhead'})),
-    d.svg('marker', {id: mid + '-bad', viewBox: '0 -4 8 8', refX: 7, refY: 0, markerWidth: 7, markerHeight: 7, orient: 'auto'},
-      d.svg('path', {d: 'M0,-4L8,0L0,4Z', 'class': 'arrowhead bad'})));
+  var defs = d.svg('defs', null, L.edgeMarkers(mid));
   var gEdges = d.svg('g', {'class': 'g-edges'});
   var gLabels = d.svg('g', {'class': 'g-elabels'});
   var gNodes = d.svg('g', {'class': 'g-nodes'});
@@ -165,6 +181,7 @@ function mountGraph(el, ctx) {
     var nodeOk = function (n) { return !kindsOff[n.kind] && (filters.imported || !n.imported); };
     var edges = U.edges.filter(function (e) {
       if (predsOff[e.pred]) return false;
+      if (filters.edgeKinds[e.relKind]) return false;
       if (filters.family !== 'all' && e.family !== filters.family) return false;
       if (!e.live && !filters.retracted) return false;
       return nodeOk(U.nodes.get(e.s)) && nodeOk(U.nodes.get(e.t));
@@ -240,20 +257,68 @@ function mountGraph(el, ctx) {
   }
 
   function edgeEl(e) {
-    var cls = 'ge f-' + e.family + (e.live ? '' : ' ghost') + (e.disputed ? ' disputed' : '') + (e.pending ? ' pending' : '') +
-      (e.pendingRetract ? ' pending retracting' : '') + (e.kind !== 'fact' ? ' ' + e.kind : '');
-    var line = P(e.obj, e.type, {svg: true, tag: 'line', 'class': cls});
-    line.setAttribute('marker-end', 'url(#' + mid + (e.disputed ? '-bad' : '') + ')');
-    return line;
+    var cls = 'ge sem-edge rk-' + e.relKind + ' f-' + e.family + (e.live ? '' : ' ghost') + (e.disputed ? ' disputed' : '') +
+      (e.pending ? ' pending' : '') + (e.pendingRetract ? ' pending retracting' : '') + (e.kind !== 'fact' ? ' ' + e.kind : '');
+    var path = P(e.obj, e.type, {svg: true, tag: 'path', 'class': cls});
+    R.markEdge(path, mid, e.relKind, {bad: e.disputed});
+    return path;
+  }
+
+  function assignFan(edges) {
+    var groups = new Map();
+    edges.forEach(function (e) {
+      var key = R.pairKey(e.s, e.t);
+      (groups.get(key) || groups.set(key, []).get(key)).push(e);
+    });
+    groups.forEach(function (list) {
+      var n = list.length;
+      list.forEach(function (e, k) {
+        if (e.s === e.t) { e.__off = k; return; }
+        var off = (k - (n - 1) / 2) * FAN;
+        e.__off = e.s < e.t ? off : -off;
+      });
+    });
+  }
+
+  function geom(e) {
+    var a = simNodes[indexOf.get(e.s)], b = simNodes[indexOf.get(e.t)];
+    if (a === b) {
+      var k = 1 + (e.__off || 0) * 0.45, r = a.r;
+      var top = a.y - r, lift = 44 * k;
+      return {d: 'M' + (a.x - 5).toFixed(1) + ',' + top.toFixed(1) + 'C' + (a.x - 30 * k).toFixed(1) + ',' + (top - lift).toFixed(1) +
+        ' ' + (a.x + 30 * k).toFixed(1) + ',' + (top - lift).toFixed(1) + ' ' + (a.x + 5).toFixed(1) + ',' + top.toFixed(1),
+      lx: a.x, ly: top - lift * 0.75, loop: true};
+    }
+    var dx = b.x - a.x, dy = b.y - a.y, len = Math.sqrt(dx * dx + dy * dy) || 1;
+    var off = e.__off || 0;
+    var cx = (a.x + b.x) / 2 - dy / len * off * 2, cy = (a.y + b.y) / 2 + dx / len * off * 2;
+    var ra = Math.min(a.r, len / 3), rb = Math.min(b.r + 1, len / 3);
+    var ax = cx - a.x, ay = cy - a.y, al = Math.sqrt(ax * ax + ay * ay) || 1;
+    var bx = cx - b.x, by = cy - b.y, bl = Math.sqrt(bx * bx + by * by) || 1;
+    var sx = a.x + ax / al * ra, sy = a.y + ay / al * ra, ex = b.x + bx / bl * rb, ey = b.y + by / bl * rb;
+    var pathD = off
+      ? 'M' + sx.toFixed(1) + ',' + sy.toFixed(1) + 'Q' + cx.toFixed(1) + ',' + cy.toFixed(1) + ' ' + ex.toFixed(1) + ',' + ey.toFixed(1)
+      : 'M' + sx.toFixed(1) + ',' + sy.toFixed(1) + 'L' + ex.toFixed(1) + ',' + ey.toFixed(1);
+    return {d: pathD, lx: off ? 0.25 * a.x + 0.5 * cx + 0.25 * b.x : (a.x + b.x) / 2, ly: off ? 0.25 * a.y + 0.5 * cy + 0.25 * b.y : (a.y + b.y) / 2,
+      ax: a.x, ay: a.y, cx: off ? cx : (a.x + b.x) / 2, cy: off ? cy : (a.y + b.y) / 2, bx: b.x, by: b.y};
+  }
+
+  function pillPoint(path, focusQ) {
+    var g = path.__g, e = path.__e;
+    if (!g || g.loop || !focusQ || (e.s !== focusQ && e.t !== focusQ)) return {x: g ? g.lx : 0, y: g ? g.ly : 0};
+    var t = e.s === focusQ ? 0.62 : 0.38, u = 1 - t;
+    return {x: u * u * g.ax + 2 * u * t * g.cx + t * t * g.bx, y: u * u * g.ay + 2 * u * t * g.cy + t * t * g.by};
   }
 
   function rebuild(opts) {
     opts = opts || {};
     if (sim) { sim.stop(); syncPositions(); }
-    if (!U) U = universe(m, ctx.cluster);
+    if (!U) U = universe(m, ctx.cluster, filters.collapse !== false);
     vis = computeVisible();
+    assignFan(vis.edges);
+    if (selectedEdge && !vis.edges.some(function (e) { return e.sem.id === selectedEdge.id; })) selectedEdge = null;
     d.clear(gEdges); d.clear(gNodes); d.clear(gLabels);
-    nodeEls = []; edgeEls = []; simNodes = []; indexOf = new Map();
+    nodeEls = []; edgeEls = []; simNodes = []; indexOf = new Map(); pillEls = [];
     renderControls();
     if (!vis.nodes.length) {
       empty.hidden = false;
@@ -278,6 +343,7 @@ function mountGraph(el, ctx) {
     vis.edges.forEach(function (e) {
       var line = edgeEl(e);
       line.__e = e;
+      line.__k = edgeEls.length;
       edgeEls.push(line);
       gEdges.appendChild(line);
       var a = indexOf.get(e.s), b = indexOf.get(e.t), key = a < b ? a + ',' + b : b + ',' + a;
@@ -287,7 +353,7 @@ function mountGraph(el, ctx) {
     sim = L.force.create(simNodes, links, {seed: ctx.cluster, alpha: opts.alpha === undefined ? (pos.size ? 0.4 : 1) : opts.alpha,
       charge: n > 800 ? -120 : -180, linkDistance: n > 800 ? 50 : 70});
     applyClasses();
-    renderEdgeLabels();
+    renderPills();
     updateBadge();
     paint();
     if (frozen) {
@@ -327,38 +393,48 @@ function mountGraph(el, ctx) {
       nodeEls[i].classList.toggle('pinned', !!sn.pinned);
     }
     for (var k = 0; k < edgeEls.length; k++) {
-      var line = edgeEls[k], e = line.__e;
-      var a = simNodes[indexOf.get(e.s)], b = simNodes[indexOf.get(e.t)];
-      var dx = b.x - a.x, dy = b.y - a.y, len = Math.sqrt(dx * dx + dy * dy) || 1;
-      var ra = Math.min(a.r, len / 3), rb = Math.min(b.r + 1, len / 3);
-      line.setAttribute('x1', (a.x + dx / len * ra).toFixed(1));
-      line.setAttribute('y1', (a.y + dy / len * ra).toFixed(1));
-      line.setAttribute('x2', (b.x - dx / len * rb).toFixed(1));
-      line.setAttribute('y2', (b.y - dy / len * rb).toFixed(1));
+      var path = edgeEls[k], g = geom(path.__e);
+      path.setAttribute('d', g.d);
+      path.__g = g;
     }
-    var labels = gLabels.childNodes;
-    for (var j = 0; j < labels.length; j++) {
-      var le = labels[j].__e;
-      var p = simNodes[indexOf.get(le.s)], q = simNodes[indexOf.get(le.t)];
-      labels[j].setAttribute('x', ((p.x + q.x) / 2).toFixed(1));
-      labels[j].setAttribute('y', ((p.y + q.y) / 2 - 3).toFixed(1));
+    var focusQ = hover || selected;
+    for (var j = 0; j < pillEls.length; j++) {
+      var pe = pillEls[j], pt = pillPoint(edgeEls[pe.__k], focusQ);
+      pe.setAttribute('transform', 'translate(' + pt.x.toFixed(1) + ',' + pt.y.toFixed(1) + ')');
     }
   }
 
-  function edgeLabelSet() {
+  function focusMode() {
+    if (!vis) return false;
+    var mode = filters.edgeLabels || 'auto';
+    return mode === 'hover' || (mode === 'auto' && vis.edges.length > EDGE_PILLS_AUTO);
+  }
+
+  function pillSet() {
     if (!vis) return [];
-    if (filters.labels === 'all' && vis.edges.length <= EDGE_LABELS_MAX) return vis.edges;
+    var mode = filters.edgeLabels || 'auto';
+    if (mode === 'off') return selectedEdge ? edgeEls.filter(function (p) { return p.__e.sem.id === selectedEdge.id; }) : [];
+    if (mode === 'always' && vis.edges.length <= EDGE_LABELS_MAX) return edgeEls;
+    if (mode === 'auto' && vis.edges.length <= EDGE_PILLS_AUTO) return edgeEls;
     var focus = hover || selected;
-    if (!focus) return [];
-    return vis.edges.filter(function (e) { return e.s === focus || e.t === focus; }).slice(0, 80);
+    return edgeEls.filter(function (p) {
+      var e = p.__e;
+      return (focus && (e.s === focus || e.t === focus)) || (selectedEdge && e.sem.id === selectedEdge.id);
+    }).slice(0, FOCUS_PILLS_MAX);
   }
 
-  function renderEdgeLabels() {
+  function renderPills() {
     d.clear(gLabels);
-    edgeLabelSet().forEach(function (e) {
-      var t = d.svg('text', {'class': 'gelabel', 'text-anchor': 'middle'}, e.pred);
-      t.__e = e;
-      gLabels.appendChild(t);
+    pillEls = [];
+    pillSet().forEach(function (path) {
+      var e = path.__e;
+      var g = P(e.obj, e.type, {svg: true, tag: 'g', 'class': 'gepill'});
+      R.pill(R.clip(e.sem.label, PILL_CHARS), e.relKind, g);
+      g.__k = path.__k;
+      g.__e = e;
+      if (selectedEdge && e.sem.id === selectedEdge.id) g.classList.add('on');
+      pillEls.push(g);
+      gLabels.appendChild(g);
     });
     if (sim) paint();
   }
@@ -373,14 +449,17 @@ function mountGraph(el, ctx) {
   function applyClasses() {
     if (!vis) return;
     var mode = labelMode(), hub = mode === 'hubs' ? hubThreshold(vis.nodes) : 0;
-    var near = neighborsOf(selected);
+    var focusQ = hover || selected;
+    var near = neighborsOf(focusQ);
+    var dimming = !!focusQ && focusMode();
     var hits = new Set(searchHits);
     vis.nodes.forEach(function (n, i) {
       var g = nodeEls[i];
       var showLabel = mode === 'all' || (mode === 'hubs' && n.degree >= hub) || near.has(n.qid) || hits.has(n.qid);
       g.classList.toggle('nolabel', !showLabel);
       g.classList.toggle('selected', n.qid === selected);
-      g.classList.toggle('near', !!selected && near.has(n.qid) && n.qid !== selected);
+      g.classList.toggle('near', !!focusQ && near.has(n.qid) && n.qid !== focusQ);
+      g.classList.toggle('hovered', n.qid === hover);
       g.classList.toggle('faded', !!vis.faded && !vis.faded.has(n.qid));
       g.classList.toggle('hit', hits.has(n.qid));
       g.classList.toggle('chosen', ctx.selection.has(n.qid));
@@ -389,8 +468,10 @@ function mountGraph(el, ctx) {
     edgeEls.forEach(function (line) {
       var e = line.__e;
       line.classList.toggle('faded', !!vis.faded && !(vis.faded.has(e.s) && vis.faded.has(e.t)));
-      line.classList.toggle('near', !!selected && (e.s === selected || e.t === selected));
+      line.classList.toggle('near', !!focusQ && (e.s === focusQ || e.t === focusQ));
+      line.classList.toggle('esel', !!selectedEdge && e.sem.id === selectedEdge.id);
     });
+    svg.classList.toggle('dimming', dimming);
     svg.classList.toggle('connecting', connectMode);
   }
 
@@ -403,7 +484,9 @@ function mountGraph(el, ctx) {
   function updateBadge() {
     var totalNodes = U ? U.nodes.size : 0, totalEdges = U ? U.edges.length : 0;
     var vn = vis ? vis.nodes.length : 0, ve = vis ? vis.edges.length : 0;
-    d.replace(badge, vn + ' / ' + totalNodes + ' nodes · ' + ve + ' / ' + totalEdges + ' edges' + (pins.size ? ' · ' + pins.size + ' pinned' : ''));
+    var st = U ? U.stats : null;
+    d.replace(badge, vn + ' / ' + totalNodes + ' nodes · ' + ve + ' / ' + totalEdges + ' edges' + (pins.size ? ' · ' + pins.size + ' pinned' : '') +
+      (st && st.collapsed ? ' · ' + st.collapsed + ' relators collapsed' + (st.suppressed ? ', ' + st.suppressed + ' redundant hidden' : '') : ''));
   }
 
   function setStatus(s) { d.replace(status, s || ''); }
@@ -428,6 +511,7 @@ function mountGraph(el, ctx) {
     if (!U.nodes.has(q)) { if (!opts.silent) Cart.toast('Not in graph', q, 'warn'); return; }
     var prev = selected;
     selected = q;
+    selectedEdge = null;
     var needsRebuild = filters.ego !== 'all' && prev !== q;
     if (!indexOf.has(q) && (filters.kinds[U.nodes.get(q).kind] || (!filters.imported && U.nodes.get(q).imported))) {
       filters.kinds[U.nodes.get(q).kind] = false;
@@ -435,7 +519,7 @@ function mountGraph(el, ctx) {
       needsRebuild = true;
     }
     if (needsRebuild || !indexOf.has(q)) rebuild({alpha: 0.5});
-    else { applyClasses(); renderEdgeLabels(); }
+    else { applyClasses(); renderPills(); }
     renderDrawer();
     if (opts.center) centerOn(q, true);
     if (!opts.silent) ctx.setFocus(q, 'entity');
@@ -443,9 +527,10 @@ function mountGraph(el, ctx) {
 
   function clearSelection() {
     selected = null;
+    selectedEdge = null;
     drawer.hidden = true;
     if (filters.ego !== 'all') rebuild({alpha: 0.4});
-    else { applyClasses(); renderEdgeLabels(); }
+    else { applyClasses(); renderPills(); }
   }
 
   function setPinned(q, on) {
@@ -510,7 +595,53 @@ function mountGraph(el, ctx) {
     return q ? P(q, 'entity') : P(f, 'fact', {label: d.literalText(f.object.literal)});
   }
 
+  function selectEdge(sem) {
+    selectedEdge = sem;
+    selected = null;
+    applyClasses();
+    renderPills();
+    renderDrawer();
+  }
+
+  function edgeRow(label, value) { return value === null || value === undefined || value === '' ? null : h('tr', null, h('th', null, label), h('td', null, value)); }
+
+  function renderEdgeDrawer() {
+    var sem = selectedEdge;
+    drawer.hidden = false;
+    var meta = R.KIND_META[sem.kind] || R.KIND_META.assoc;
+    var anchors = sem.relator ? m.anchorsOfEntity(sem.relator) : sem.fact ? m.anchorsOfFact(sem.fact) : [];
+    var lit = function (v) { return v === null || v === undefined ? null : typeof v === 'string' ? v : JSON.stringify(v); };
+    d.replace(drawer,
+      h('div', {'class': 'gd-head'}, h('span', {'class': 'gd-kind rk-' + sem.kind, title: meta.title}, meta.glyph + ' ' + sem.kind), ' ',
+        h('strong', null, sem.verb),
+        d.button('×', function () { clearSelection(); }, {'class': 'act gd-x', 'aria-label': 'Close drawer'})),
+      h('p', {'class': 'gd-route'}, P(sem.from, 'entity'), h('span', {'class': 'gd-verb'}, ' —' + sem.label + '→ '), P(sem.to, 'entity')),
+      h('p', {'class': 'gd-route mut'}, 'inverse: ', P(sem.to, 'entity'), ' —' + sem.inverseLabel + '→ ', P(sem.from, 'entity')),
+      h('table', {'class': 'grid gd-facts'}, h('tbody', null,
+        edgeRow('relator', sem.relator ? P(sem.relator, 'entity') : null),
+        edgeRow('name', sem.relator ? sem.name : null),
+        edgeRow('predicate', sem.fact ? P(sem.pred, 'predicate') : sem.relator ? null : sem.pred),
+        edgeRow('relation-kind', (sem.relationKind && sem.relationKind !== sem.kind ? sem.relationKind + ' → ' : '') + sem.kind),
+        edgeRow('cardinality', sem.cardinality ? sem.cardinality + (sem.card && sem.card !== sem.cardinality ? ' (drawn ' + sem.card + ')' : '') : null),
+        edgeRow('mutability', lit(sem.mutability)),
+        edgeRow('domain → range', sem.relator ? h('span', null, P(sem.domain, 'entity'), ' → ', P(sem.range, 'entity')) : null),
+        edgeRow('inverse slug', sem.inverseSlug),
+        edgeRow('fact', sem.fact && sem.fact.id ? P(sem.fact, 'fact', {label: d.shortId(sem.fact.id) + ' (' + (sem.fact.status || 'pending') + ')'}) : null),
+        edgeRow('status', sem.fact && sem.fact.status !== 'active' ? sem.fact.status : null))),
+      anchors.length ? h('div', {'class': 'gd-anchors'}, h('span', {'class': 'mut'}, 'anchors: '),
+        Cart.prose.join(anchors.slice(0, 8).map(function (a) { return P(a, 'anchor', {label: a.anchor_key}); })),
+        anchors.length > 8 ? h('span', {'class': 'mut'}, ' +' + (anchors.length - 8)) : null) : null,
+      h('div', {'class': 'gd-actions'},
+        sem.relator && ctx.isEnabled('inspector') ? d.button('Open relator in Inspector', function () { ctx.navigate('inspector', sem.relator, 'entity'); }) : null,
+        sem.fact && !sem.relator && ctx.isEnabled('inspector') ? d.button('Inspect subject', function () { ctx.navigate('inspector', sem.fact.subject, 'entity'); }) : null,
+        ctx.isEnabled('compass') ? d.button('Compass: ' + R.clip(m.label(sem.from), 18), function () { ctx.navigate('compass', sem.from, 'entity'); }) : null,
+        ctx.isEnabled('compass') ? d.button('Compass: ' + R.clip(m.label(sem.to), 18), function () { ctx.navigate('compass', sem.to, 'entity'); }) : null,
+        d.button('Select ' + R.clip(m.label(sem.from), 14), function () { selectNode(sem.from, {center: true}); }),
+        d.button('Select ' + R.clip(m.label(sem.to), 14), function () { selectNode(sem.to, {center: true}); })));
+  }
+
   function renderDrawer() {
+    if (selectedEdge) { renderEdgeDrawer(); return; }
     if (!selected) { drawer.hidden = true; return; }
     var q = selected, n = U.nodes.get(q), e = n ? n.e : null;
     drawer.hidden = false;
@@ -542,7 +673,7 @@ function mountGraph(el, ctx) {
         d.button('Ego', function () { egoAt(q); }, {title: 'Show the 1-hop neighbourhood'}),
         d.button(ctx.selection.has(q) ? 'Deselect' : 'Select', function () { ctx.select(q, !ctx.selection.has(q)); renderDrawer(); },
           {title: 'Shared selection used by Cards and other views'})),
-      h('div', {'class': 'gd-open'}, h('span', {'class': 'mut'}, 'Open in '), L.navButtons(ctx, q, 'entity', ['inspector', 'cards', 'hierarchy', 'jtms'])));
+      h('div', {'class': 'gd-open'}, h('span', {'class': 'mut'}, 'Open in '), L.navButtons(ctx, q, 'entity', ['inspector', 'compass', 'containment', 'cards', 'hierarchy', 'jtms'])));
   }
 
   var search = h('input', {type: 'search', size: 18, placeholder: 'find entity…', 'aria-label': 'Find entity'});
@@ -617,9 +748,12 @@ function mountGraph(el, ctx) {
   var egoSel = d.select([['all', 'All'], ['1', '1-hop'], ['2', '2-hop']], filters.ego, {'aria-label': 'Ego mode',
     onchange: function (ev) { filters.ego = ev.target.value; saveFilters(); rebuild({alpha: 0.5}); }});
   var labelSel = d.select([['auto', 'auto'], ['all', 'all'], ['hubs', 'hubs'], ['none', 'none']], filters.labels, {'aria-label': 'Label density',
-    onchange: function (ev) { filters.labels = ev.target.value; saveFilters(); applyClasses(); renderEdgeLabels(); labelZoomClass(); }});
+    onchange: function (ev) { filters.labels = ev.target.value; saveFilters(); applyClasses(); labelZoomClass(); }});
+  var edgeLabelSel = d.select([['auto', 'auto'], ['always', 'always'], ['hover', 'hover'], ['off', 'off']], filters.edgeLabels || 'auto',
+    {'aria-label': 'Edge label mode', title: 'auto: verb pills on every edge up to ' + EDGE_PILLS_AUTO + ' visible edges, otherwise on the hovered or selected node\'s edges',
+      onchange: function (ev) { filters.edgeLabels = ev.target.value; saveFilters(); applyClasses(); renderPills(); }});
   var topBar = h('div', {'class': 'bar grow'},
-    search, d.field('Ego', egoSel), d.field('Labels', labelSel),
+    search, d.field('Ego', egoSel), d.field('Labels', labelSel), d.field('Edges', edgeLabelSel),
     d.button('\u2212', function () { pz.zoom(1.25); }, {'aria-label': 'Zoom out'}),
     d.button('+', function () { pz.zoom(0.8); }, {'aria-label': 'Zoom in'}),
     d.button('Fit', function () { fitView(true); }),
@@ -641,6 +775,21 @@ function mountGraph(el, ctx) {
     connectBtn.setAttribute('aria-pressed', String(connectMode));
     egoSel.value = filters.ego;
     labelSel.value = filters.labels;
+    edgeLabelSel.value = filters.edgeLabels || 'auto';
+  }
+
+  function legendBar() {
+    var counts = {};
+    U.edges.forEach(function (e) { counts[e.relKind] = (counts[e.relKind] || 0) + 1; });
+    return h('span', {'class': 'sem-legend', role: 'group', 'aria-label': 'Edge kinds'}, R.KINDS.map(function (k) {
+      var meta = R.KIND_META[k], off = !!filters.edgeKinds[k];
+      return h('button', {type: 'button', 'class': 'rk-' + k + (off ? ' off' : ''), 'aria-pressed': String(!off),
+        title: (off ? 'Show ' : 'Hide ') + meta.title + (counts[k] ? '' : ' (none in this cluster)'),
+        onclick: function () {
+          if (off) delete filters.edgeKinds[k]; else filters.edgeKinds[k] = true;
+          saveFilters(); rebuild();
+        }}, h('span', {'class': 'sem-g'}, meta.glyph), ' ', meta.label, R.legendGlyph(mid, k), h('span', {'class': 'mut'}, String(counts[k] || 0)));
+    }));
   }
 
   function renderControls() {
@@ -651,6 +800,11 @@ function mountGraph(el, ctx) {
     var anyImported = false;
     U.nodes.forEach(function (n) { if (n.imported) anyImported = true; });
     d.replace(filterBar,
+      check('Collapse relations', filters.collapse !== false, function (v) {
+        filters.collapse = v; saveFilters(); U = null; rebuild({alpha: 0.4});
+        if (selected && !U.nodes.has(selected)) { selected = null; drawer.hidden = true; } else renderDrawer();
+      }, 'Draw each reified :relation entity as one labelled edge between its domain and range, and hide structural-relations edges it makes redundant'),
+      legendBar(),
       L.KNOWN_KINDS.concat(['stub', 'other']).filter(function (k) { return counts[k]; }).map(function (k) { return pillFor(k, counts[k]); }),
       sel([['all', 'all families']].concat(FAMILIES.map(function (f) { return [f, f]; })), filters.family, 'Family', function (v) {
         filters.family = v; saveFilters(); rebuild();
@@ -675,7 +829,7 @@ function mountGraph(el, ctx) {
     if (!drag || ev.pointerId !== drag.id) {
       var g = ev.target.closest ? ev.target.closest('.gn') : null;
       var q = g ? simNodes[Number(g.getAttribute('data-i'))].id : null;
-      if (q !== hover) { hover = q; if (filters.labels !== 'all' || (vis && vis.edges.length > EDGE_LABELS_MAX)) renderEdgeLabels(); }
+      if (q !== hover) { hover = q; if (focusMode() || filters.edgeLabels === 'off') { applyClasses(); renderPills(); } }
       return;
     }
     if (!drag.moved && Math.abs(ev.clientX - drag.x) + Math.abs(ev.clientY - drag.y) < 4) return;
@@ -729,7 +883,7 @@ function mountGraph(el, ctx) {
   d.replace(el, h('div', {'class': 'graphview'}, controls, h('div', {'class': 'gbody'}, stage, drawer)));
 
   function start() {
-    U = universe(m, ctx.cluster);
+    U = universe(m, ctx.cluster, filters.collapse !== false);
     if (U.nodes.size > EGO_DEFAULT_ABOVE && filters.ego === 'all') {
       filters.ego = '2';
       notice = h('span', {'class': 'gnotice'}, U.nodes.size + ' entities: ego mode is on by default; choose Ego: All to see everything.');
@@ -747,7 +901,8 @@ function mountGraph(el, ctx) {
     ego: egoAt,
     pin: function (q) { setPinned(q, !pins.has(q)); },
     isPinned: function (q) { return pins.has(q); },
-    connectFrom: function (q) { startConnect(q); }
+    connectFrom: function (q) { startConnect(q); },
+    edge: function (sem) { selectEdge(sem); }
   };
   live.instance = api;
 
@@ -778,6 +933,11 @@ L.registerView({
 });
 
 function inGraph(q, ctx) { return ctx.view === VIEW && !!live.instance && live.instance.has(q); }
+
+Cart.translator({name: 'Inspect edge', from: 'semantic-edge', gesture: 'left', view: VIEW, priority: 6,
+  test: function (e, ctx) { return ctx.view === VIEW && !!live.instance; },
+  doc: function (e) { return 'Show ' + e.verb + ' (' + e.kind + ') in the edge drawer'; },
+  run: function (e) { live.instance.edge(e); }});
 
 Cart.translator({name: 'Select in graph', from: 'entity', gesture: 'left', view: VIEW, priority: 4,
   test: inGraph, doc: function (q) { return 'Select ' + Cart.presentation.describe(q, 'entity') + ' and show it in the drawer'; },
