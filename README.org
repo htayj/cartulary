@@ -7,18 +7,30 @@ Cartulary is a Common Lisp (SBCL) shared ontology, truth-maintenance (JTMS), and
 - *General Knowledge Base (=?mode=general=):* Typed entities with subtype inheritance, first-class reified facts with provenance and confidence, persistent JTMS justification/retraction cascading (=tell=, =untell=, =explain=), explicit dispute tracking (=dispute_fact=, =resolve_dispute=), exhaustive pattern queries (=ask=, =list_all=), and lexical entity deduplication.
 - *Exhaustive Source Cataloging (=?mode=catalog=):* Four-pillar cataloging (=concept=, =operation=, =invariant=, =relation=) grounded in mechanically seeded source anchors, frontier-stub tracking, competency-question subgraph verification, and a 4×0 readiness gate.
 - *Non-Lossy Multi-Source Synthesis (=?mode=synthesize=, =?mode=design=):* Cross-source homonym alignment, structured derivation operators (=borrow=, =adapt=, =merge=, =rename=, =bridge-new=, =subsumed=, =defer=, =drop=), formal source-entity conservation, invariant-conflict detection with connected-component =suggest_merge=, immutable revisions (=reweight_synthesis_profile=), deterministic =diff_synthesis=, and Layer-3 design traceability.
-- *Dual Wire Protocol & Review UI:* Serves 22 tools over both MCP Streamable HTTP (=/mcp?mode=...=) and REST/JSON-RPC (=/api/tools/...=, =/api/rpc=), plus a zero-CDN, strict-CSP modular Web UI at =GET /ui= (10 display/edit views + 5 review views, split-pane mode, Neutral & Symbolics Genera themes) and deterministic exports at =GET /api/clusters/<id>/export?format=trig|jsonl=.
+- *Dual Wire Protocol & Review UI:* Serves 22 tools over both MCP Streamable HTTP (=/mcp?mode=...=) and REST/JSON-RPC (=/api/tools/...=, =/api/rpc=), plus a zero-CDN, strict-CSP modular Web UI at =GET /ui= (12 display/edit views + 5 review views, split-pane mode, Neutral & Symbolics Genera themes) and deterministic exports at =GET /api/clusters/<id>/export?format=trig|jsonl=.
 - *Storage:* PostgreSQL 18 (with atomic MVCC CAS + =pg_advisory_xact_lock= multi-replica serialization), plus in-memory and Oxigraph RDF 1.2 backends behind the same CLOS protocol.
 
 * Web UI (=/ui=)
 
 Cartulary ships a self-contained, zero-CDN Web UI compiled directly into the SBCL FASL from =src/gateway/ui/=. It combines Symbolics Genera interaction idioms (typed presentations, pointer-documentation line, Statice-style =Begin Edits / End Edits / Abort Edits= transaction queue, optional 1px monochrome Genera theme, and side-by-side =#split/<viewA>/<viewB>= mode) with multiple complementary ways to explore and edit ontologies. Views can be toggled live via the *Views* menu or restricted at startup with =CARTULARY_UI_VIEWS= (and live-reloaded in development via =CARTULARY_UI_DIR=).
 
-** Force-Directed Semantic Graph (=Graph=)
+** Labeled Semantic Graph (=Graph=)
 
-Zero-CDN SVG force layout (velocity-Verlet + Barnes-Hut approximation) with shape/color encoding by =meta_kind=, facet-completeness rings, ego-graph filtering (1-hop / 2-hop), drag-to-pin, and interactive edge assertion.
+Zero-CDN SVG force layout (velocity-Verlet + Barnes-Hut approximation) with reified =:relation= edge contraction (collapsing relators into direct labeled arrows such as =Application frame ◆—contains (1:N)→ Pane=), ontological line styles & markers (=▷ is-a=, =◆ contains=, =━ owns=, =→ relates=, =╌ process=, =┄ constraint=), hover/focus verb pills, ego-graph filtering (1-hop / 2-hop), drag-to-pin, and interactive edge assertion.
 
 [[file:docs/screenshots/ui-graph.png]]
+
+** Relation Compass & Path Finder (=Compass=)
+
+Focused 4-zone local relation diagram centered on any entity (Supertypes/Owners above, Contained Parts/Subtypes below, Operations/Incoming left, Associations/Governing Invariants right) with non-overlapping directional verb + cardinality pills, clickable re-centering trail, and a visual =A → B= shortest-path finder.
+
+[[file:docs/screenshots/ui-compass.png]]
+
+** Spatial Box-in-Box Architecture (=Containment=)
+
+Nested SVG containment/ownership diagram (grouping by Containment & Ownership, Taxonomy, or Type/Meta-kind) with curved labeled cross-cutting relation arrows for the selected entity or full cluster.
+
+[[file:docs/screenshots/ui-containment.png]]
 
 ** Layered DAG Hierarchy (=Hierarchy=)
 
@@ -44,9 +56,9 @@ Keyboard-navigable Smalltalk/Statice Miller columns (=Cluster → Meta-kind/Type
 
 [[file:docs/screenshots/ui-miller.png]]
 
-** Facet Completeness & Adjacency Matrix (=Matrix=)
+** Facet Completeness, Verb-Glyph Adjacency & Mermaid Export (=Matrix=)
 
-Three-mode matrix covering pillar/schema facet completeness (with click-to-fill and multi-cell Bulk Tell), entity adjacency, and pinned-entity comparison with TSV export.
+Three-mode matrix covering pillar/schema facet completeness (with click-to-fill and multi-cell Bulk Tell), semantic verb-glyph adjacency (=▷=, =◆=, =━=, =→=, =✎=, =§= with full-sentence hover tooltips), pinned-entity comparison, TSV copy, and one-click *Copy Mermaid* diagram export.
 
 [[file:docs/screenshots/ui-matrix.png]]
 
