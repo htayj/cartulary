@@ -60,8 +60,14 @@
 [data-view="graph"] .gn.connect-from .shape{stroke:var(--warn);stroke-width:3;stroke-dasharray:4 2}
 [data-view="graph"] .gn.faded,[data-view="graph"] .ge.faded{opacity:.15}
 [data-view="graph"] .gn.acceptable .shape{stroke:var(--warn);stroke-width:3}
-[data-view="graph"] .ge{stroke:var(--mut);stroke-width:1.2;opacity:.75;cursor:pointer}
-[data-view="graph"] .ge:hover,[data-view="graph"] .ge:focus,[data-view="graph"] .ge.near{stroke:var(--fg);stroke-width:2;opacity:1;outline:none}
+[data-view="graph"] .ge{opacity:.8;cursor:pointer}
+[data-view="graph"] .ge:hover,[data-view="graph"] .ge:focus,[data-view="graph"] .ge.near{stroke-width:2.4;opacity:1;outline:none}
+[data-view="graph"] .ge.rk-owns:hover,[data-view="graph"] .ge.rk-owns.near{stroke-width:3.6}
+[data-view="graph"] .ge.esel{stroke-width:3.4;opacity:1}
+[data-view="graph"] .gsvg.dimming .gn:not(.near):not(.hovered):not(.selected):not(.hit){opacity:.18}
+[data-view="graph"] .gsvg.dimming .ge:not(.near):not(.esel){opacity:.07}
+[data-view="graph"] .gsvg.dimming .gn.near .glabel{display:inline}
+[data-view="graph"] .gepill.on rect{stroke-width:2.4}
 [data-view="graph"] .ge.f-synthesis{stroke:var(--acc)}
 [data-view="graph"] .ge.align{stroke-dasharray:6 3}
 [data-view="graph"] .ge.deriv{stroke-dasharray:2 2}
@@ -69,9 +75,16 @@
 [data-view="graph"] .ge.ghost{stroke-dasharray:3 4;opacity:.35}
 [data-view="graph"] .ge.pending{stroke:var(--warn);stroke-dasharray:5 3;stroke-width:1.8}
 [data-view="graph"] .ge.retracting{opacity:.4}
-[data-view="graph"] .arrowhead{fill:var(--mut)}
-[data-view="graph"] .arrowhead.bad{fill:var(--bad)}
-[data-view="graph"] .gelabel{font:10px var(--mono);fill:var(--mut);paint-order:stroke;stroke:var(--card);stroke-width:3px;pointer-events:none}
+[data-view="graph"] .gd-kind{font:12px var(--mono);padding:0 5px;border:1px solid var(--line);border-radius:var(--radius)}
+[data-view="graph"] .gd-kind.rk-taxonomy{color:var(--rk-taxonomy)}
+[data-view="graph"] .gd-kind.rk-contains{color:var(--rk-contains)}
+[data-view="graph"] .gd-kind.rk-owns{color:var(--rk-owns)}
+[data-view="graph"] .gd-kind.rk-process{color:var(--rk-process)}
+[data-view="graph"] .gd-kind.rk-constraint{color:var(--rk-constraint)}
+[data-view="graph"] .gd-route{margin:4px 0;overflow-wrap:anywhere}
+[data-view="graph"] .gd-verb{font-family:var(--mono);font-size:12px}
+[data-view="graph"] .gd-facts th{text-align:left;font-weight:normal;color:var(--mut);width:38%;vertical-align:top}
+[data-view="graph"] .gd-anchors{font-size:12px;margin:4px 0;overflow-wrap:anywhere}
 [data-view="graph"] .rubber{stroke:var(--warn);stroke-width:2;stroke-dasharray:5 3;pointer-events:none}
 html[data-theme=genera] [data-view="graph"] .gsvg,html[data-theme=genera] [data-view="graph"] .gdrawer{border:1px solid #000;border-radius:0;background:#fff}
 html[data-theme=genera] [data-view="graph"] .gn .shape{fill:#fff;stroke:#000;stroke-width:1.2}
@@ -81,11 +94,11 @@ html[data-theme=genera] [data-view="graph"] .gn.imported .shape{stroke-dasharray
 html[data-theme=genera] [data-view="graph"] .ring-complete .ring,html[data-theme=genera] [data-view="graph"] .ring-partial .ring{stroke:#000}
 html[data-theme=genera] [data-view="graph"] .gn .ring-bg{stroke:#ccc}
 html[data-theme=genera] [data-view="graph"] .gn.selected .shape,html[data-theme=genera] [data-view="graph"] .gn.hit .shape{stroke:#000;stroke-width:3}
-html[data-theme=genera] [data-view="graph"] .glabel,html[data-theme=genera] [data-view="graph"] .gelabel{fill:#000;stroke:#fff;font-family:var(--mono)}
+html[data-theme=genera] [data-view="graph"] .glabel{fill:#000;stroke:#fff;font-family:var(--mono)}
+html[data-theme=genera] [data-view="graph"] .gd-kind{color:#000;border:1px solid #000;border-radius:0}
 html[data-theme=genera] [data-view="graph"] .ge,html[data-theme=genera] [data-view="graph"] .ge.f-synthesis{stroke:#000}
 html[data-theme=genera] [data-view="graph"] .ge.disputed{stroke:#000;stroke-width:2.5;stroke-dasharray:1 2}
 html[data-theme=genera] [data-view="graph"] .ge.pending,html[data-theme=genera] [data-view="graph"] .rubber{stroke:#000}
-html[data-theme=genera] [data-view="graph"] .arrowhead,html[data-theme=genera] [data-view="graph"] .arrowhead.bad{fill:#000}
 html[data-theme=genera] [data-view="graph"] .gpill,html[data-theme=genera] [data-view="graph"] .gpreds>summary,html[data-theme=genera] [data-view="graph"] .gpreds-body{border:1px solid #000;border-radius:0;color:#000;background:#fff;box-shadow:none}
 html[data-theme=genera] [data-view="graph"] .gpill[aria-pressed=true]{background:#000;color:#fff}
 html[data-theme=genera] [data-view="graph"] .gpill[aria-pressed=true] .shape{fill:#fff;stroke:#fff}

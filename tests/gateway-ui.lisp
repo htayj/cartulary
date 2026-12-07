@@ -120,9 +120,13 @@
     (dolist (view '("clusters" "feed" "gaps" "synthesis-legacy" "diff"
                     "inspector" "cards" "wiki"
                     "graph" "hierarchy" "jtms"
-                    "miller" "matrix" "frame" "alignment"))
+                    "miller" "matrix" "frame" "alignment"
+                    "compass" "containment"))
       (fiveam:is (member (format nil "ui/views/~A/view.js" view) paths :test #'string=) "bundle has view ~A" view))
+    (dolist (view '("compass" "containment"))
+      (fiveam:is (member (format nil "ui/views/~A/view.css" view) paths :test #'string=) "bundle has ~A styles" view))
     (dolist (lib '("ui/lib/layout/force.js" "ui/lib/layout/layered.js" "ui/lib/layout/jtms-sim.js"
+                   "ui/lib/layout/relations.js" "ui/lib/layout/relations.css"
                    "ui/lib/forms/schema-slots.js" "ui/lib/forms/widgets.js" "ui/lib/forms/forms.css"))
       (fiveam:is (member lib paths :test #'string=) "bundle has lib ~A" lib)))
   (dolist (asset gw::*ui-assets*)
@@ -290,3 +294,76 @@ console.log(JSON.stringify(out));
                          (json-string (gethash "mismatches" result)))
               (fiveam:is (>= (gethash "checked" result) 15))
               (fiveam:is (>= (gethash "nonEmpty" result) 4) "probe produced gaps: ~A" (json-string result))))))))
+
+(defparameter *ui-relations-harness* "
+const fs = require('fs'), vm = require('vm');
+const [dir] = process.argv.slice(1);
+globalThis.window = globalThis;
+for (const f of ['core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js', 'lib/layout/common.js', 'lib/layout/relations.js']) {
+  vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
+}
+const C = 'rel';
+const ent = (slug, meta) => ({qid: C + '#' + slug, slug, canonical_name: slug.replace(/-/g, ' '), meta_kind: meta, type: meta, is_stub: false});
+let n = 0;
+const fact = (s, p, o) => ({id: 'f' + (++n), subject: C + '#' + s, predicate: p, status: 'active',
+  object: typeof o === 'string' && o.startsWith('#') ? {entity: C + o} : {literal: o}});
+const records = {
+  entity: [ent('pane', 'concept'), ent('application-frame', 'concept'), ent('sheet', 'concept'), ent('port', 'concept'),
+           ent('frame-manager', 'concept'), ent('pane-frame', 'relation'), ent('frame-manager-port', 'relation'), ent('redisplay', 'operation')],
+  fact: [fact('pane-frame', 'domain', '#pane'), fact('pane-frame', 'range', '#application-frame'),
+         fact('pane-frame', 'cardinality', 'N:1'), fact('pane-frame', 'inverse-slug', 'frame-panes'),
+         fact('frame-manager-port', 'domain', '#frame-manager'), fact('frame-manager-port', 'range', '#port'),
+         fact('frame-manager-port', 'cardinality', 'N:1'), fact('frame-manager-port', 'relation-kind', 'owns'),
+         fact('frame-manager-port', 'forward-verb', 'realizes on'), fact('frame-manager-port', 'inverse-verb', 'hosts'),
+         fact('pane', 'structural-relations', '#application-frame'), fact('pane', 'supertype', '#sheet'),
+         fact('redisplay', 'mutates', '#pane')]
+};
+const m = new Cart.store.Model({cluster: {id: C, version: 1}, records}, {layer_kind: 'source-catalog'});
+const R = Cart.lib.layout.relations;
+const p = R.project(m);
+const brief = e => ({from: e.from.split('#')[1], to: e.to.split('#')[1], kind: e.kind, label: e.label, inverse: e.inverseLabel,
+  relator: e.relator ? e.relator.split('#')[1] : null});
+const raw = R.project(m, {collapseRelations: false});
+const paths = R.findPaths(m, C + '#sheet', C + '#application-frame', {maxPaths: 3, maxDepth: 6});
+console.log(JSON.stringify({
+  edges: p.edges.map(brief).sort((a, b) => (a.from + a.to < b.from + b.to ? -1 : 1)),
+  hidden: Array.from(p.hidden).map(q => q.split('#')[1]).sort(),
+  suppressed: p.suppressed,
+  rawDomainRange: raw.edges.filter(e => e.pred === 'domain' || e.pred === 'range').length,
+  paths: paths.map(hops => hops.map(h => h.from.split('#')[1] + ' -' + h.label + '-> ' + h.to.split('#')[1]))
+}));
+")
+
+(fiveam:test ui-relation-projector-collapses-and-orients
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; relation projector not checked")
+      (let* ((core (namestring (ui-source-root)))
+             (result (parse-json (uiop:run-program (list "node" "-e" *ui-relations-harness* core)
+                                                   :output :string :error-output :string)))
+             (edges (coerce (gethash "edges" result) 'list)))
+        (flet ((edge (from to)
+                 (find-if (lambda (e) (and (equal from (gethash "from" e)) (equal to (gethash "to" e)))) edges)))
+          (let ((contains (edge "application-frame" "pane")))
+            (fiveam:is-true contains "N:1 containment relator is drawn whole -> part: ~A" (json-string result))
+            (when contains
+              (fiveam:is (equal "contains" (gethash "kind" contains)))
+              (fiveam:is (equal "contains (1:N)" (gethash "label" contains)))
+              (fiveam:is (equal "belongs to (N:1)" (gethash "inverse" contains)))
+              (fiveam:is (equal "pane-frame" (gethash "relator" contains)))))
+          (let ((owns (edge "port" "frame-manager")))
+            (fiveam:is-true owns "relation-kind owns orients owner -> owned: ~A" (json-string result))
+            (when owns
+              (fiveam:is (equal "owns" (gethash "kind" owns)))
+              (fiveam:is (equal "hosts (1:N)" (gethash "label" owns)))
+              (fiveam:is (equal "realizes on (N:1)" (gethash "inverse" owns)))))
+          (let ((isa (edge "pane" "sheet")))
+            (fiveam:is (and isa (equal "taxonomy" (gethash "kind" isa)) (equal "is a" (gethash "label" isa)))))
+          (let ((op (edge "redisplay" "pane")))
+            (fiveam:is (and op (equal "process" (gethash "kind" op)))))
+          (fiveam:is (null (edge "pane" "application-frame")) "redundant structural-relations edge is suppressed")
+          (fiveam:is (= 1 (gethash "suppressed" result)))
+          (fiveam:is (equal '("frame-manager-port" "pane-frame") (coerce (gethash "hidden" result) 'list)))
+          (fiveam:is (= 4 (gethash "rawDomainRange" result)) "uncollapsed projection keeps domain/range edges")
+          (fiveam:is (equalp #(#("sheet -has subtype-> pane" "pane -belongs to (N:1)-> application-frame"))
+                             (gethash "paths" result))
+                     "findPaths returns directed labelled hops: ~A" (json-string (gethash "paths" result)))))))

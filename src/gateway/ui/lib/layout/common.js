@@ -103,7 +103,8 @@ function registerView(spec) {
 }
 
 function navButtons(ctx, obj, type, ids) {
-  var labels = {inspector: 'Inspector', cards: 'Cards', graph: 'Graph', hierarchy: 'Hierarchy', jtms: 'JTMS', wiki: 'Wiki'};
+  var labels = {inspector: 'Inspector', cards: 'Cards', graph: 'Graph', hierarchy: 'Hierarchy', jtms: 'JTMS', wiki: 'Wiki',
+    compass: 'Compass', containment: 'Containment'};
   return ids.filter(function (id) { return id !== ctx.view && ctx.isEnabled(id); }).map(function (id) {
     return d.button(labels[id] || id, function () { ctx.navigate(id, obj, type); }, {title: 'Open in ' + (labels[id] || id)});
   });
