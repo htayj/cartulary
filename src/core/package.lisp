@@ -25,7 +25,7 @@
    #:check-cluster-id #:check-slug #:check-qid #:check-uuid
    #:make-qid #:parse-qid #:qid-cluster-id #:qid-slug #:resolve-ref
    #:cluster-id-revision #:cluster-id-base #:cluster-id-at-revision
-   #:unix-time-ms #:unix-ms->timestamp #:now-timestamp #:make-uuid-v7 #:uuid-v7-unix-ms
+   #:unix-time-ms #:unix-ms->timestamp #:now-timestamp #:make-uuid-v7 #:uuid-v7-unix-ms #:make-uuid-v5
    ;; conditions
    #:cartulary-error #:error-message
    #:condition-json-rpc-code #:condition-rest-status #:condition-data #:condition-wire-name

@@ -309,8 +309,9 @@ value for a single-valued predicate disputes itself and every active value it co
 ;;; ask
 
 (defun inferred-fact-p (wm fact)
-  (some (lambda (justification) (member (justification-support justification) '(:rule :derivation)))
-        (gethash (fact-id fact) (wm-justifications-by-fact wm))))
+  (or (equal (fact-asserted-by fact) "inferred:inverse")
+      (some (lambda (justification) (member (justification-support justification) '(:rule :derivation)))
+            (gethash (fact-id fact) (wm-justifications-by-fact wm)))))
 
 (defun live-pattern-candidates (wm subject predicate object)
   "Live facts that can match via the narrowest working-memory index."
@@ -318,6 +319,86 @@ value for a single-valued predicate disputes itself and every active value it co
         ((and object (entity-object-p object)) (wm-facts-referencing wm (object-qid object)))
         (predicate (wm-facts-with-predicate wm predicate))
         (t (wm-live-facts wm))))
+
+(defun live-entity-fact-exists-p (wm subject predicate object-qid)
+  "True if WM already has a live fact (SUBJECT, PREDICATE, {:entity OBJECT-QID})."
+  (some (lambda (fact) (equal object-qid (object-qid (fact-object fact))))
+        (wm-facts-about wm subject predicate)))
+
+(defun make-inferred-inverse-fact (source-fact inverse-predicate)
+  "Synthesize a live inverse FACT for entity-valued SOURCE-FACT under INVERSE-PREDICATE."
+  (let ((inv-subject (object-qid (fact-object source-fact)))
+        (inv-object-qid (fact-subject source-fact)))
+    (make-instance 'fact
+                   :id (make-uuid-v5 (format nil "inverse:~A:~A" (fact-id source-fact) inverse-predicate))
+                   :cluster-id (fact-cluster-id source-fact)
+                   :subject inv-subject
+                   :predicate inverse-predicate
+                   :object (make-entity-object inv-object-qid)
+                   :status :active
+                   :asserted-by "inferred:inverse"
+                   :source-ref (fact-source-ref source-fact)
+                   :anchor-ids (fact-anchor-ids source-fact)
+                   :confidence (fact-confidence source-fact)
+                   :created-at (fact-created-at source-fact))))
+
+(defun inverse-source-candidates (wm subject predicate object)
+  "Live candidate source facts whose reversed entity-valued form can match (SUBJECT, PREDICATE, OBJECT).
+Uses the narrowest working-memory index to avoid scanning all facts."
+  (let ((target-subject (and object (object-qid object)))
+        (source-predicates (and predicate (wm-predicate-inverses wm predicate))))
+    (cond
+      ((and object (not target-subject)) '())
+      ((and predicate (null source-predicates)) '())
+      ((zerop (hash-table-count (wm-inverse-predicates wm))) '())
+      (target-subject
+       (if source-predicates
+           (loop for p in source-predicates
+                 append (wm-facts-about wm target-subject p))
+           (wm-facts-about wm target-subject)))
+      (subject
+       (wm-facts-referencing wm subject))
+      (source-predicates
+       (loop for p in source-predicates
+             append (wm-facts-with-predicate wm p)))
+      (t
+       (loop for p being the hash-keys of (wm-inverse-predicates wm)
+             append (wm-facts-with-predicate wm p))))))
+
+(defun collect-inferred-inverse-facts (wm subject predicate object types)
+  "Synthesize matching inferred inverse facts for an ASK pattern, deduplicated against live facts
+and against each other."
+  (let ((candidates (inverse-source-candidates wm subject predicate object)))
+    (when candidates
+      (let* ((target-subject (and object (object-qid object)))
+             (matched
+               (loop for source in candidates
+                     for inv-subject = (object-qid (fact-object source))
+                     for inverses = (and inv-subject (wm-predicate-inverses wm (fact-predicate source)))
+                     when (and inverses
+                               (or (null subject) (string= subject inv-subject))
+                               (or (null target-subject) (string= target-subject (fact-subject source)))
+                               (or (null predicate) (member predicate inverses :test #'string=))
+                               (or (null types)
+                                   (let ((entity (wm-entity wm inv-subject)))
+                                     (and entity (member (entity-type-slug entity) types :test #'equal)))))
+                       collect source)))
+        (when matched
+          (let ((seen (make-hash-table :test 'equal))
+                (inferred '()))
+            (dolist (source (sort matched #'string< :key #'fact-id))
+              (let* ((inv-subject (object-qid (fact-object source)))
+                     (inv-object-qid (fact-subject source))
+                     (inverses (if predicate
+                                   (list predicate)
+                                   (wm-predicate-inverses wm (fact-predicate source)))))
+                (dolist (inv-pred inverses)
+                  (let ((key (list inv-subject inv-pred inv-object-qid)))
+                    (unless (or (gethash key seen)
+                                (live-entity-fact-exists-p wm inv-subject inv-pred inv-object-qid))
+                      (setf (gethash key seen) t)
+                      (push (make-inferred-inverse-fact source inv-pred) inferred))))))
+            inferred))))))
 
 (defmethod ask ((kb knowledge-base) (cluster cluster) pattern
                 &key (include-inferred t) (include-subtypes t) include-retracted limit)
@@ -342,6 +423,9 @@ value for a single-valued predicate disputes itself and every active value it co
                         (or include-inferred (not (inferred-fact-p wm fact))))))
             (dolist (fact (live-pattern-candidates wm subject predicate object))
               (when (matches-p fact)
+                (push fact facts)))
+            (when include-inferred
+              (dolist (fact (collect-inferred-inverse-facts wm subject predicate object types))
                 (push fact facts)))
             (dolist (fact (wm-non-live-facts wm))
               (when (and (or include-retracted (not (eq (fact-status fact) :retracted)))

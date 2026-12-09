@@ -79,6 +79,32 @@
                       (mapcar #'entity-qid (engine::wm-entities-with-term wm "PDP 11"))))
     (fiveam:is (eq wm (engine::wm-of wm)))))
 
+(fiveam:test wm-inverse-predicates-map
+  (let ((wm (engine::build-wm-index
+             (rsnapshot
+              :predicates (list (make-instance 'predicate-def :cluster-id *rc* :slug "eaten-by"
+                                                              :cardinality :multi :value-kind :entity
+                                                              :inverse-slug "eats-material")
+                                (make-instance 'predicate-def :cluster-id *rc* :slug "allied-with"
+                                                              :cardinality :multi :value-kind :entity
+                                                              :inverse-slug "allied-with")
+                                (make-instance 'predicate-def :cluster-id *rc* :slug "forged-by"
+                                                              :cardinality :multi :value-kind :entity
+                                                              :inverse-slug "crafted")
+                                (make-instance 'predicate-def :cluster-id *rc* :slug "carved-by"
+                                                              :cardinality :multi :value-kind :entity
+                                                              :inverse-slug "crafted")
+                                (make-instance 'predicate-def :cluster-id *rc* :slug "crafted"
+                                                              :cardinality :multi :value-kind :entity
+                                                              :inverse-slug "forged-by"))))))
+    (fiveam:is (equal '("eats-material") (engine::wm-predicate-inverses wm "eaten-by")))
+    (fiveam:is (equal '("eaten-by") (engine::wm-predicate-inverses wm "eats-material")))
+    (fiveam:is (equal '("allied-with") (engine::wm-predicate-inverses wm "allied-with")))
+    (fiveam:is (equal '("crafted") (engine::wm-predicate-inverses wm "forged-by")))
+    (fiveam:is (equal '("crafted") (engine::wm-predicate-inverses wm "carved-by")))
+    (fiveam:is (equal '("carved-by" "forged-by") (engine::wm-predicate-inverses wm "crafted")))
+    (fiveam:is (null (engine::wm-predicate-inverses wm "undeclared")))))
+
 (fiveam:test wm-schema-card-cycles-terminate
   (let ((wm (engine::build-wm-index (rsnapshot :cards (list (rcard "a" "b" "p") (rcard "b" "a" "q"))))))
     (fiveam:is (equal '("a" "b") (engine::wm-type-ancestors wm "a")))

@@ -108,7 +108,8 @@ function inspectEntity(m, qid, cluster) {
   var rel = e && Cart.relprose ? Cart.relprose.prose(src, qid) : null;
   if (rel && rel.node) out.push(section('Relations (reading)', h('div', {'class': 'irel'}, rel.node), rel.lines.length || undefined));
   if (own && e) {
-    var status = m.facetStatus(qid);
+    var isSourceCatalog = (m.layer || (m.cluster && m.cluster.layer_kind)) === 'source-catalog';
+    var status = m.facetStatus(qid).filter(function (s) { return isSourceCatalog || s.source !== 'pillar'; });
     if (status.length) {
       out.push(section('Facets', h('div', {'class': 'facets'}, status.map(function (s) {
         var note = s.verifiedNone

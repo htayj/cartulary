@@ -144,3 +144,11 @@
   (unless (uuid-v7-p uuid)
     (invalid "id" "~S is not a UUIDv7." uuid))
   (parse-integer (remove #\- (subseq uuid 0 13)) :radix 16))
+
+(defparameter *cartulary-uuid-namespace*
+  (uuid:make-v5-uuid uuid:+namespace-url+ "urn:cartulary:inferred")
+  "Fixed RFC 4122/9562 UUIDv5 namespace for deterministic synthetic ids.")
+
+(defun make-uuid-v5 (name &optional (namespace *cartulary-uuid-namespace*))
+  "Deterministic lowercase UUIDv5 derived from NAMESPACE and NAME."
+  (string-downcase (princ-to-string (uuid:make-v5-uuid namespace name))))

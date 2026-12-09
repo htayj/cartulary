@@ -661,3 +661,71 @@
                     (fiveam:is (equal "café ◆" (wire-path asked "facts" 0 "object" "literal")))))
              (gw:stop-server server)))
       (backend-close backend))))
+
+(defun run-inverse-ask-session (transport)
+  (let ((transcript nil))
+    (flet ((tool (name args &rest options)
+             (let ((object (apply #'e2e-tool transport name args options)))
+               (push (list name (json-string object)) transcript)
+               object)))
+      (tool "create_cluster" (j "{'id':'inv-lab','description':'Inverse inference E2E','layer_kind':'general'}"))
+      (tool "define_type"
+            (j "{'cluster':'inv-lab','type':'material','expected_predicates':[
+                  {'slug':'eaten-by','cardinality':'multi','value_kind':'entity','inverse':'eats-material'}]}"))
+      (tool "tell"
+            (j "{'cluster':'inv-lab','source_ref':'bestiary:1','confidence':0.8,
+                 'entities':[{'slug':'iron','canonical_name':'Iron','type':'material'},
+                             {'slug':'rust-monster','canonical_name':'Rust Monster'}],
+                 'facts':[{'subject':'iron','predicate':'eaten-by','object':{'entity':'rust-monster'}},
+                          {'subject':'mithril','predicate':'eaten-by','object':{'absent':true}}]}"))
+      ;; Forward -> inferred inverse over the wire.
+      (let* ((asked (tool "ask" (j "{'cluster':'inv-lab','pattern':{'subject':'rust-monster','predicate':'eats-material'}}")))
+             (fact (wire-path asked "facts" 0)))
+        (fiveam:is (= 1 (gethash "total" asked)))
+        (fiveam:is (valid-uuid-p (gethash "id" fact)))
+        (fiveam:is (equal "inv-lab#rust-monster" (gethash "subject" fact)))
+        (fiveam:is (equal "eats-material" (gethash "predicate" fact)))
+        (fiveam:is (equal "inv-lab#iron" (wire-path fact "object" "entity")))
+        (fiveam:is (equal "active" (gethash "status" fact)))
+        (fiveam:is (equal "inferred:inverse" (gethash "asserted_by" fact)))
+        (fiveam:is (equal "bestiary:1" (gethash "source_ref" fact)))
+        (fiveam:is (= 0.8d0 (gethash "confidence" fact))))
+      ;; include_inferred: false excludes synthesized inverse.
+      (fiveam:is (zerop (gethash "total"
+                                 (tool "ask" (j "{'cluster':'inv-lab','pattern':{'subject':'rust-monster','predicate':'eats-material'},'include_inferred':false}")))))
+      ;; (:absent) fact on eaten-by does not synthesize any eats-material fact.
+      (fiveam:is (= 1 (gethash "total" (tool "ask" (j "{'cluster':'inv-lab','pattern':{'predicate':'eats-material'}}")))))
+      ;; Reverse direction: tell eats-material -> ask eaten-by returns synthesized inverse.
+      (tool "tell"
+            (j "{'cluster':'inv-lab','source_ref':'bestiary:2',
+                 'facts':[{'subject':'dragon','predicate':'eats-material','object':{'entity':'gold'}}]}"))
+      (let* ((rev (tool "ask" (j "{'cluster':'inv-lab','pattern':{'subject':'gold','predicate':'eaten-by'}}")))
+             (fact (wire-path rev "facts" 0)))
+        (fiveam:is (= 1 (gethash "total" rev)))
+        (fiveam:is (equal "inv-lab#dragon" (wire-path fact "object" "entity")))
+        (fiveam:is (equal "inferred:inverse" (gethash "asserted_by" fact))))
+      ;; Deduplication when both directions are explicitly asserted.
+      (tool "tell"
+            (j "{'cluster':'inv-lab','source_ref':'bestiary:3',
+                 'facts':[{'subject':'rust-monster','predicate':'eats-material','object':{'entity':'iron'}}]}"))
+      (let* ((dedup (tool "ask" (j "{'cluster':'inv-lab','pattern':{'subject':'rust-monster','predicate':'eats-material'}}")))
+             (fact (wire-path dedup "facts" 0)))
+        (fiveam:is (= 1 (gethash "total" dedup)))
+        (fiveam:is (equal "cataloguer" (gethash "asserted_by" fact)))))
+    (nreverse transcript)))
+
+(fiveam:test bidirectional-inverse-inference-over-rest-and-mcp
+  (flet ((run-for (transport)
+           (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
+                  (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+             (unwind-protect
+                  (let* ((server (gw:start-server :port 0 :backend backend :context kb))
+                         (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
+                    (unwind-protect (call-with-e2e-clock-and-ids server (lambda () (run-inverse-ask-session transport)))
+                      (gw:stop-server server)))
+               (backend-close backend)))))
+    (let ((rest (run-for :rest))
+          (mcp (run-for :mcp)))
+      (fiveam:is (= (length rest) (length mcp)))
+      (loop for r in rest for m in mcp do
+        (fiveam:is (equal r m) "REST/MCP mismatch for ~A: ~S vs ~S" (first r) r m)))))

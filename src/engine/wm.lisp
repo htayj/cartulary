@@ -29,6 +29,7 @@
   (facts-by-object (make-hash-table :test 'equal))
   (facts-by-predicate (make-hash-table :test 'equal))
   (predicate-defs (make-hash-table :test 'equal))
+  (inverse-predicates (make-hash-table :test 'equal))
   (schema-cards (make-hash-table :test 'equal))
   (justifications-by-fact (make-hash-table :test 'equal))
   (anchors-by-key (make-hash-table :test 'equal))
@@ -107,7 +108,16 @@
     (dolist (justification (snapshot-justifications snapshot))
       (push justification (gethash (justification-fact-id justification) (wm-justifications-by-fact wm))))
     (dolist (definition (snapshot-predicate-defs snapshot))
-      (setf (gethash (predicate-def-slug definition) (wm-predicate-defs wm)) definition))
+      (let ((slug (predicate-def-slug definition))
+            (inverse (predicate-def-inverse-slug definition)))
+        (setf (gethash slug (wm-predicate-defs wm)) definition)
+        (when inverse
+          (pushnew inverse (gethash slug (wm-inverse-predicates wm)) :test #'string=)
+          (pushnew slug (gethash inverse (wm-inverse-predicates wm)) :test #'string=))))
+    (maphash (lambda (slug inverses)
+               (setf (gethash slug (wm-inverse-predicates wm))
+                     (sort inverses #'string<)))
+             (wm-inverse-predicates wm))
     (dolist (card (snapshot-schema-cards snapshot))
       (setf (gethash (schema-card-type-slug card) (wm-schema-cards wm)) card))
     (dolist (anchor (snapshot-anchors snapshot))
@@ -170,6 +180,10 @@
 
 (defun wm-predicate-def (wm slug)
   (gethash slug (wm-predicate-defs wm)))
+
+(defun wm-predicate-inverses (wm slug)
+  "Sorted list of predicate slugs declared as inverses of SLUG (bidirectionally)."
+  (gethash slug (wm-inverse-predicates wm)))
 
 (defun wm-single-valued-p (wm predicate)
   (let ((definition (wm-predicate-def wm predicate)))

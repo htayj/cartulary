@@ -210,8 +210,12 @@ function metaBadge(kind) { return h('span', {'class': 'meta meta-' + kind}, kind
 
 function predicateChoices(m, e) {
   var seen = {}, out = [];
+  var isSourceCatalog = (m.layer || (m.cluster && m.cluster.layer_kind)) === 'source-catalog';
   function addP(p, group) { if (p && !seen[p]) { seen[p] = 1; out.push({value: p, label: p + (group ? '  · ' + group : '')}); } }
-  m.facetStatus(e.qid).forEach(function (s) { s.alternatives.forEach(function (p) { addP(p, s.satisfied ? '' : 'missing'); }); });
+  m.facetStatus(e.qid).forEach(function (s) {
+    if (!isSourceCatalog && s.source === 'pillar') return;
+    s.alternatives.forEach(function (p) { addP(p, s.satisfied ? '' : 'missing'); });
+  });
   m.expectedPredicates(e.type).forEach(function (p) { addP(p, 'schema'); });
   Array.from(m.preds.keys()).sort().forEach(function (p) { addP(p, ''); });
   return out;
