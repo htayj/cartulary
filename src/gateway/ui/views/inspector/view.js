@@ -2,6 +2,7 @@
 var d = Cart.dom, h = d.h, P = Cart.present, S = Cart.store;
 
 var SET_LIMIT = 3;
+var INFERRED_LIMIT = 12;
 var STACK_DEPTH = 3;
 var INSPECTABLE = ['entity', 'fact', 'justification', 'anchor', 'predicate', 'type', 'cq', 'derivation', 'alignment', 'profile', 'finding'];
 var live = {modify: false, showRetracted: false, instance: null};
@@ -55,6 +56,14 @@ function factsByPredicate(facts) {
   return Array.from(groups.keys()).sort().map(function (k) { return [k, groups.get(k)]; });
 }
 
+function openInverseInQuery(m, qid, sourcePredicate, cluster) {
+  if (!Cart.shell || !Cart.shell.navigate) return;
+  var e = m.entity(qid);
+  var val = (e && e.slug && String(qid).indexOf(m.id + '#') === 0) ? e.slug : qid;
+  var qs = 'w=' + encodeURIComponent(sourcePredicate) + ':equals:' + encodeURIComponent(val);
+  Cart.shell.navigate('query', null, null, {cluster: cluster, clearFocus: true, query: qs});
+}
+
 function section(title, body, count) {
   return h('div', {'class': 'isec'}, h('div', {'class': 'isec-h'}, title, count !== undefined ? h('span', {'class': 'mut'}, ' (' + count + ')') : null), body);
 }
@@ -105,6 +114,41 @@ function inspectEntity(m, qid, cluster) {
     ? h('div', {'class': 'ifacts-wrap'}, compactNode, rows.length ? h('table', {'class': 'grid facts'}, h('tbody', null, rows)) : null)
     : h('p', {'class': 'mut'}, 'No live facts.');
   out.push(section('Facts', factsBody, facts.length));
+  var inferred = src.inferredInverseFacts ? src.inferredInverseFacts(qid) : [];
+  if (inferred.length) {
+    var invGroups = factsByPredicate(inferred);
+    var queryAvail = !Cart.shell || !Cart.shell.isEnabled || Cart.shell.isEnabled('query');
+    var invRows = invGroups.map(function (pair) {
+      var pred = pair[0], items = pair[1];
+      var srcPreds = [];
+      items.forEach(function (it) { if (srcPreds.indexOf(it.sourcePredicate) < 0) srcPreds.push(it.sourcePredicate); });
+      var shown = items.slice(0, INFERRED_LIMIT);
+      var vals = [];
+      shown.forEach(function (it, i) {
+        if (i) vals.push(h('span', {'class': 'sep'}, ', '));
+        vals.push(h('span', {'class': 'val inferred-val'},
+          P(it.target, 'entity'), ' ',
+          P(it.sourceFact, 'fact', {label: '•', 'class': 'fact-handle',
+            title: 'inferred from ' + src.label(it.target) + ' ' + it.sourcePredicate + ' ' + src.label(qid)})));
+      });
+      if (items.length > INFERRED_LIMIT) {
+        var extra = items.length - INFERRED_LIMIT;
+        vals.push(h('span', {'class': 'mut inv-more'}, ' … +' + extra + ' more '));
+        if (queryAvail && srcPreds.length) {
+          vals.push(h('button', {
+            type: 'button', 'class': 'linkish inv-query-link',
+            title: 'Open all ' + items.length + ' entities with ' + srcPreds[0] + ' = ' + src.label(qid) + ' in Query',
+            onclick: function () { openInverseInQuery(src, qid, srcPreds[0], cluster); }
+          }, '→ open in Query'));
+        }
+      }
+      return h('tr', {'class': 'inferred-row'},
+        h('td', null, P(pred, 'predicate'), ' ',
+          h('span', {'class': 'inv-badge mut', title: 'Inferred inverse of ' + srcPreds.join(', ')}, '(inverse)')),
+        h('td', null, h('span', {'class': 'fold'}, vals)));
+    });
+    out.push(section('Inferred inverses', h('table', {'class': 'grid facts inferred-table'}, h('tbody', null, invRows)), inferred.length));
+  }
   var rel = e && Cart.relprose ? Cart.relprose.prose(src, qid) : null;
   if (rel && rel.node) out.push(section('Relations (reading)', h('div', {'class': 'irel'}, rel.node), rel.lines.length || undefined));
   if (own && e) {

@@ -3,6 +3,7 @@ var d = Cart.dom, h = d.h, P = Cart.present, S = Cart.store, L = Cart.lib.layout
 
 var VIEW = 'graph';
 var LARGE_GRAPH_THRESHOLD = 250;
+var SUBSET_BYPASS_CAP = 300;
 var BACKBONE_CAP = 120;
 var BULK_TYPE_THRESHOLD = 150;
 var FADE_EGO_BELOW = 600;
@@ -174,11 +175,37 @@ function selectBackbone(nodes, edges, opts) {
   return {nodes: keptNodes, edges: keptEdges, kept: kept};
 }
 
+function isSubsetForCluster(subset, clusterId) {
+  return !!(subset && Array.isArray(subset.qids) && subset.qids.length > 0 &&
+    (!subset.cluster || !clusterId || subset.cluster === clusterId));
+}
+
+function applySubsetFilter(nodes, edges, subset, clusterId) {
+  if (!isSubsetForCluster(subset, clusterId)) {
+    return {nodes: nodes, edges: edges, subset: null};
+  }
+  var keep = new Set(subset.qids);
+  var subNodes = nodes.filter(function (n) { return keep.has(n.qid); });
+  var shown = new Set(subNodes.map(function (n) { return n.qid; }));
+  var subEdges = edges.filter(function (e) { return shown.has(e.s) && shown.has(e.t); });
+  return {
+    nodes: subNodes,
+    edges: subEdges,
+    subset: {
+      count: subNodes.length,
+      requested: subset.qids.length,
+      total: subset.total || subset.qids.length,
+      label: subset.label || ('Query (' + subNodes.length + ' matches)')
+    }
+  };
+}
+
 function applyLargeGraphGuard(nodes, edges, opts) {
   opts = opts || {};
   var threshold = opts.threshold || LARGE_GRAPH_THRESHOLD;
   var cap = opts.cap || BACKBONE_CAP;
   if (opts.showAllOverride) return {nodes: nodes, edges: edges, guard: null};
+  if (opts.subsetActive && nodes.length <= SUBSET_BYPASS_CAP) return {nodes: nodes, edges: edges, guard: null};
   if (opts.typeFilter || (opts.ego && opts.ego !== 'all') || opts.searchActive) return {nodes: nodes, edges: edges, guard: null};
   if (nodes.length <= threshold) return {nodes: nodes, edges: edges, guard: null};
   var total = nodes.length;
@@ -239,6 +266,7 @@ function mountGraph(el, ctx) {
   d.add(svg, defs, gEdges, gLabels, gNodes, rubber);
 
   var badge = h('span', {'class': 'gbadge mut', 'aria-live': 'polite'});
+  var subsetEl = h('span', {'class': 'gsubset', hidden: true, 'aria-live': 'polite'});
   var guardEl = h('span', {'class': 'gguard', hidden: true, 'aria-live': 'polite'});
   var status = h('span', {'class': 'gstatus mut'});
   var drawer = h('aside', {'class': 'gdrawer', 'aria-label': 'Selected entity', hidden: true});
@@ -269,24 +297,44 @@ function mountGraph(el, ctx) {
   function computeVisible() {
     var kindsOff = filters.kinds, predsOff = filters.preds;
     var typeFilter = filters.type || '';
-    var nodeOk = function (n) {
-      return !kindsOff[n.kind] && (filters.imported || !n.imported) && (!typeFilter || (n.e && n.e.type === typeFilter));
-    };
-    var edges = U.edges.filter(function (e) {
-      if (predsOff[e.pred]) return false;
-      if (filters.edgeKinds[e.relKind]) return false;
-      if (filters.family !== 'all' && e.family !== filters.family) return false;
-      if (!e.live && !filters.retracted) return false;
-      return nodeOk(U.nodes.get(e.s)) && nodeOk(U.nodes.get(e.t));
-    });
-    var linked = new Set();
-    edges.forEach(function (e) { linked.add(e.s); linked.add(e.t); });
+    var activeSubset = (Cart.state && Cart.state.graphSubset) || null;
+    var subsetOn = isSubsetForCluster(activeSubset, ctx.cluster);
+    var subsetMeta = null;
     var nodes = [];
-    U.nodes.forEach(function (n) {
-      if (!nodeOk(n)) return;
-      if (!filters.unlinked && !linked.has(n.qid) && n.qid !== selected) return;
-      nodes.push(n);
-    });
+    var edges = [];
+    if (subsetOn) {
+      var allNodes = [];
+      U.nodes.forEach(function (n) { allNodes.push(n); });
+      var rawEdges = U.edges.filter(function (e) {
+        if (predsOff[e.pred]) return false;
+        if (filters.edgeKinds[e.relKind]) return false;
+        if (filters.family !== 'all' && e.family !== filters.family) return false;
+        if (!e.live && !filters.retracted) return false;
+        return true;
+      });
+      var subRes = applySubsetFilter(allNodes, rawEdges, activeSubset, ctx.cluster);
+      nodes = subRes.nodes;
+      edges = subRes.edges;
+      subsetMeta = subRes.subset;
+    } else {
+      var nodeOk = function (n) {
+        return !kindsOff[n.kind] && (filters.imported || !n.imported) && (!typeFilter || (n.e && n.e.type === typeFilter));
+      };
+      edges = U.edges.filter(function (e) {
+        if (predsOff[e.pred]) return false;
+        if (filters.edgeKinds[e.relKind]) return false;
+        if (filters.family !== 'all' && e.family !== filters.family) return false;
+        if (!e.live && !filters.retracted) return false;
+        return nodeOk(U.nodes.get(e.s)) && nodeOk(U.nodes.get(e.t));
+      });
+      var linked = new Set();
+      edges.forEach(function (e) { linked.add(e.s); linked.add(e.t); });
+      U.nodes.forEach(function (n) {
+        if (!nodeOk(n)) return;
+        if (!filters.unlinked && !linked.has(n.qid) && n.qid !== selected) return;
+        nodes.push(n);
+      });
+    }
     var faded = null, egoCenter = null, guard = null;
     if (filters.ego !== 'all') {
       egoCenter = center();
@@ -308,7 +356,7 @@ function mountGraph(el, ctx) {
       } else {
         faded = ego;
       }
-    } else if (!showAllOverride && !typeFilter && nodes.length > LARGE_GRAPH_THRESHOLD) {
+    } else if (!showAllOverride && !typeFilter && nodes.length > LARGE_GRAPH_THRESHOLD && !(subsetOn && nodes.length <= SUBSET_BYPASS_CAP)) {
       var qText = search.value.trim();
       if (qText && searchHits.length > 0 && searchHits.length <= LARGE_GRAPH_THRESHOLD) {
         var hitSet = new Set(searchHits);
@@ -319,7 +367,7 @@ function mountGraph(el, ctx) {
       } else {
         var guarded = applyLargeGraphGuard(nodes, edges, {
           showAllOverride: showAllOverride, typeFilter: typeFilter, ego: filters.ego,
-          searchActive: false, selected: selected
+          subsetActive: subsetOn, searchActive: false, selected: selected
         });
         nodes = guarded.nodes;
         edges = guarded.edges;
@@ -328,7 +376,7 @@ function mountGraph(el, ctx) {
     }
     var shown = new Set(nodes.map(function (n) { return n.qid; }));
     edges = edges.filter(function (e) { return shown.has(e.s) && shown.has(e.t); });
-    return {nodes: nodes, edges: edges, faded: faded, egoCenter: egoCenter, guard: guard};
+    return {nodes: nodes, edges: edges, faded: faded, egoCenter: egoCenter, guard: guard, subset: subsetMeta};
   }
 
   function radiusOf(n) { return Math.min(18, 6 + Math.sqrt(n.degree) * 1.6); }
@@ -597,7 +645,26 @@ function mountGraph(el, ctx) {
     var st = U ? U.stats : null;
     d.replace(badge, vn + ' / ' + totalNodes + ' nodes · ' + ve + ' / ' + totalEdges + ' edges' + (pins.size ? ' · ' + pins.size + ' pinned' : '') +
       (st && st.collapsed ? ' · ' + st.collapsed + ' relators collapsed' + (st.suppressed ? ', ' + st.suppressed + ' redundant hidden' : '') : ''));
+    renderSubset();
     renderGuard();
+  }
+
+  function renderSubset() {
+    if (vis && vis.subset) {
+      var n = vis.subset.count;
+      subsetEl.hidden = false;
+      d.replace(subsetEl,
+        h('span', {'class': 'pill gsubset-pill', title: vis.subset.label || ''},
+          'Query subset: ' + n + ' ' + (n === 1 ? 'node' : 'nodes'), ' ',
+          d.button('Clear', function () {
+            if (Cart.state) Cart.state.graphSubset = null;
+            autoFitPending = true;
+            rebuild({alpha: 0.6});
+          }, {'class': 'act gsubset-btn', 'aria-label': 'Clear query subset'})));
+    } else {
+      subsetEl.hidden = true;
+      d.clear(subsetEl);
+    }
   }
 
   function renderGuard() {
@@ -920,7 +987,7 @@ function mountGraph(el, ctx) {
     freezeBtn, connectBtn,
     d.button('PNG', function () { L.exportPng(svg, m.id + '-graph.png', 2).catch(function (e) { Cart.toast('Export failed', d.fail(e), 'bad'); }); }),
     d.button('SVG', function () { L.exportSvg(svg, m.id + '-graph.svg'); }),
-    badge, guardEl, status);
+    badge, subsetEl, guardEl, status);
   var filterBar = h('div', {'class': 'bar gfilters'});
   d.add(controls, topBar, filterBar);
 
@@ -1092,9 +1159,12 @@ function mountGraph(el, ctx) {
 
 L.graph = {
   LARGE_GRAPH_THRESHOLD: LARGE_GRAPH_THRESHOLD,
+  SUBSET_BYPASS_CAP: SUBSET_BYPASS_CAP,
   BACKBONE_CAP: BACKBONE_CAP,
   BULK_TYPE_THRESHOLD: BULK_TYPE_THRESHOLD,
   typeCounts: typeCounts,
+  isSubsetForCluster: isSubsetForCluster,
+  applySubsetFilter: applySubsetFilter,
   selectBackbone: selectBackbone,
   applyLargeGraphGuard: applyLargeGraphGuard
 };

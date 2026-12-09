@@ -44,7 +44,7 @@ function Model(snap, info) {
   m.bySubject = new Map(); m.byObject = new Map(); m.byPredicate = new Map();
   m.retractedBySubject = new Map();
   m.justsByFact = new Map(); m.consequents = new Map();
-  m.schema = new Map(); m.preds = new Map();
+  m.schema = new Map(); m.preds = new Map(); m.predicates = m.preds;
   m.anchors = new Map(); m.anchorsById = new Map(); m.cqs = new Map();
   m.alignments = (R['alignment'] || []).slice();
   m.derivations = (R['derivation'] || []).slice();
@@ -230,6 +230,83 @@ Model.prototype.predicateDef = function (slug) {
   return found;
 };
 
+Model.prototype.inverseMap = function () {
+  var m = this;
+  if (m.memo.inverseMap) return m.memo.inverseMap;
+  var inv = new Map();
+  function link(a, b) {
+    if (!a || !b) return;
+    var list = inv.get(a);
+    if (!list) inv.set(a, list = []);
+    if (list.indexOf(b) < 0) list.push(b);
+  }
+  function scan(map) {
+    if (!map || !map.forEach) return;
+    map.forEach(function (p, slug) {
+      if (!p) return;
+      var s = p.slug || slug;
+      if (!s) return;
+      var other = p.inverse || p.inverse_slug || null;
+      if (other) { link(s, other); link(other, s); }
+      if (p.bidirectional) link(s, s);
+    });
+  }
+  scan(m.preds);
+  if (m.predicates && m.predicates !== m.preds) scan(m.predicates);
+  m.imports.forEach(function (imp) { if (imp) scan(imp.preds); });
+  inv.forEach(function (list) { list.sort(); });
+  m.memo.inverseMap = inv;
+  return inv;
+};
+
+Model.prototype.inversePredicates = function (slug) {
+  return this.inverseMap().get(slug) || [];
+};
+
+Model.prototype.inferredInverseFacts = function (qid) {
+  var m = this;
+  var inv = m.inverseMap();
+  var incoming = m.byObject.get(qid) || [];
+  if (!incoming.length || !inv.size) return [];
+  var explicit = new Set();
+  (m.bySubject.get(qid) || []).forEach(function (f) {
+    if (!isLive(f) || isAbsentFact(f)) return;
+    var oq = objectQid(f);
+    if (oq) explicit.add(f.predicate + '\0' + oq);
+  });
+  var seen = new Set();
+  var out = [];
+  incoming.forEach(function (f) {
+    if (!isLive(f) || isAbsentFact(f)) return;
+    if (objectQid(f) !== qid) return;
+    if (!f.subject || typeof f.subject !== 'string') return;
+    var invPreds = inv.get(f.predicate);
+    if (!invPreds || !invPreds.length) return;
+    invPreds.forEach(function (invPred) {
+      if (invPred === f.predicate && f.subject === qid) return;
+      var key = invPred + '\0' + f.subject;
+      if (explicit.has(key) || seen.has(key)) return;
+      seen.add(key);
+      out.push({
+        predicate: invPred,
+        subject: qid,
+        target: f.subject,
+        object: {entity: f.subject},
+        inferred: true,
+        sourcePredicate: f.predicate,
+        sourceFact: f,
+        source_ref: f.source_ref || null
+      });
+    });
+  });
+  return out.sort(function (a, b) {
+    if (a.predicate !== b.predicate) return a.predicate < b.predicate ? -1 : 1;
+    var la = m.label(a.target).toLowerCase(), lb = m.label(b.target).toLowerCase();
+    if (la !== lb) return la < lb ? -1 : 1;
+    return a.target < b.target ? -1 : a.target > b.target ? 1 : 0;
+  });
+};
+
 Model.prototype.disputesOf = function (qid) {
   var m = this, out = [];
   var groups = new Map();
@@ -345,6 +422,7 @@ function load(id, depth, isCurrent) {
           });
         }, Promise.resolve()).then(function () { return m; });
       return ready.then(function () {
+        delete m.memo.inverseMap;
         if (depth === 0) startFindings(id, mode, m, isCurrent);
         return m;
       });

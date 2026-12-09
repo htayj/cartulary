@@ -3,6 +3,7 @@ var d = Cart.dom, h = d.h, P = Cart.present, S = Cart.store;
 
 var VIEW = 'query';
 var PAGE_SIZE = 200;
+var GRAPH_SUBSET_CAP = 300;
 
 var OPERATORS = [
   {id: 'eq', label: 'equals', unary: false},
@@ -17,7 +18,7 @@ var OPERATORS = [
 
 var OP_MAP = {};
 OPERATORS.forEach(function (o) { OP_MAP[o.id] = o; });
-var OP_ALIASES = {'=': 'eq', '==': 'eq', '!=': 'neq', '>=': 'gte', '<=': 'lte'};
+var OP_ALIASES = {'=': 'eq', '==': 'eq', 'equals': 'eq', '!=': 'neq', 'not-equals': 'neq', '>=': 'gte', '<=': 'lte'};
 
 function normalizeOp(op) {
   var key = OP_ALIASES[op] || op || 'eq';
@@ -64,9 +65,10 @@ function formatScalar(v) {
 }
 
 function buildInverseMap(m) {
+  if (m && typeof m.inverseMap === 'function') return m.inverseMap();
   var inv = new Map();
   function link(a, b) {
-    if (!a || !b || a === b) return;
+    if (!a || !b) return;
     var list = inv.get(a);
     if (!list) inv.set(a, list = []);
     if (list.indexOf(b) < 0) list.push(b);
@@ -77,11 +79,12 @@ function buildInverseMap(m) {
       var s = (p && p.slug) || slug;
       var other = p && (p.inverse || p.inverse_slug);
       if (s && other) { link(s, other); link(other, s); }
+      if (s && p && p.bidirectional) link(s, s);
     });
   }
   if (m) {
     scanPreds(m.preds);
-    if (m.predicates) scanPreds(m.predicates);
+    if (m.predicates && m.predicates !== m.preds) scanPreds(m.predicates);
     if (m.imports && m.imports.forEach) {
       m.imports.forEach(function (imp) { if (imp) scanPreds(imp.preds); });
     }
@@ -513,134 +516,370 @@ function formatJson(evalResult) {
   return JSON.stringify(items, null, 2);
 }
 
-function suggestPresets(m, invMap) {
-  var inv = invMap || buildInverseMap(m);
-  var tc = typeCounts(m);
-  var topTypes = tc.types.filter(function (t) { return t.type !== '__untyped__' && t.count >= 2; }).slice(0, 6);
-  var presets = [];
-  var usedKeys = {};
-  function addPreset(key, label, spec) {
-    if (usedKeys[key] || presets.length >= 4) return;
-    var check = evaluateQuery(m, Object.assign({limit: 1}, spec));
-    if (check.totalMatches > 0) {
-      usedKeys[key] = 1;
-      presets.push({label: label + ' (' + check.totalMatches + ')', spec: spec});
-    }
-  }
-  // Scan top types for interesting boolean, numeric, entity/inverse, and verified-absent clauses
-  var boolCand = null, numCand = null, entCand = null, absCand = null;
-  topTypes.forEach(function (ti) {
-    var t = ti.type;
-    var boolStats = new Map(), numStats = new Map(), entStats = new Map(), absStats = new Map();
+function concreteTypeStats(m) {
+  var directNonStub = new Map();
+  var directAll = new Map();
+  if (m && m.entities) {
     m.entities.forEach(function (e) {
-      if (!entityMatchesType(m, e, t)) return;
-      (m.factsAbout(e.qid) || []).forEach(function (f) {
-        if (f.predicate === 'anchored-in') return;
-        if (S.isAbsentFact(f)) {
-          absStats.set(f.predicate, (absStats.get(f.predicate) || 0) + 1);
-          return;
-        }
-        var q = S.objectQid(f);
-        if (q) {
-          var te = m.entity(q);
-          var slug = te ? te.slug : slugFromQid(q);
-          var k = f.predicate + '|' + slug;
-          var cur = entStats.get(k);
-          if (!cur) entStats.set(k, cur = {pred: f.predicate, slug: slug, count: 0});
-          cur.count++;
-          return;
-        }
-        var lit = f.object ? f.object.literal : undefined;
-        var bv = boolVal(lit);
-        if (bv !== null) {
-          var bk = f.predicate + '|' + (bv ? 'true' : 'false');
-          var bcur = boolStats.get(bk);
-          if (!bcur) boolStats.set(bk, bcur = {pred: f.predicate, val: bv ? 'true' : 'false', count: 0});
-          bcur.count++;
-          return;
-        }
-        var n = toNumber(lit);
-        if (n !== null) {
-          var list = numStats.get(f.predicate);
-          if (!list) numStats.set(f.predicate, list = []);
-          list.push(n);
-        }
-      });
-      (m.byObject.get(e.qid) || []).forEach(function (f) {
-        if (S.isAbsentFact(f)) return;
-        var invs = inv.get(f.predicate);
-        if (!invs || !invs.length) return;
-        var se = m.entity(f.subject);
-        var slug = se ? se.slug : slugFromQid(f.subject);
-        var k = invs[0] + '|' + slug;
-        var cur = entStats.get(k);
-        if (!cur) entStats.set(k, cur = {pred: invs[0], slug: slug, count: 0, viaInverse: true});
-        cur.count++;
-      });
+      if (!e || !e.type) return;
+      directAll.set(e.type, (directAll.get(e.type) || 0) + 1);
+      if (!e.is_stub) directNonStub.set(e.type, (directNonStub.get(e.type) || 0) + 1);
     });
-    if (!boolCand) {
-      boolStats.forEach(function (st) {
-        if (st.count >= 1 && st.count < ti.count) {
-          if (!boolCand || (st.val === 'false' && boolCand.val !== 'false') || (st.val === boolCand.val && st.count > boolCand.count)) {
-            boolCand = {type: t, pred: st.pred, val: st.val, count: st.count};
-          }
-        }
-      });
-    }
-    if (!numCand) {
-      numStats.forEach(function (nums, pred) {
-        if (nums.length < 3) return;
-        nums.sort(function (a, b) { return a - b; });
-        if (nums[0] === nums[nums.length - 1]) return;
-        var thresh = nums[Math.floor(nums.length * 0.7)];
-        if (!numCand || nums.length > numCand.n) {
-          numCand = {type: t, pred: pred, thresh: thresh, n: nums.length};
-        }
-      });
-    }
-    if (!entCand) {
-      entStats.forEach(function (st) {
-        if (st.count >= 2 && st.count < ti.count) {
-          if (!entCand || (st.viaInverse && !entCand.viaInverse) || (!!st.viaInverse === !!entCand.viaInverse && st.count > entCand.count)) {
-            entCand = {type: t, pred: st.pred, slug: st.slug, count: st.count, viaInverse: st.viaInverse};
-          }
-        }
-      });
-    }
-    if (!absCand) {
-      absStats.forEach(function (count, pred) {
-        if (count >= 1 && (!absCand || count > absCand.count)) {
-          absCand = {type: t, pred: pred, count: count};
-        }
-      });
+  }
+  var counts = directNonStub.size ? directNonStub : directAll;
+  var hasConcreteSubtype = {};
+  counts.forEach(function (_c, t) {
+    var anc = m.typeAncestors ? m.typeAncestors(t) : [t];
+    for (var i = 1; i < anc.length; i++) {
+      if (counts.has(anc[i])) hasConcreteSubtype[anc[i]] = 1;
     }
   });
-  if (boolCand) {
-    addPreset('bool:' + boolCand.type + ':' + boolCand.pred,
-      boolCand.type + ': ' + boolCand.pred + ' = ' + boolCand.val,
-      {type: boolCand.type, search: '', clauses: [{predicate: boolCand.pred, op: 'eq', value: boolCand.val}], sort: 'name:asc'});
+  var list = [];
+  counts.forEach(function (count, type) {
+    list.push({type: type, count: count, isLeaf: !hasConcreteSubtype[type]});
+  });
+  list.sort(function (a, b) {
+    if (a.isLeaf !== b.isLeaf) return a.isLeaf ? -1 : 1;
+    if ((a.count >= 2) !== (b.count >= 2)) return a.count >= 2 ? -1 : 1;
+    if (b.count !== a.count) return b.count - a.count;
+    return a.type < b.type ? -1 : a.type > b.type ? 1 : 0;
+  });
+  return list;
+}
+
+function collectTypeCandidates(m, ti, inv) {
+  var t = ti.type;
+  var boolStats = new Map(), numStats = new Map(), entStats = new Map(), absStats = new Map(), litStats = new Map();
+  m.entities.forEach(function (e) {
+    if (e.type !== t) return;
+    (m.factsAbout(e.qid) || []).forEach(function (f) {
+      if (f.predicate === 'anchored-in') return;
+      if (S.isAbsentFact(f)) {
+        absStats.set(f.predicate, (absStats.get(f.predicate) || 0) + 1);
+        return;
+      }
+      var q = S.objectQid(f);
+      if (q) {
+        var te = m.entity(q);
+        var slug = te ? te.slug : slugFromQid(q);
+        var k = f.predicate + '|' + slug;
+        var cur = entStats.get(k);
+        if (!cur) entStats.set(k, cur = {pred: f.predicate, slug: slug, count: 0, viaInverse: false});
+        cur.count++;
+        return;
+      }
+      var lit = f.object ? f.object.literal : undefined;
+      var bv = boolVal(lit);
+      if (bv !== null) {
+        var bk = f.predicate + '|' + (bv ? 'true' : 'false');
+        var bcur = boolStats.get(bk);
+        if (!bcur) boolStats.set(bk, bcur = {pred: f.predicate, val: bv ? 'true' : 'false', count: 0});
+        bcur.count++;
+        return;
+      }
+      var n = toNumber(lit);
+      if (n !== null) {
+        var list = numStats.get(f.predicate);
+        if (!list) numStats.set(f.predicate, list = []);
+        list.push(n);
+        return;
+      }
+      var sv = formatScalar(lit).trim();
+      if (sv && sv.length <= 40) {
+        var lk = f.predicate + '|' + sv.toLowerCase();
+        var lcur = litStats.get(lk);
+        if (!lcur) litStats.set(lk, lcur = {pred: f.predicate, val: sv, count: 0});
+        lcur.count++;
+      }
+    });
+    (m.byObject.get(e.qid) || []).forEach(function (f) {
+      if (S.isAbsentFact(f)) return;
+      var invs = inv.get(f.predicate);
+      if (!invs || !invs.length) return;
+      var se = m.entity(f.subject);
+      var slug = se ? se.slug : slugFromQid(f.subject);
+      var k = invs[0] + '|' + slug;
+      var cur = entStats.get(k);
+      if (!cur) entStats.set(k, cur = {pred: invs[0], slug: slug, count: 0, viaInverse: true});
+      cur.count++;
+    });
+  });
+
+  var out = {};
+  var boolCand = null;
+  boolStats.forEach(function (st) {
+    if (st.count >= 1 && st.count < ti.count) {
+      if (!boolCand || (st.val === 'false' && boolCand.val !== 'false') || (st.val === boolCand.val && st.count > boolCand.count)) {
+        boolCand = {
+          kind: 'bool', type: t, pred: st.pred,
+          label: t + ': ' + st.pred + ' = ' + st.val,
+          spec: {type: t, search: '', clauses: [{predicate: st.pred, op: 'eq', value: st.val}], sort: 'name:asc'}
+        };
+      }
+    }
+  });
+  if (boolCand) out.bool = boolCand;
+
+  var numCand = null;
+  numStats.forEach(function (nums, pred) {
+    if (nums.length < 3) return;
+    nums.sort(function (a, b) { return a - b; });
+    if (nums[0] === nums[nums.length - 1]) return;
+    var thresh = nums[Math.floor(nums.length * 0.7)];
+    if (!numCand || nums.length > numCand.n) {
+      numCand = {
+        kind: 'num', type: t, pred: pred, n: nums.length,
+        label: t + ': ' + pred + ' >= ' + thresh,
+        spec: {type: t, search: '', clauses: [{predicate: pred, op: 'gte', value: String(thresh)}], sort: 'pred:' + pred + ':desc'}
+      };
+    }
+  });
+  if (numCand) out.num = numCand;
+
+  var entCand = null;
+  var minEntCount = ti.count >= 3 ? 2 : 1;
+  entStats.forEach(function (st) {
+    if (st.count >= minEntCount && st.count < ti.count) {
+      var stNonSup = st.pred !== 'supertype';
+      var curNonSup = entCand ? entCand.pred !== 'supertype' : false;
+      var better = !entCand
+        || (st.viaInverse && !entCand.viaInverse)
+        || (!!st.viaInverse === !!entCand.viaInverse && stNonSup && !curNonSup)
+        || (!!st.viaInverse === !!entCand.viaInverse && stNonSup === curNonSup && st.count > entCand.count);
+      if (better) {
+        entCand = {
+          kind: 'ent', type: t, pred: st.pred, count: st.count, viaInverse: st.viaInverse,
+          label: t + ': ' + st.pred + ' = ' + st.slug,
+          spec: {type: t, search: '', clauses: [{predicate: st.pred, op: 'eq', value: st.slug}], sort: 'name:asc'}
+        };
+      }
+    }
+  });
+  if (entCand) out.ent = entCand;
+
+  var absCand = null;
+  absStats.forEach(function (count, pred) {
+    if (count >= 1 && (!absCand || count > absCand.count)) {
+      absCand = {
+        kind: 'abs', type: t, pred: pred, count: count,
+        label: t + ': ' + pred + ' absent',
+        spec: {type: t, search: '', clauses: [{predicate: pred, op: 'absent', value: ''}], sort: 'name:asc'}
+      };
+    }
+  });
+  if (absCand) out.abs = absCand;
+
+  var litCand = null;
+  litStats.forEach(function (st) {
+    if (st.count >= 2 && st.count < ti.count && (!litCand || st.count > litCand.count)) {
+      litCand = {
+        kind: 'lit', type: t, pred: st.pred, count: st.count,
+        label: t + ': ' + st.pred + ' = ' + st.val,
+        spec: {type: t, search: '', clauses: [{predicate: st.pred, op: 'eq', value: st.val}], sort: 'name:asc'}
+      };
+    }
+  });
+  if (litCand) out.lit = litCand;
+
+  return out;
+}
+
+function suggestPresets(m, invMap) {
+  var inv = invMap || buildInverseMap(m);
+  var concrete = concreteTypeStats(m);
+  if (!concrete.length) return [];
+  var multiTypes = concrete.filter(function (ti) { return ti.count >= 2; });
+  var pool = multiTypes.length ? multiTypes : concrete;
+  var perType = pool.map(function (ti) {
+    var cands = collectTypeCandidates(m, ti, inv);
+    var primaryCount = ['bool', 'num', 'ent', 'abs'].filter(function (k) { return !!cands[k]; }).length;
+    return {info: ti, cands: cands, primaryCount: primaryCount};
+  }).filter(function (entry) { return Object.keys(entry.cands).length > 0; });
+
+  var presets = [];
+  var usedKeys = {};
+  var usedTypes = {};
+  var usedKinds = {};
+
+  function addPreset(cand) {
+    if (!cand || presets.length >= 4) return false;
+    var key = cand.kind + ':' + cand.type + ':' + cand.pred;
+    if (usedKeys[key]) return false;
+    var check = evaluateQuery(m, Object.assign({limit: 1}, cand.spec));
+    if (check.totalMatches > 0) {
+      usedKeys[key] = 1;
+      usedTypes[cand.type] = 1;
+      usedKinds[cand.kind] = 1;
+      presets.push({label: cand.label + ' (' + check.totalMatches + ')', spec: cand.spec, type: cand.type, kind: cand.kind});
+      return true;
+    }
+    return false;
   }
-  if (numCand) {
-    addPreset('num:' + numCand.type + ':' + numCand.pred,
-      numCand.type + ': ' + numCand.pred + ' >= ' + numCand.thresh,
-      {type: numCand.type, search: '', clauses: [{predicate: numCand.pred, op: 'gte', value: String(numCand.thresh)}], sort: 'pred:' + numCand.pred + ':desc'});
+
+  // Pass 1: diversify across DISTINCT concrete types AND distinct primary kinds (rarest kind first)
+  var primaryKinds = ['bool', 'num', 'ent', 'abs'].slice().sort(function (ka, kb) {
+    var ca = perType.filter(function (e) { return !!e.cands[ka]; }).length;
+    var cb = perType.filter(function (e) { return !!e.cands[kb]; }).length;
+    return ca - cb;
+  });
+  primaryKinds.forEach(function (k) {
+    if (presets.length >= 4) return;
+    var eligible = perType.filter(function (e) { return !usedTypes[e.info.type] && e.cands[k]; });
+    eligible.sort(function (a, b) {
+      if (a.info.isLeaf !== b.info.isLeaf) return a.info.isLeaf ? -1 : 1;
+      if (a.primaryCount !== b.primaryCount) return a.primaryCount - b.primaryCount;
+      return b.info.count - a.info.count;
+    });
+    for (var i = 0; i < eligible.length; i++) {
+      if (addPreset(eligible[i].cands[k])) break;
+    }
+  });
+
+  // Pass 2: fill up to 4 with remaining unused concrete types (preferring bool/num/ent/abs/lit)
+  if (presets.length < 4) {
+    var order = ['bool', 'num', 'ent', 'abs', 'lit'];
+    perType.forEach(function (e) {
+      if (presets.length >= 4 || usedTypes[e.info.type]) return;
+      for (var i = 0; i < order.length; i++) {
+        if (e.cands[order[i]] && addPreset(e.cands[order[i]])) break;
+      }
+    });
   }
-  if (entCand) {
-    addPreset('ent:' + entCand.type + ':' + entCand.pred,
-      entCand.type + ': ' + entCand.pred + ' = ' + entCand.slug,
-      {type: entCand.type, search: '', clauses: [{predicate: entCand.pred, op: 'eq', value: entCand.slug}], sort: 'name:asc'});
+
+  // Pass 3: only if fewer than 4 distinct concrete types have candidates, allow additional predicates
+  if (presets.length < 4) {
+    ['bool', 'num', 'ent', 'abs', 'lit'].forEach(function (k) {
+      if (presets.length >= 4) return;
+      if (usedKinds[k]) return;
+      for (var i = 0; i < perType.length && presets.length < 4; i++) {
+        if (perType[i].cands[k]) addPreset(perType[i].cands[k]);
+      }
+    });
   }
-  if (absCand) {
-    addPreset('abs:' + absCand.type + ':' + absCand.pred,
-      absCand.type + ': ' + absCand.pred + ' absent',
-      {type: absCand.type, search: '', clauses: [{predicate: absCand.pred, op: 'absent', value: ''}], sort: 'name:asc'});
+  if (presets.length < 4) {
+    ['bool', 'num', 'ent', 'abs', 'lit'].forEach(function (k) {
+      for (var i = 0; i < perType.length && presets.length < 4; i++) {
+        if (perType[i].cands[k]) addPreset(perType[i].cands[k]);
+      }
+    });
   }
+
   return presets;
 }
 
-function copyText(text, label, count) {
+function safeDec(s) {
+  try { return decodeURIComponent(String(s || '').replace(/\+/g, ' ')); } catch (e) { return String(s || ''); }
+}
+
+function encodeQueryHash(st) {
+  if (!st) return '';
+  var parts = [];
+  if (st.type) parts.push('type=' + encodeURIComponent(st.type));
+  var search = String(st.search || '').trim();
+  if (search) parts.push('search=' + encodeURIComponent(search));
+  if (st.sort && st.sort !== 'name:asc') parts.push('sort=' + encodeURIComponent(st.sort));
+  if (st.excludeStubs) parts.push('hideStubs=1');
+  (st.clauses || []).forEach(function (c) {
+    if (!isClauseActive(c)) return;
+    var op = normalizeOp(c.op);
+    var opTok = op === 'eq' ? 'equals' : op;
+    var pred = encodeURIComponent(c.predicate);
+    if (isUnaryOp(op)) {
+      parts.push('w=' + pred + ':' + opTok);
+    } else {
+      parts.push('w=' + pred + ':' + opTok + ':' + encodeURIComponent(String(c.value).trim()));
+    }
+  });
+  return parts.join('&');
+}
+
+function decodeClauseParam(rawVal) {
+  var s = String(rawVal || '');
+  if (s.indexOf(':') < 0) s = safeDec(s);
+  var i1 = s.indexOf(':');
+  if (i1 <= 0) return null;
+  var pred = safeDec(s.slice(0, i1));
+  var rest = s.slice(i1 + 1);
+  var i2 = rest.indexOf(':');
+  var opRaw = i2 >= 0 ? rest.slice(0, i2) : rest;
+  var valRaw = i2 >= 0 ? rest.slice(i2 + 1) : '';
+  var op = normalizeOp(safeDec(opRaw));
+  var val = isUnaryOp(op) ? '' : safeDec(valRaw);
+  if (!pred) return null;
+  return {predicate: pred, op: op, value: val};
+}
+
+function decodeQueryHash(input) {
+  if (!input) return null;
+  var raw = String(input);
+  var qIdx = raw.indexOf('?');
+  if (qIdx >= 0) raw = raw.slice(qIdx + 1);
+  raw = raw.replace(/^\?/, '').trim();
+  if (!raw) return null;
+  var st = {
+    type: '',
+    search: '',
+    clauses: [],
+    sort: 'name:asc',
+    excludeStubs: false
+  };
+  var recognized = false;
+  raw.split('&').forEach(function (pair) {
+    if (!pair) return;
+    var eq = pair.indexOf('=');
+    var k = safeDec(eq >= 0 ? pair.slice(0, eq) : pair);
+    var rawV = eq >= 0 ? pair.slice(eq + 1) : '';
+    if (k === 'type') {
+      st.type = safeDec(rawV);
+      recognized = true;
+    } else if (k === 'search' || k === 'q') {
+      st.search = safeDec(rawV);
+      recognized = true;
+    } else if (k === 'sort') {
+      st.sort = safeDec(rawV) || 'name:asc';
+      recognized = true;
+    } else if (k === 'hideStubs' || k === 'excludeStubs') {
+      var lv = safeDec(rawV).toLowerCase();
+      st.excludeStubs = lv === '1' || lv === 'true' || lv === 'yes';
+      recognized = true;
+    } else if (k === 'w') {
+      var cl = decodeClauseParam(rawV);
+      if (cl) { st.clauses.push(cl); recognized = true; }
+    }
+  });
+  if (!recognized) return null;
+  if (!st.clauses.length) st.clauses = [{predicate: '', op: 'eq', value: ''}];
+  return st;
+}
+
+function buildShareUrl(clusterId, st) {
+  var qs = encodeQueryHash(st);
+  var hash = '#query/' + encodeURIComponent(clusterId || '') + (qs ? '?' + qs : '');
+  if (typeof location !== 'undefined' && location.origin && location.origin !== 'null') {
+    return location.origin + (location.pathname || '') + (location.search || '') + hash;
+  }
+  return hash;
+}
+
+function buildGraphSubset(clusterId, evalResult, cap) {
+  cap = cap || GRAPH_SUBSET_CAP;
+  var matches = (evalResult && evalResult.matches) || [];
+  var total = matches.length;
+  var capped = total > cap;
+  var qids = (capped ? matches.slice(0, cap) : matches).map(function (r) { return r.qid; });
+  return {
+    cluster: clusterId,
+    qids: qids,
+    total: total,
+    capped: capped,
+    label: 'Query (' + total + ' ' + (total === 1 ? 'match' : 'matches') + (capped ? ', first ' + cap : '') + ')'
+  };
+}
+
+function copyText(text, label, count, customMsg) {
   function ok() {
-    if (Cart.toast) Cart.toast('Copied ' + label, count + ' matching ' + (count === 1 ? 'entity' : 'entities') + ' copied to clipboard.', 'ok');
+    var msg = customMsg || (count + ' matching ' + (count === 1 ? 'entity' : 'entities') + ' copied to clipboard.');
+    if (Cart.toast) Cart.toast('Copied ' + label, msg, 'ok');
   }
   function fallback() {
     try {
@@ -652,7 +891,7 @@ function copyText(text, label, count) {
       document.body.removeChild(ta);
       if (copied) { ok(); return; }
     } catch (e) { /* fall through */ }
-    if (Cart.toast) Cart.toast(label + ' export (' + count + ' rows)', h('pre', null, text), '', true);
+    if (Cart.toast) Cart.toast(customMsg ? label : (label + ' export (' + count + ' rows)'), h('pre', null, text), '', true);
   }
   if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).then(ok, fallback);
@@ -712,16 +951,23 @@ function freshState() {
 Cart.queryView = {
   OPERATORS: OPERATORS,
   PAGE_SIZE: PAGE_SIZE,
+  GRAPH_SUBSET_CAP: GRAPH_SUBSET_CAP,
   normalizeOp: normalizeOp,
   isUnaryOp: isUnaryOp,
   toNumber: toNumber,
   buildInverseMap: buildInverseMap,
   typeCounts: typeCounts,
+  concreteTypeStats: concreteTypeStats,
   resolvePredicateValues: resolvePredicateValues,
   availablePredicates: availablePredicates,
   valueSuggestions: valueSuggestions,
   evaluateQuery: evaluateQuery,
   suggestPresets: suggestPresets,
+  buildExamples: suggestPresets,
+  encodeQueryHash: encodeQueryHash,
+  decodeQueryHash: decodeQueryHash,
+  buildShareUrl: buildShareUrl,
+  buildGraphSubset: buildGraphSubset,
   formatTsv: formatTsv,
   formatJson: formatJson
 };
@@ -734,7 +980,20 @@ Cart.registerView({
     var st = savedByCluster[m.id] || (savedByCluster[m.id] = freshState());
     if (!st.clauses || !st.clauses.length) st.clauses = [{predicate: '', op: 'eq', value: ''}];
 
-    if (ctx.focus) {
+    function applyDecoded(decoded) {
+      if (!decoded) return false;
+      st.type = decoded.type || '';
+      st.search = decoded.search || '';
+      st.clauses = (decoded.clauses && decoded.clauses.length)
+        ? decoded.clauses.map(function (c) { return {predicate: c.predicate, op: c.op, value: c.value}; })
+        : [{predicate: '', op: 'eq', value: ''}];
+      st.sort = decoded.sort || 'name:asc';
+      st.excludeStubs = !!decoded.excludeStubs;
+      return true;
+    }
+
+    var hashApplied = applyDecoded(decodeQueryHash(ctx.hashQuery));
+    if (!hashApplied && ctx.focus) {
       if (ctx.focus.type === 'type' && typeof ctx.focus.obj === 'string') {
         st.type = ctx.focus.obj;
       } else if (ctx.focus.type === 'predicate' && typeof ctx.focus.obj === 'string') {
@@ -760,6 +1019,7 @@ Cart.registerView({
     var resultsEl = h('div', {'class': 'q-results'});
 
     var compassEnabled = !!(ctx.isEnabled && ctx.isEnabled('compass'));
+    var graphEnabled = !ctx.isEnabled || !!ctx.isEnabled('graph');
 
     function buildTypeSelect() {
       var tc = typeCounts(m, {excludeStubs: st.excludeStubs});
@@ -936,6 +1196,14 @@ Cart.registerView({
         ? 'Showing ' + res.rows.length + ' of ' + res.totalMatches + ' matches (' + res.totalEntities + ' entities)'
         : 'Showing ' + res.totalMatches + ' of ' + res.totalEntities + ' entities';
       d.replace(countEl, countText);
+      if (graphBtn) {
+        graphBtn.disabled = !res.totalMatches;
+        graphBtn.title = !res.totalMatches
+          ? 'No matched entities to show in Graph'
+          : (res.totalMatches > GRAPH_SUBSET_CAP
+            ? 'Show first ' + GRAPH_SUBSET_CAP + ' of ' + res.totalMatches + ' matched entities in Graph'
+            : 'Show ' + res.totalMatches + ' matched ' + (res.totalMatches === 1 ? 'entity' : 'entities') + ' in Graph');
+      }
       d.clear(resultsEl);
       if (!res.totalMatches) {
         d.add(resultsEl, h('p', {'class': 'mut q-empty'}, 'No entities match the current filters.'));
@@ -968,7 +1236,7 @@ Cart.registerView({
       }
     }
 
-    function runQuery() {
+    function runQuery(opts) {
       var res = evaluateQuery(m, {
         type: st.type,
         search: st.search,
@@ -983,6 +1251,9 @@ Cart.registerView({
       if (activeKey !== lastActiveKey) {
         lastActiveKey = activeKey;
         buildSortSelect(res.activePredicates);
+      }
+      if (!(opts && opts.skipHash) && ctx.setHashQuery) {
+        ctx.setHashQuery(encodeQueryHash(st));
       }
       renderResults(res);
     }
@@ -1025,6 +1296,18 @@ Cart.registerView({
       runQuery();
     });
 
+    var graphBtn = graphEnabled ? d.button('Show in Graph', function () {
+      if (!lastResult || !lastResult.totalMatches) return;
+      var subset = buildGraphSubset(m.id, lastResult, GRAPH_SUBSET_CAP);
+      if (Cart.state) Cart.state.graphSubset = subset;
+      ctx.navigate('graph', null, null, {clearFocus: true});
+    }, {'class': 'act q-graph-btn', disabled: true, title: 'Open matched entities in Graph'}) : null;
+
+    var linkBtn = d.button('Copy link', function () {
+      var url = buildShareUrl(m.id, st);
+      copyText(url, 'link', lastResult ? lastResult.totalMatches : 0, 'Shareable query URL copied to clipboard.');
+    }, {title: 'Copy shareable deep link URL for this query'});
+
     var tsvBtn = d.button('Copy TSV', function () {
       if (!lastResult) return;
       copyText(formatTsv(lastResult), 'TSV', lastResult.totalMatches);
@@ -1047,6 +1330,8 @@ Cart.registerView({
         addBtn,
         h('span', {'class': 'q-spacer'}),
         countEl,
+        graphBtn,
+        linkBtn,
         tsvBtn,
         jsonBtn),
       presetsEl);
@@ -1059,6 +1344,17 @@ Cart.registerView({
     runQuery();
 
     return {
+      onQuery: function (qs) {
+        if (applyDecoded(decodeQueryHash(qs))) {
+          searchInput.value = st.search;
+          stubChk.checked = !!st.excludeStubs;
+          shownLimit = PAGE_SIZE;
+          lastActiveKey = '';
+          buildTypeSelect();
+          renderClauses();
+          runQuery({skipHash: true});
+        }
+      },
       focus: function (obj, type) {
         if (type === 'type' && typeof obj === 'string') {
           st.type = obj;

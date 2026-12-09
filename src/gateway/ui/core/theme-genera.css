@@ -51,3 +51,10 @@ html[data-theme^=genera] .av-end .primary::after{content:''}
 html[data-theme^=genera] .ragged{border-right:1px dashed var(--g-fg)}
 html[data-theme^=genera] details>summary{color:var(--g-fg)}
 html[data-theme^=genera] a{color:var(--g-acc)}
+html[data-theme^=genera] .qj-box{border:1px solid var(--g-fg);border-radius:0;box-shadow:4px 4px 0 0 var(--g-fg);background:var(--g-bg)}
+html[data-theme^=genera] .qj-head{border-bottom:1px solid var(--g-fg)}
+html[data-theme^=genera] .qj-item{border-radius:0}
+html[data-theme^=genera] .qj-item.active{background:var(--g-fg);color:var(--g-bg);box-shadow:none}
+html[data-theme^=genera] .qj-item.active .mut,html[data-theme^=genera] .qj-item.active .qj-type{color:var(--g-bg);border-color:var(--g-bg);background:transparent}
+html[data-theme^=genera] .qj-type{border-radius:0;border:1px solid var(--g-fg);background:var(--g-bg);color:var(--g-fg)}
+html[data-theme^=genera] .qj-foot{border-top:1px solid var(--g-fg);background:var(--g-tint)}

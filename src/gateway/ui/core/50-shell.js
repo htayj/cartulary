@@ -3,7 +3,7 @@ var d = Cart.dom, h = d.h, A = Cart.api, S = Cart.store, P = Cart.present;
 
 var views = new Map();
 var state = Cart.state = {clusters: [], clusterId: null, info: null, model: null, view: null, split: null,
-  focusKey: null, selection: new Set()};
+  focusKey: null, hashQuery: '', graphSubset: null, selection: new Set()};
 var panes = [];
 var selectionListeners = [];
 var els = {};
@@ -52,19 +52,25 @@ function dec(s) { try { return decodeURIComponent(s); } catch (e) { return s; } 
 
 var LEGACY_HASH = {synthesis: 'synthesis-legacy'};
 
-function parseHash() {
-  var parts = location.hash.replace(/^#/, '').split('/').filter(function (x, i) { return i === 0 || x !== ''; }).map(dec);
+function parseHash(hashStr) {
+  var raw = String(hashStr !== undefined ? hashStr : (typeof location !== 'undefined' ? location.hash : '')).replace(/^#/, '');
+  var qIdx = raw.indexOf('?');
+  var pathPart = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+  var query = qIdx >= 0 ? raw.slice(qIdx + 1) : '';
+  var parts = pathPart.split('/').filter(function (x, i) { return i === 0 || x !== ''; }).map(dec);
   if (parts[0] === 'split') {
-    return {split: [LEGACY_HASH[parts[1]] || parts[1], LEGACY_HASH[parts[2]] || parts[2]], cluster: parts[3] || null, focus: parts[4] || null};
+    return {split: [LEGACY_HASH[parts[1]] || parts[1], LEGACY_HASH[parts[2]] || parts[2]], cluster: parts[3] || null, focus: parts[4] || null, query: query};
   }
-  return {view: LEGACY_HASH[parts[0]] || parts[0] || null, cluster: parts[1] || null, focus: parts[2] || null};
+  return {view: LEGACY_HASH[parts[0]] || parts[0] || null, cluster: parts[1] || null, focus: parts[2] || null, query: query};
 }
 
 function buildHash(r) {
   var segs = r.split ? ['split', r.split[0], r.split[1]] : [r.view];
   if (r.cluster) segs.push(r.cluster);
   if (r.cluster && r.focus) segs.push(r.focus);
-  return '#' + segs.map(function (s, i) { return i === 0 ? s : enc(s); }).join('/');
+  var base = '#' + segs.map(function (s, i) { return i === 0 ? s : enc(s); }).join('/');
+  var q = r.query ? String(r.query).replace(/^\?/, '') : '';
+  return q ? base + '?' + q : base;
 }
 
 function focusKey(obj, type) {
@@ -106,7 +112,7 @@ function resolveFocus(model, key) {
   return {obj: key, type: e && e.is_stub ? 'stub' : 'entity', key: key};
 }
 
-function route() { return {view: state.view, split: state.split, cluster: state.clusterId, focus: state.focusKey}; }
+function route() { return {view: state.view, split: state.split, cluster: state.clusterId, focus: state.focusKey, query: state.hashQuery || ''}; }
 
 function go(r, replace) {
   var hash = buildHash(r);
@@ -119,15 +125,29 @@ function go(r, replace) {
 function navigate(viewId, obj, type, opts) {
   opts = opts || {};
   var r = route();
-  if (type === 'cluster') { r.cluster = obj; r.focus = null; obj = null; }
-  if (opts.cluster) { r.cluster = opts.cluster; r.focus = null; }
+  if (type === 'cluster') { r.cluster = obj; r.focus = null; r.query = ''; obj = null; }
+  if (opts.cluster) { r.cluster = opts.cluster; r.focus = null; r.query = ''; }
   if (viewId) {
+    if (viewId !== state.view) r.query = '';
     if (state.split && opts.pane !== undefined) r.split = opts.pane === 0 ? [viewId, state.split[1]] : [state.split[0], viewId];
     else if (state.split && state.split.indexOf(viewId) >= 0) r.split = state.split;
     else { r.split = null; r.view = viewId; }
   }
+  if (opts.clearFocus) r.focus = null;
+  if (opts.query !== undefined) r.query = opts.query || '';
   if (obj !== null && obj !== undefined) r.focus = focusKey(obj, type);
   go(r, opts.replace);
+}
+
+function setHashQuery(qs, opts) {
+  var next = qs ? String(qs).replace(/^\?/, '') : '';
+  if (next === (state.hashQuery || '')) return;
+  state.hashQuery = next;
+  var hash = buildHash(route());
+  if (typeof history !== 'undefined' && typeof location !== 'undefined' && hash !== location.hash) {
+    if (opts && opts.push) history.pushState(null, '', hash);
+    else history.replaceState(null, '', hash);
+  }
 }
 
 function setFocus(fromPane, obj, type) {
@@ -154,9 +174,11 @@ function makeCtx(pane) {
   var ctx = {
     view: pane.viewId, el: pane.el, store: S, present: P, cmd: Cart.cmd, dom: d, api: A,
     cluster: state.clusterId, info: state.info, model: pane.model || state.model, mode: A.modeFor(state.info),
-    focus: resolveFocus(pane.model || state.model, state.focusKey), selection: state.selection,
+    focus: resolveFocus(pane.model || state.model, state.focusKey), hashQuery: state.hashQuery || '',
+    selection: state.selection,
     navigate: function (viewId, obj, type, opts) { navigate(viewId, obj, type, opts); },
     setFocus: function (obj, type) { setFocus(pane, obj, type); },
+    setHashQuery: setHashQuery,
     select: select,
     onSelection: function (fn) { selectionListeners.push(fn); pane.cleanups.push(function () {
       selectionListeners = selectionListeners.filter(function (x) { return x !== fn; }); }); },
@@ -249,16 +271,24 @@ function apply(r) {
   var cluster = r.cluster || state.clusterId || d.store('cart.cluster') || (state.clusters[0] && state.clusters[0].id) || null;
   if (cluster && state.clusters.length && !state.clusters.some(function (c) { return c.id === cluster; })) cluster = state.clusters[0].id;
   var clusterChanged = cluster !== state.clusterId;
+  var prevQuery = state.hashQuery || '';
+  var nextQuery = r.query || '';
+  if (clusterChanged && state.graphSubset && state.graphSubset.cluster && state.graphSubset.cluster !== cluster) {
+    state.graphSubset = null;
+  }
   state.view = ids[0];
   state.split = ids.length > 1 ? ids : null;
   state.clusterId = cluster;
   state.focusKey = r.focus || null;
+  state.hashQuery = nextQuery;
   state.info = state.clusters.filter(function (c) { return c.id === cluster; })[0] || null;
   if (cluster) d.store('cart.cluster', cluster);
   var key = ids.join('|') + '@' + cluster;
   renderHeader(); renderTabs(); renderEditbar(); renderStatus();
   if (key === current.key && !clusterChanged && state.model) {
     panes.forEach(function (p) {
+      if (p.ctx) p.ctx.hashQuery = nextQuery;
+      if (nextQuery !== prevQuery && p.mounted && p.mounted.onQuery) p.mounted.onQuery(nextQuery);
       var rf = resolveFocus(state.model, state.focusKey);
       if (p.mounted && p.mounted.focus && rf) p.mounted.focus(rf.obj, rf.type);
     });
@@ -405,6 +435,7 @@ function renderHeader() {
       i ? d.pill('v' + i.version + (state.model && state.model.version !== i.version ? ' (model v' + state.model.version + ')' : ''), 'version') : null,
       d.button('Refresh', function () { S.invalidate(state.clusterId); }, {title: 'DeCache: drop cached exports and findings, then reload'})),
     h('div', {'class': 'ctl-group'},
+      d.button('Jump (/)', function () { openQuickJump(); }, {'class': 'act qj-trigger', title: 'Quick-Jump to any entity (/ or Ctrl-K)'}),
       d.button('Views ▾', function (ev) { viewsMenu(ev.currentTarget); }, {'aria-haspopup': 'dialog'}),
       d.button(state.split ? 'Unsplit' : 'Split ▾', function (ev) { splitMenu(ev.currentTarget); }, {'aria-haspopup': 'dialog'}),
       d.field('Theme', d.select([['neutral', 'Neutral'], ['genera', 'Genera'], ['genera-inverted', 'Genera (Inverted)']], d.store('cart.theme') || 'neutral', {
@@ -509,6 +540,242 @@ function coreTranslators() {
   });
 }
 
+var ENTITY_FOCUS_VIEWS = {inspector: 1, cards: 1, compass: 1, wiki: 1, frame: 1};
+
+function isTextInput(el) {
+  if (!el) return false;
+  var tag = String(el.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+}
+
+function fuzzySubseqScore(needle, hay) {
+  if (!needle || !hay || needle.length > hay.length) return 0;
+  var ni = 0, bonus = 0, run = 0, first = -1, last = -1;
+  for (var i = 0; i < hay.length && ni < needle.length; i++) {
+    if (hay.charAt(i) === needle.charAt(ni)) {
+      if (first < 0) first = i;
+      last = i;
+      run++;
+      bonus += run > 1 ? 6 : 0;
+      if (i === 0 || /[\s\-_/#:]/.test(hay.charAt(i - 1))) bonus += 10;
+      ni++;
+    } else {
+      run = 0;
+    }
+  }
+  if (ni < needle.length) return 0;
+  var span = last - first + 1;
+  return 200 + bonus + Math.max(0, 40 - (span - needle.length) * 2);
+}
+
+function scoreField(q, text, exactBase, prefixBase, boundaryBase, substrBase) {
+  if (!text) return 0;
+  if (text === q) return exactBase;
+  if (text.indexOf(q) === 0) return prefixBase;
+  var idx = text.indexOf(q);
+  if (idx > 0) {
+    var prev = text.charAt(idx - 1);
+    if (/[\s\-_/#:]/.test(prev)) return boundaryBase;
+    return substrBase;
+  }
+  return 0;
+}
+
+function filterQuickJump(model, query, limit) {
+  limit = limit || 25;
+  if (!model || !model.entities) return [];
+  var q = String(query || '').trim().toLowerCase();
+  var tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  var hits = [];
+  model.entities.forEach(function (e) {
+    var name = e.canonical_name || e.slug || e.qid;
+    var nameLow = name.toLowerCase();
+    var slug = e.slug || '';
+    var slugLow = slug.toLowerCase();
+    var type = e.type || e.meta_kind || '';
+    var typeLow = type.toLowerCase();
+    var aliases = e.aliases || [];
+    var score = 0;
+    if (!q) {
+      score = e.is_stub ? 1 : 10;
+    } else {
+      score = Math.max(
+        scoreField(q, nameLow, 1000, 820, 680, 560),
+        scoreField(q, slugLow, 980, 800, 660, 540),
+        scoreField(q, typeLow, 420, 380, 320, 280)
+      );
+      for (var ai = 0; ai < aliases.length; ai++) {
+        var al = String(aliases[ai]).toLowerCase();
+        var as = scoreField(q, al, 950, 760, 620, 500);
+        if (as > score) score = as;
+      }
+      if (!score && tokens.length > 1) {
+        var hay = [nameLow, slugLow, typeLow].concat(aliases.map(function (a) { return String(a).toLowerCase(); })).join(' ');
+        var allMatch = tokens.every(function (tok) { return hay.indexOf(tok) >= 0; });
+        if (allMatch) {
+          var nameMatches = tokens.filter(function (tok) { return nameLow.indexOf(tok) >= 0 || slugLow.indexOf(tok) >= 0; }).length;
+          score = 440 + nameMatches * 25;
+        }
+      }
+      if (!score) {
+        var compactQ = q.replace(/\s+/g, '');
+        var fn = fuzzySubseqScore(compactQ, nameLow);
+        var fs = fuzzySubseqScore(compactQ, slugLow);
+        score = Math.max(fn, fs);
+        if (!score) {
+          for (var aj = 0; aj < aliases.length; aj++) {
+            var fa = fuzzySubseqScore(compactQ, String(aliases[aj]).toLowerCase());
+            if (fa > score) score = fa - 10;
+          }
+        }
+      }
+      if (!score) return;
+      if (e.is_stub) score -= 15;
+      score -= Math.min(20, Math.floor(nameLow.length / 8));
+    }
+    var sum = e.summary ? String(e.summary).trim() : '';
+    var snippet = sum
+      ? (sum.length > 96 ? sum.slice(0, 95) + '…' : sum)
+      : (aliases.length ? 'aka ' + aliases.slice(0, 3).join(', ') : e.qid);
+    hits.push({
+      entity: e,
+      qid: e.qid,
+      name: name,
+      nameLower: nameLow,
+      slug: slug,
+      type: type,
+      isStub: !!e.is_stub,
+      snippet: snippet,
+      score: score
+    });
+  });
+  hits.sort(function (a, b) {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.nameLower !== b.nameLower) return a.nameLower < b.nameLower ? -1 : 1;
+    return a.qid < b.qid ? -1 : a.qid > b.qid ? 1 : 0;
+  });
+  return hits.slice(0, limit);
+}
+
+function jumpTargetView(shiftKey) {
+  if (shiftKey && isEnabled('compass')) return 'compass';
+  if (state.view && ENTITY_FOCUS_VIEWS[state.view]) return state.view;
+  if (state.split && state.split.some(function (v) { return ENTITY_FOCUS_VIEWS[v]; })) return null;
+  return isEnabled('inspector') ? 'inspector' : (state.view || 'inspector');
+}
+
+function closeQuickJump(restoreFocus) {
+  if (!els.quickJump) return;
+  var prev = els.quickJump.prevFocus;
+  if (els.quickJump.parentNode) els.quickJump.parentNode.removeChild(els.quickJump);
+  els.quickJump = null;
+  if (restoreFocus && prev && document.contains && document.contains(prev) && prev.focus) prev.focus();
+}
+
+function openQuickJump() {
+  closePopover();
+  if (els.quickJump) {
+    var existingInput = els.quickJump.querySelector('input');
+    if (existingInput) { existingInput.focus(); existingInput.select(); }
+    return;
+  }
+  var prevFocus = document.activeElement;
+  var activeIdx = 0;
+  var currentHits = [];
+  var input = h('input', {
+    type: 'search', 'class': 'qj-input',
+    placeholder: 'Jump to entity by name, slug, alias, or type…',
+    'aria-label': 'Quick-Jump entity search',
+    autocomplete: 'off', spellcheck: 'false'
+  });
+  var listEl = h('div', {'class': 'qj-list', role: 'listbox', 'aria-label': 'Matching entities'});
+
+  function jumpTo(hit, shiftKey) {
+    if (!hit) return;
+    closeQuickJump(false);
+    var target = jumpTargetView(shiftKey);
+    navigate(target, hit.qid, 'entity');
+  }
+
+  function syncActive() {
+    var items = listEl.querySelectorAll('.qj-item');
+    for (var i = 0; i < items.length; i++) {
+      var on = i === activeIdx;
+      items[i].classList.toggle('active', on);
+      items[i].setAttribute('aria-selected', String(on));
+      if (on && items[i].scrollIntoView) items[i].scrollIntoView({block: 'nearest'});
+    }
+  }
+
+  function renderHits() {
+    if (!state.model) {
+      currentHits = [];
+      d.replace(listEl, h('div', {'class': 'qj-empty mut'}, 'No cluster loaded yet.'));
+      return;
+    }
+    currentHits = filterQuickJump(state.model, input.value, 25);
+    activeIdx = 0;
+    if (!currentHits.length) {
+      d.replace(listEl, h('div', {'class': 'qj-empty mut'}, 'No entities match "' + input.value.trim() + '".'));
+      return;
+    }
+    d.replace(listEl, currentHits.map(function (hit, i) {
+      var row = h('button', {
+        type: 'button', role: 'option',
+        'class': 'qj-item' + (i === activeIdx ? ' active' : ''),
+        'aria-selected': String(i === activeIdx),
+        onmouseenter: function () { activeIdx = i; syncActive(); },
+        onclick: function (ev) { jumpTo(hit, ev.shiftKey); }
+      },
+      h('div', {'class': 'qj-row'},
+        h('span', {'class': 'qj-name'}, hit.name),
+        hit.type ? h('span', {'class': 'qj-type'}, hit.type) : null,
+        hit.isStub ? h('span', {'class': 'meta meta-stub'}, 'stub') : null,
+        hit.slug && hit.slug.toLowerCase() !== hit.nameLower ? h('span', {'class': 'qj-slug mut'}, hit.slug) : null),
+      hit.snippet ? h('div', {'class': 'qj-snip mut'}, hit.snippet) : null);
+      return row;
+    }));
+  }
+
+  input.addEventListener('input', renderHits);
+  input.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeQuickJump(true); return; }
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      if (currentHits.length) { activeIdx = (activeIdx + 1) % currentHits.length; syncActive(); }
+      return;
+    }
+    if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      if (currentHits.length) { activeIdx = (activeIdx - 1 + currentHits.length) % currentHits.length; syncActive(); }
+      return;
+    }
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      if (currentHits[activeIdx]) jumpTo(currentHits[activeIdx], ev.shiftKey);
+    }
+  });
+
+  var box = h('div', {'class': 'qj-box', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Quick-Jump to entity'},
+    h('div', {'class': 'qj-head'}, input),
+    listEl,
+    h('div', {'class': 'qj-foot mut'},
+      '↑↓ move · Enter jump (' + (jumpTargetView(false) || 'current') + ') · Shift+Enter Compass · Esc close'));
+  var backdrop = h('div', {'class': 'qj-backdrop', onmousedown: function (ev) {
+    if (ev.target === backdrop) closeQuickJump(true);
+  }}, box);
+  backdrop.prevFocus = prevFocus;
+  els.quickJump = backdrop;
+  document.body.appendChild(backdrop);
+  renderHits();
+  input.focus();
+}
+
+function toggleQuickJump() {
+  if (els.quickJump) closeQuickJump(true);
+  else openQuickJump();
+}
+
 function start() {
   els.root = document.getElementById('cart') || document.body.appendChild(h('div', {id: 'cart'}));
   setTheme(d.store('cart.theme') || 'neutral');
@@ -522,7 +789,7 @@ function start() {
   els.pdoc = h('div', {id: 'pdoc', 'class': 'pdoc', 'aria-live': 'polite'});
   els.status = h('footer', {id: 'status', 'class': 'status'});
   d.add(els.root, [els.tabs, els.editbar, els.main, els.pdoc, els.status]);
-  Cart.presentation.install(els.pdoc, 'L: primary   M/Shift: alternate   R/./ContextMenu: menu   Esc: cancel');
+  Cart.presentation.install(els.pdoc, 'L: primary   M/Shift: alternate   R/./ContextMenu: menu   / or Ctrl-K: Quick-Jump   Esc: cancel');
   coreTranslators();
   Cart.cmd.queue.subscribe(function () {
     renderEditbar(); renderStatus();
@@ -534,6 +801,18 @@ function start() {
   });
   S.subscribe(onInvalidate);
   document.addEventListener('mousedown', function (ev) { if (els.popover && !els.popover.contains(ev.target)) closePopover(); });
+  document.addEventListener('keydown', function (ev) {
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && String(ev.key || '').toLowerCase() === 'k') {
+      ev.preventDefault();
+      toggleQuickJump();
+      return;
+    }
+    if (ev.key === '/' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !els.quickJump && !isTextInput(ev.target)) {
+      if (document.querySelector && document.querySelector('.dialog')) return;
+      ev.preventDefault();
+      openQuickJump();
+    }
+  });
   window.addEventListener('popstate', function () { apply(parseHash()); });
   d.replace(els.main, d.loading());
   S.clusters().then(function (list) {
@@ -570,6 +849,8 @@ Cart.registerView = registerView;
 Cart.render = {findings: groupFindings};
 Cart.shell = {
   start: start, isEnabled: isEnabled, views: function () { return orderedViews(); }, navigate: navigate,
+  parseHash: parseHash, buildHash: buildHash, setHashQuery: setHashQuery,
+  filterQuickJump: filterQuickJump, jumpTargetView: jumpTargetView, openQuickJump: openQuickJump, closeQuickJump: closeQuickJump,
   ctxFor: ctxFor, resolveFocus: resolveFocus, focusKey: focusKey, select: select, renderStatus: renderStatus,
   renderAccept: renderAccept, noteWrite: noteWrite, setTheme: setTheme, invoke: invokeDefault, download: download,
   refresh: function () { S.invalidate(state.clusterId); }

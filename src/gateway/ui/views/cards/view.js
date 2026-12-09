@@ -204,6 +204,7 @@ Cart.relprose = {KINDS: REL_KINDS, GROUPS: REL_GROUPS, readings: relationReading
 
 var MAX_PINNED = 4;
 var PAGE = 60;
+var CARD_INFERRED_LIMIT = 12;
 var live = {instance: null};
 
 function metaBadge(kind) { return h('span', {'class': 'meta meta-' + kind}, kind); }
@@ -262,12 +263,58 @@ var PILLAR_KEEP = {
   'typed-inputs': 1, mutates: 1, 'preserves-invariants': 1, 'failure-or-edge-cases': 1
 };
 
+function renderInferredBlock(m, qid, inferred, ctx) {
+  if (!inferred.length) return null;
+  var groups = new Map();
+  inferred.forEach(function (it) {
+    var list = groups.get(it.predicate);
+    if (!list) groups.set(it.predicate, list = []);
+    list.push(it);
+  });
+  var queryAvail = !ctx.isEnabled || ctx.isEnabled('query');
+  var e = m.entity(qid);
+  var targetVal = (e && e.slug && String(qid).indexOf(m.id + '#') === 0) ? e.slug : qid;
+  var lines = Array.from(groups.keys()).sort().map(function (pred) {
+    var items = groups.get(pred);
+    var srcPred = items[0] ? items[0].sourcePredicate : null;
+    var shown = items.slice(0, CARD_INFERRED_LIMIT);
+    var nodes = [];
+    shown.forEach(function (it, i) {
+      if (i) nodes.push(', ');
+      nodes.push(P(it.target, 'entity'));
+    });
+    var tail = null;
+    if (items.length > CARD_INFERRED_LIMIT) {
+      var extra = items.length - CARD_INFERRED_LIMIT;
+      tail = [
+        h('span', {'class': 'mut'}, ' … +' + extra + ' more '),
+        queryAvail && srcPred ? h('button', {
+          type: 'button', 'class': 'inv-qbtn',
+          onclick: function () {
+            var qs = 'w=' + encodeURIComponent(srcPred) + ':equals:' + encodeURIComponent(targetVal);
+            ctx.navigate('query', null, null, {cluster: ctx.cluster, clearFocus: true, query: qs});
+          }
+        }, '→ open in Query') : null
+      ];
+    }
+    return h('div', {'class': 'inv-line'},
+      P(pred, 'predicate'), ' ',
+      h('span', {'class': 'inv-badge mut', title: srcPred ? 'Inferred inverse of ' + srcPred : 'Inferred inverse'}, '(inverse)'),
+      ': ', nodes, tail);
+  });
+  return h('div', {'class': 'ecard-inferred'}, h('div', {'class': 'rp-gh'}, 'Inferred inverses'), lines);
+}
+
 function renderCard(m, e, ctx, opts) {
   opts = opts || {};
   var qid = e.qid;
   var findings = m.findingsBySubject.get(qid) || [];
   var disputes = m.disputesOf(qid);
   var incoming = m.byObject.get(qid) || [];
+  var inferred = (!opts.compact && m.inferredInverseFacts) ? m.inferredInverseFacts(qid) : [];
+  var inferredSourceIds = new Set();
+  inferred.forEach(function (it) { if (it.sourceFact && it.sourceFact.id) inferredSourceIds.add(it.sourceFact.id); });
+  var inferredNode = renderInferredBlock(m, qid, inferred, ctx);
   var anchors = m.anchorsOfEntity(qid);
   var pending = Cart.cmd.pendingFacts(ctx.cluster, qid);
   var rel = relationProse(m, qid);
@@ -284,7 +331,7 @@ function renderCard(m, e, ctx, opts) {
   if (useCompactAttrs) {
     prose = prose.filter(function (s) { return s.missing || PILLAR_KEEP[s.facet] || !classified.compactPredicates.has(s.facet); });
   }
-  incoming = incoming.filter(function (f) { return !rel.coveredSubjects[f.subject]; });
+  incoming = incoming.filter(function (f) { return !rel.coveredSubjects[f.subject] && !inferredSourceIds.has(f.id); });
   var pinned = ctx.selection.has(qid);
   var qa = opts.compact ? null : quickAssertBar(m, e, ctx);
   var card = h('article', {'class': 'ecard' + (e.is_stub ? ' stub' : '') + (findings.length ? ' has-findings' : '') + (pinned ? ' pinned' : ''),
@@ -300,6 +347,7 @@ function renderCard(m, e, ctx, opts) {
       return h('div', {'class': 'pline' + (s.missing ? ' missing' : '') + (s.other ? ' other' : ''), 'data-facet': s.facet}, s.node);
     })) : null,
     attrsNode ? h('div', {'class': 'ecard-attrs'}, attrsNode) : null,
+    inferredNode,
     rel.node,
     pending.length ? h('div', {'class': 'pline pending'}, 'pending: ', pending.map(function (f, i) {
       return [i ? '; ' : '', f.predicate, ' ', S.isAbsentFact(f) ? h('span', {'class': 'attr-absent'}, 'none (verified)')

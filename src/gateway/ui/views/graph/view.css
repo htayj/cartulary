@@ -8,6 +8,10 @@
 [data-view="graph"] .gguard[hidden]{display:none}
 [data-view="graph"] .gguard-pill{border-color:var(--warn);color:var(--warn);background:var(--hl)}
 [data-view="graph"] .gguard-btn{font-size:12px;padding:1px 8px}
+[data-view="graph"] .gsubset{display:inline-flex;align-items:center;gap:4px;font-size:12px}
+[data-view="graph"] .gsubset[hidden]{display:none}
+[data-view="graph"] .gsubset-pill{display:inline-flex;align-items:center;gap:6px;border-color:var(--acc);color:var(--acc);background:var(--sel);padding:1px 8px}
+[data-view="graph"] .gsubset-btn{font-size:11px;padding:0 6px;border-color:var(--acc);color:var(--acc);background:var(--card)}
 [data-view="graph"] .gfilters{font-size:12px}
 [data-view="graph"] .gpill{font:inherit;font-size:12px;display:inline-flex;align-items:center;gap:2px;padding:0 7px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 [data-view="graph"] .gpill.off{opacity:.45;text-decoration:line-through}
@@ -109,3 +113,5 @@ html[data-theme^=genera] [data-view="graph"] .gpill[aria-pressed=true]{backgroun
 html[data-theme^=genera] [data-view="graph"] .gpill[aria-pressed=true] .shape{stroke:var(--g-bg)}
 html[data-theme^=genera] [data-view="graph"] .gnotice{color:var(--g-warn);font-weight:bold}
 html[data-theme^=genera] [data-view="graph"] .gguard-pill{border:1px solid var(--g-warn);border-radius:0;color:var(--g-warn);background:var(--g-bg)}
+html[data-theme^=genera] [data-view="graph"] .gsubset-pill{border:1px solid var(--g-acc);border-radius:0;color:var(--g-acc);background:var(--g-tint)}
+html[data-theme^=genera] [data-view="graph"] .gsubset-btn{border:1px solid var(--g-acc);border-radius:0;color:var(--g-acc);background:var(--g-bg)}
