@@ -1,32 +1,53 @@
-html[data-theme=genera]{--g-bg:#fff;--g-fg:#000;--g-mut:#555;--g-sub:#ccc;--g-tint:#eee;color-scheme:light}
-html[data-theme=genera-inverted]{--g-bg:#000;--g-fg:#fff;--g-mut:#aaa;--g-sub:#333;--g-tint:#1a1a1a;color-scheme:dark}
-html[data-theme^=genera]{--bg:var(--g-bg);--fg:var(--g-fg);--mut:var(--g-mut);--line:var(--g-fg);--card:var(--g-bg);--acc:var(--g-fg);--ok:var(--g-fg);--warn:var(--g-fg);--bad:var(--g-fg);--code:var(--g-bg);--hl:var(--g-bg);--sel:var(--g-fg);
+/* Genera Color System: monochrome 1px architecture + restrained semantic spot-color
+   derived from Genera COLOR-EDITOR STANDARD-COLOR RGB(0.5, 0.5, 1.0) and COLOR-PALETTE
+   Row 3 (darkened hues on paper) / Row 4 (desaturated hues on dark CRT). */
+html[data-theme=genera]{--g-bg:#fff;--g-fg:#000;--g-mut:#555;--g-sub:#ccc;--g-tint:#f2f4f8;
+  --g-acc:#243c88;--g-rel:#5c2d82;--g-op:#1b5e3a;--g-inv:#8a3e1b;--g-warn:#825600;--g-bad:#8f1d1d;--g-ok:#1b5e3a;
+  color-scheme:light}
+html[data-theme=genera-inverted]{--g-bg:#000;--g-fg:#fff;--g-mut:#aaa;--g-sub:#333;--g-tint:#11141d;
+  --g-acc:#8080ff;--g-rel:#b594e0;--g-op:#78c496;--g-inv:#e09a70;--g-warn:#d9b664;--g-bad:#e07878;--g-ok:#78c496;
+  color-scheme:dark}
+html[data-theme^=genera]{--bg:var(--g-bg);--fg:var(--g-fg);--mut:var(--g-mut);--line:var(--g-fg);--card:var(--g-bg);
+  --acc:var(--g-acc);--ok:var(--g-ok);--warn:var(--g-warn);--bad:var(--g-bad);--code:var(--g-tint);--hl:var(--g-tint);--sel:var(--g-tint);
   --radius:0;--shadow:none;--sans:var(--mono);--serif:var(--mono);
-  --meta-concept:var(--g-fg);--meta-relation:var(--g-fg);--meta-invariant:var(--g-fg);--meta-operation:var(--g-fg);--meta-stub:var(--g-mut);--meta-general:var(--g-fg)}
+  --meta-concept:var(--g-acc);--meta-relation:var(--g-rel);--meta-invariant:var(--g-inv);--meta-operation:var(--g-op);
+  --meta-lifecycle-state:var(--g-acc);--meta-scenario:var(--g-rel);--meta-component:var(--g-inv);--meta-stub:var(--g-mut);--meta-general:var(--g-fg)}
 html[data-theme^=genera] body{font:13px/1.4 var(--mono)}
 html[data-theme^=genera] header.top,html[data-theme^=genera] nav.tabs,html[data-theme^=genera] .editbar{border-bottom:1px solid var(--g-fg)}
 html[data-theme^=genera] nav.tabs button{color:var(--g-fg);border-bottom:0;padding:4px 10px}
 html[data-theme^=genera] nav.tabs button[aria-selected=true]{background:var(--g-fg);color:var(--g-bg)}
-html[data-theme^=genera] .pres,html[data-theme^=genera] .pres-entity,html[data-theme^=genera] .pres-cluster{color:var(--g-fg);text-decoration:none;border-bottom:0}
-html[data-theme^=genera] .pres:hover,html[data-theme^=genera] .pres:focus{background:none;box-shadow:none;outline:1px solid var(--g-fg);outline-offset:0}
-html[data-theme^=genera] .pres-stub{font-style:italic;border-bottom:1px dotted var(--g-fg)}
+html[data-theme^=genera] .pres{color:var(--g-fg);text-decoration:none;border-bottom:0}
+html[data-theme^=genera] .pres-entity,html[data-theme^=genera] .pres-cluster{color:var(--g-acc);text-decoration:none;border-bottom:0}
+html[data-theme^=genera] .pres:hover,html[data-theme^=genera] .pres:focus{background:none;box-shadow:none;outline:1px solid var(--g-acc);outline-offset:0}
+html[data-theme^=genera] .pres-stub{font-style:italic;color:var(--g-mut);border-bottom:1px dotted var(--g-mut)}
 html[data-theme^=genera] .pdoc{background:var(--g-fg);color:var(--g-bg);border-top:1px solid var(--g-fg)}
 html[data-theme^=genera] .status{border-top:1px solid var(--g-fg);color:var(--g-fg)}
 html[data-theme^=genera] .cmenu,html[data-theme^=genera] .popover,html[data-theme^=genera] .dialog,html[data-theme^=genera] .toast{border:1px solid var(--g-fg);box-shadow:3px 3px 0 0 var(--g-fg);border-radius:0}
 html[data-theme^=genera] .cmenu-item:hover,html[data-theme^=genera] .cmenu-item:focus{background:var(--g-fg);color:var(--g-bg)}
-html[data-theme^=genera] .toast{border-left-width:1px}
+html[data-theme^=genera] .toast{border-left-width:3px}
+html[data-theme^=genera] .toast.ok{border-left-color:var(--g-ok)}
+html[data-theme^=genera] .toast.warn{border-left-color:var(--g-warn)}
+html[data-theme^=genera] .toast.bad{border-left-color:var(--g-bad)}
 html[data-theme^=genera] input,html[data-theme^=genera] select,html[data-theme^=genera] textarea,html[data-theme^=genera] button.act,html[data-theme^=genera] button.more{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg);color:var(--g-fg)}
 html[data-theme^=genera] button.act.primary{background:var(--g-fg);color:var(--g-bg)}
 html[data-theme^=genera] .pill,html[data-theme^=genera] .meta{border-radius:0;color:var(--g-fg);border-color:var(--g-fg)}
+html[data-theme^=genera] .pill.ok,html[data-theme^=genera] .pill.ready{color:var(--g-ok);border-color:var(--g-ok)}
+html[data-theme^=genera] .pill.warn,html[data-theme^=genera] .pill.draft{color:var(--g-warn);border-color:var(--g-warn)}
+html[data-theme^=genera] .pill.bad,html[data-theme^=genera] .pill.blocked{color:var(--g-bad);border-color:var(--g-bad)}
+html[data-theme^=genera] .pill.layer{color:var(--g-acc);border-color:var(--g-acc)}
+html[data-theme^=genera] .meta-concept{color:var(--g-acc);border-color:var(--g-acc)}
+html[data-theme^=genera] .meta-relation{color:var(--g-rel);border-color:var(--g-rel)}
+html[data-theme^=genera] .meta-invariant{color:var(--g-inv);border-color:var(--g-inv)}
+html[data-theme^=genera] .meta-operation{color:var(--g-op);border-color:var(--g-op)}
 html[data-theme^=genera] .card,html[data-theme^=genera] table,html[data-theme^=genera] .pane-wrap{border:1px solid var(--g-fg);border-radius:0}
 html[data-theme^=genera] th{color:var(--g-fg);border-bottom:1px solid var(--g-fg)}
 html[data-theme^=genera] td{border-bottom:1px solid var(--g-sub)}
-html[data-theme^=genera] pre{border:1px solid var(--g-fg);border-radius:0}
-html[data-theme^=genera] .err{border-radius:0;color:var(--g-fg);border:1px solid var(--g-fg);font-weight:bold}
-html[data-theme^=genera] body.accepting .pres.acceptable{background:var(--g-bg);box-shadow:none;outline:2px solid var(--g-fg)}
-html[data-theme^=genera] .pending{outline:1px dashed var(--g-fg)}
-html[data-theme^=genera] .disputed{font-weight:bold;color:var(--g-fg)}
+html[data-theme^=genera] pre{border:1px solid var(--g-fg);border-radius:0;background:var(--g-tint)}
+html[data-theme^=genera] .err{border-radius:0;color:var(--g-bad);border:1px solid var(--g-bad);font-weight:bold}
+html[data-theme^=genera] body.accepting .pres.acceptable{background:var(--g-tint);box-shadow:none;outline:2px solid var(--g-acc)}
+html[data-theme^=genera] .pending{outline:1px dashed var(--g-warn)}
+html[data-theme^=genera] .disputed{font-weight:bold;color:var(--g-bad)}
 html[data-theme^=genera] .av-end .primary::after{content:''}
 html[data-theme^=genera] .ragged{border-right:1px dashed var(--g-fg)}
 html[data-theme^=genera] details>summary{color:var(--g-fg)}
-html[data-theme^=genera] a{color:var(--g-fg)}
+html[data-theme^=genera] a{color:var(--g-acc)}

@@ -67,22 +67,25 @@
 [data-view="jtms"] .jbanner-box.bad{border-left-color:var(--bad)}
 [data-view="jtms"] .jbanner-box.warn{border-left-color:var(--warn)}
 html[data-theme^=genera] [data-view="jtms"] .jside,html[data-theme^=genera] [data-view="jtms"] .jsvg,html[data-theme^=genera] [data-view="jtms"] .jwhatif,html[data-theme^=genera] [data-view="jtms"] .jbanner-box{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg)}
-html[data-theme^=genera] [data-view="jtms"] .jbanner-box.ok,html[data-theme^=genera] [data-view="jtms"] .jbanner-box.bad,html[data-theme^=genera] [data-view="jtms"] .jbanner-box.warn{border-left:4px solid var(--g-fg)}
-html[data-theme^=genera] [data-view="jtms"] .jbanner-box.bad{font-weight:bold}
+html[data-theme^=genera] [data-view="jtms"] .jbanner-box.ok{border-left:4px solid var(--g-ok)}
+html[data-theme^=genera] [data-view="jtms"] .jbanner-box.warn{border-left:4px solid var(--g-warn)}
+html[data-theme^=genera] [data-view="jtms"] .jbanner-box.bad{border-left:4px solid var(--g-bad);font-weight:bold}
 html[data-theme^=genera] [data-view="jtms"] .jrow.current{background:var(--g-fg);color:var(--g-bg)}
 html[data-theme^=genera] [data-view="jtms"] .jrow.current .pres{color:var(--g-bg)}
 html[data-theme^=genera] [data-view="jtms"] .jpill{border-radius:0;color:var(--g-fg);border-color:var(--g-fg)}
-html[data-theme^=genera] [data-view="jtms"] .jpill.s-retracted{background:var(--g-fg);color:var(--g-bg)}
-html[data-theme^=genera] [data-view="jtms"] .jpill.backup-key{border-bottom:3px solid var(--g-fg)}
+html[data-theme^=genera] [data-view="jtms"] .jpill.s-retracted{background:var(--g-bad);color:var(--g-bg);border-color:var(--g-bad)}
+html[data-theme^=genera] [data-view="jtms"] .jpill.s-cascaded{color:var(--g-warn);border-color:var(--g-warn)}
+html[data-theme^=genera] [data-view="jtms"] .jpill.s-survives,html[data-theme^=genera] [data-view="jtms"] .jpill.backup-key{color:var(--g-ok);border-color:var(--g-ok);border-bottom:3px solid var(--g-ok)}
 html[data-theme^=genera] [data-view="jtms"] .jrect,html[data-theme^=genera] [data-view="jtms"] .jf .jrect{fill:var(--g-bg);stroke:var(--g-fg)}
 html[data-theme^=genera] [data-view="jtms"] .jj .jrect{fill:var(--g-tint)}
 html[data-theme^=genera] [data-view="jtms"] .jt1,html[data-theme^=genera] [data-view="jtms"] .jt2,html[data-theme^=genera] [data-view="jtms"] .jst{fill:var(--g-fg)}
-html[data-theme^=genera] [data-view="jtms"] .jf.s-retracted .jrect{fill:var(--g-fg);stroke:var(--g-fg)}
+html[data-theme^=genera] [data-view="jtms"] .jf.s-retracted .jrect{fill:var(--g-bad);stroke:var(--g-bad)}
 html[data-theme^=genera] [data-view="jtms"] .jf.s-retracted .jt1,html[data-theme^=genera] [data-view="jtms"] .jf.s-retracted .jt2,html[data-theme^=genera] [data-view="jtms"] .jf.s-retracted .jst{fill:var(--g-bg)}
-html[data-theme^=genera] [data-view="jtms"] .jf.s-cascaded .jrect{fill:var(--g-bg);stroke:var(--g-fg);stroke-width:2.5;stroke-dasharray:6 3}
-html[data-theme^=genera] [data-view="jtms"] .jf.s-survives .jrect,html[data-theme^=genera] [data-view="jtms"] .jf.backup .jrect,html[data-theme^=genera] [data-view="jtms"] .jj.backup .jrect{stroke:var(--g-fg);stroke-width:4}
+html[data-theme^=genera] [data-view="jtms"] .jf.s-cascaded .jrect{fill:var(--g-bg);stroke:var(--g-warn);stroke-width:2.5;stroke-dasharray:6 3}
+html[data-theme^=genera] [data-view="jtms"] .jf.s-survives .jrect,html[data-theme^=genera] [data-view="jtms"] .jf.backup .jrect,html[data-theme^=genera] [data-view="jtms"] .jj.backup .jrect{stroke:var(--g-ok);stroke-width:3.5}
 html[data-theme^=genera] [data-view="jtms"] .jf.s-out .jrect{stroke:var(--g-mut)}
-html[data-theme^=genera] [data-view="jtms"] .jf:hover .jrect,html[data-theme^=genera] [data-view="jtms"] .jf:focus .jrect,html[data-theme^=genera] [data-view="jtms"] .jj:hover .jrect,html[data-theme^=genera] [data-view="jtms"] .jj:focus .jrect{stroke:var(--g-fg);stroke-width:3}
-html[data-theme^=genera] [data-view="jtms"] .je,html[data-theme^=genera] [data-view="jtms"] .je.support,html[data-theme^=genera] [data-view="jtms"] .je.lost{stroke:var(--g-fg)}
-html[data-theme^=genera] [data-view="jtms"] .je.backup{stroke:var(--g-fg);stroke-width:4}
+html[data-theme^=genera] [data-view="jtms"] .jf:hover .jrect,html[data-theme^=genera] [data-view="jtms"] .jf:focus .jrect,html[data-theme^=genera] [data-view="jtms"] .jj:hover .jrect,html[data-theme^=genera] [data-view="jtms"] .jj:focus .jrect{stroke:var(--g-acc);stroke-width:3}
+html[data-theme^=genera] [data-view="jtms"] .je,html[data-theme^=genera] [data-view="jtms"] .je.support{stroke:var(--g-fg)}
+html[data-theme^=genera] [data-view="jtms"] .je.lost{stroke:var(--g-warn)}
+html[data-theme^=genera] [data-view="jtms"] .je.backup{stroke:var(--g-ok);stroke-width:3.5}
 html[data-theme^=genera] [data-view="jtms"] .arrowhead{fill:var(--g-fg)}

@@ -73,11 +73,10 @@
 [data-view="compass"] .cp-dverb{font-family:var(--mono);font-size:12px}
 [data-view="compass"] .cp-dmut{font-size:12px;margin-left:16px}
 html[data-theme^=genera] [data-view="compass"] .cpsvg,html[data-theme^=genera] [data-view="compass"] .cp-detail,html[data-theme^=genera] [data-view="compass"] .cp-pathbar,html[data-theme^=genera] [data-view="compass"] .cp-chain{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg)}
-html[data-theme^=genera] [data-view="compass"] .cp-cbox{fill:var(--g-bg);stroke:var(--g-fg);stroke-width:2;rx:0;ry:0}
-html[data-theme^=genera] [data-view="compass"] .cp-cband,html[data-theme^=genera] [data-view="compass"] .cp-nband{fill:var(--g-fg)}
+html[data-theme^=genera] [data-view="compass"] .cp-cbox{fill:var(--g-bg);stroke-width:2;rx:0;ry:0}
 html[data-theme^=genera] [data-view="compass"] .cp-nbox,html[data-theme^=genera] [data-view="compass"] .cp-btn rect,html[data-theme^=genera] [data-view="compass"] .cp-more rect{fill:var(--g-bg);stroke:var(--g-fg);rx:0;ry:0}
 html[data-theme^=genera] [data-view="compass"] .cp-cname,html[data-theme^=genera] [data-view="compass"] .cp-csum,html[data-theme^=genera] [data-view="compass"] .cp-nname,html[data-theme^=genera] [data-view="compass"] .cp-btxt{fill:var(--g-fg);font-family:var(--mono)}
-html[data-theme^=genera] [data-view="compass"] .cp-cmeta,html[data-theme^=genera] [data-view="compass"] .cp-nmeta,html[data-theme^=genera] [data-view="compass"] .cp-ztitle{fill:var(--g-fg)}
-html[data-theme^=genera] [data-view="compass"] .cp-ncard.on .cp-nbox,html[data-theme^=genera] [data-view="compass"] .cp-ncard:hover .cp-nbox{stroke-width:3}
+html[data-theme^=genera] [data-view="compass"] .cp-cmeta,html[data-theme^=genera] [data-view="compass"] .cp-nmeta,html[data-theme^=genera] [data-view="compass"] .cp-ztitle{fill:var(--g-mut)}
+html[data-theme^=genera] [data-view="compass"] .cp-ncard.on .cp-nbox,html[data-theme^=genera] [data-view="compass"] .cp-ncard:hover .cp-nbox{stroke:var(--g-acc);stroke-width:2.5}
 html[data-theme^=genera] [data-view="compass"] .cp-chip,html[data-theme^=genera] [data-view="compass"] .cp-hop-verb,html[data-theme^=genera] [data-view="compass"] .cp-dkind{border:1px solid var(--g-fg);border-radius:0;color:var(--g-fg);background:var(--g-bg)}
-html[data-theme^=genera] [data-view="compass"] .cp-hop,html[data-theme^=genera] [data-view="compass"] .cp-crumb{color:var(--g-fg)}
+html[data-theme^=genera] [data-view="compass"] .cp-hop,html[data-theme^=genera] [data-view="compass"] .cp-crumb{color:var(--g-acc)}

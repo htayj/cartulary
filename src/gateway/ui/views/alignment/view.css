@@ -90,9 +90,12 @@ html[data-theme^=genera] [data-view="alignment"] .atab{border:1px solid var(--g-
 html[data-theme^=genera] [data-view="alignment"] .atab[aria-selected=true]{background:var(--g-fg);color:var(--g-bg);box-shadow:none}
 html[data-theme^=genera] [data-view="alignment"] .acanvas,html[data-theme^=genera] [data-view="alignment"] .aflow{border:1px solid var(--g-fg);border-radius:0}
 html[data-theme^=genera] [data-view="alignment"] .ribbon .line,html[data-theme^=genera] [data-view="alignment"] .flink .line{stroke:var(--g-fg)}
-html[data-theme^=genera] [data-view="alignment"] .ribbon .hatch{stroke:var(--g-fg);opacity:1;stroke-width:6;stroke-dasharray:1 2}
-html[data-theme^=genera] [data-view="alignment"] .ribbon.rel-partial-analog .line{stroke-dasharray:6 2}
-html[data-theme^=genera] [data-view="alignment"] .ribbon.selected .line{stroke:var(--g-fg);stroke-width:3.5}
+html[data-theme^=genera] [data-view="alignment"] .ribbon.rel-equivalent-role .line{stroke:var(--g-ok)}
+html[data-theme^=genera] [data-view="alignment"] .ribbon.rel-partial-analog .line{stroke:var(--g-acc);stroke-dasharray:6 2}
+html[data-theme^=genera] [data-view="alignment"] .ribbon.rel-subsumes .line{stroke:var(--g-rel)}
+html[data-theme^=genera] [data-view="alignment"] .ribbon.rel-false-friend .line,html[data-theme^=genera] [data-view="alignment"] .ribbon .hatch{stroke:var(--g-bad)}
+html[data-theme^=genera] [data-view="alignment"] .ribbon .hatch{opacity:1;stroke-width:6;stroke-dasharray:1 2}
+html[data-theme^=genera] [data-view="alignment"] .ribbon.selected .line{stroke:var(--g-acc);stroke-width:3.5}
 html[data-theme^=genera] [data-view="alignment"] .arrowhead{fill:var(--g-fg)}
 html[data-theme^=genera] [data-view="alignment"] .adrag{stroke:var(--g-fg)}
 html[data-theme^=genera] [data-view="alignment"] .ahandle{color:var(--g-fg)}
