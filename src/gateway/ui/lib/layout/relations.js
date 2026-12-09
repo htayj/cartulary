@@ -228,6 +228,7 @@ function relatorEdge(m, qid) {
 }
 
 function factEdge(m, f) {
+  if (S.isAbsentFact(f)) return null;
   var t = S.objectQid(f);
   if (!t) return null;
   var pred = f.predicate, kind = predicateKind(pred), v = predicateVerbs(m, pred);
@@ -268,7 +269,7 @@ function index(m) {
   var other = new Set();
   relators.forEach(function (edge, qid) {
     (m.bySubject.get(qid) || []).forEach(function (f) {
-      if (S.objectQid(f) && f.predicate !== 'domain' && f.predicate !== 'range') other.add(qid);
+      if (!S.isAbsentFact(f) && S.objectQid(f) && f.predicate !== 'domain' && f.predicate !== 'range') other.add(qid);
     });
     (m.byObject.get(qid) || []).forEach(function () { other.add(qid); });
   });
@@ -278,6 +279,7 @@ function index(m) {
       return relators.has(f.subject) && (f.predicate === 'domain' || f.predicate === 'range');
     },
     redundant: function (f) {
+      if (S.isAbsentFact(f)) return false;
       var t = S.objectQid(f);
       return f.predicate === STRUCTURAL && !!t && pairs.has(pairKey(f.subject, t));
     },
@@ -296,7 +298,7 @@ function project(m, opts) {
   var edges = [], suppressed = 0;
   m.bySubject.forEach(function (facts) {
     facts.forEach(function (f) {
-      if (!S.objectQid(f)) return;
+      if (S.isAbsentFact(f) || !S.objectQid(f)) return;
       if (collapse && (idx.collapsesFact(f))) return;
       if (collapse && idx.redundant(f)) { suppressed++; return; }
       var e = factEdge(m, f);

@@ -20,8 +20,19 @@ function boolValue(v) {
 
 function isProsePredicate(pred) { return !!PROSE_PREDS[pred]; }
 
+function absentTitle(f) {
+  return 'Verified absent' + (f && f.source_ref ? ' — source: ' + f.source_ref : '');
+}
+
+function absentChip(f, opts) {
+  opts = opts || {};
+  var cls = 'attr-absent' + (opts['class'] ? ' ' + opts['class'] : '');
+  return P(f, 'fact', {label: 'none (verified)', 'class': cls, title: absentTitle(f)});
+}
+
 function isShortScalarLiteral(f) {
   if (!f || !f.object || S.objectQid(f) !== null) return false;
+  if (S.isAbsentFact(f)) return true;
   var v = f.object.literal;
   if (v === null || v === undefined) return true;
   if (typeof v === 'boolean' || typeof v === 'number') return true;
@@ -48,9 +59,11 @@ function literalFactsOf(m, qid) {
 function classify(facts) {
   var groups = new Map();
   var totalFacts = 0;
+  var absentCount = 0;
   (facts || []).forEach(function (f) {
     if (!f || S.objectQid(f) !== null || f.predicate === 'anchored-in') return;
     totalFacts++;
+    if (S.isAbsentFact(f)) absentCount++;
     var list = groups.get(f.predicate);
     if (!list) groups.set(f.predicate, list = []);
     list.push(f);
@@ -59,6 +72,11 @@ function classify(facts) {
   var compactPredicates = new Set();
   Array.from(groups.keys()).sort().forEach(function (pred) {
     var list = groups.get(pred);
+    if (list.every(S.isAbsentFact)) {
+      scalars.push({predicate: pred, fact: list[0], value: null, absent: true});
+      compactPredicates.add(pred);
+      return;
+    }
     var allShort = list.every(isShortScalarLiteral);
     if (isProsePredicate(pred) || !allShort) {
       prose.push({predicate: pred, facts: list});
@@ -71,7 +89,7 @@ function classify(facts) {
         bools.push({predicate: pred, fact: list[0], value: bv});
         compactPredicates.add(pred);
       } else {
-        scalars.push({predicate: pred, fact: list[0], value: lit});
+        scalars.push({predicate: pred, fact: list[0], value: lit, absent: false});
         compactPredicates.add(pred);
       }
     } else {
@@ -82,11 +100,13 @@ function classify(facts) {
   return {
     scalars: scalars, bools: bools, tags: tags, prose: prose,
     compactCount: scalars.length + bools.length + tags.length,
+    absentCount: absentCount,
     totalFacts: totalFacts, compactPredicates: compactPredicates
   };
 }
 
 function defaultFactNode(f, kind) {
+  if (S.isAbsentFact(f)) return absentChip(f);
   var lit = f.object ? f.object.literal : undefined;
   if (kind === 'bool') {
     var b = boolValue(lit);
@@ -131,9 +151,10 @@ function render(classified, opts) {
   if (classified.scalars.length) {
     parts.push(h('div', {'class': 'attr-grid'}, classified.scalars.map(function (item) {
       var def = opts.showCardinality && m ? m.predicateDef(item.predicate) : null;
-      return h('div', {'class': 'attr-cell', 'data-pred': item.predicate},
+      var isAbs = !!item.absent || S.isAbsentFact(item.fact);
+      return h('div', {'class': 'attr-cell' + (isAbs ? ' is-absent' : ''), 'data-pred': item.predicate},
         h('span', {'class': 'attr-k'}, P(item.predicate, 'predicate'), def && def.cardinality === 'single' ? h('span', {'class': 'mut'}, ' ¹') : null),
-        h('span', {'class': 'attr-v'}, renderVal(item.fact, 'scalar')));
+        h('span', {'class': 'attr-v'}, renderVal(item.fact, isAbs ? 'absent' : 'scalar')));
     })));
   }
   if (classified.bools.length) {
@@ -164,5 +185,6 @@ function render(classified, opts) {
 Cart.attrs = {
   SHORT_MAX: SHORT_MAX, PROSE_PREDS: PROSE_PREDS,
   boolValue: boolValue, isProsePredicate: isProsePredicate, isShortScalarLiteral: isShortScalarLiteral,
+  absentTitle: absentTitle, absentChip: absentChip,
   formatScalar: formatScalar, literalFactsOf: literalFactsOf, classify: classify, render: render
 };

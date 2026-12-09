@@ -18,20 +18,6 @@
   :test #'equal
   :documentation "Gate counter → finding kinds it counts.")
 
-(defun uncataloged-anchors (wm)
-  (sort (remove-if-not (lambda (anchor) (eq (source-anchor-coverage-status anchor) :uncataloged))
-                       (alexandria:hash-table-values (wm-anchors-by-key wm)))
-        #'string< :key #'source-anchor-anchor-key))
-
-(define-finding-rule uncataloged-anchor-coverage (wm :pack :catalog)
-  "Every source anchor still neither cataloged nor marked out of scope."
-  (mapcar (lambda (anchor)
-            (make-finding* :uncataloged-anchor (wm-cluster-id wm) '()
-                           :detail (json-object "anchor_key" (source-anchor-anchor-key anchor)
-                                                "kind" (vocab-string (source-anchor-kind anchor))
-                                                "locator" (source-anchor-locator anchor))))
-          (uncataloged-anchors wm)))
-
 (define-finding-rule four-pillar-schema-gaps (wm :pack :catalog)
   "Defined pillar entities missing a required facet of their pillar."
   (loop for meta-kind in +pillar-meta-kinds+

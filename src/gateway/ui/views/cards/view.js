@@ -275,7 +275,7 @@ function renderCard(m, e, ctx, opts) {
     if (fs.length && fs.every(function (f) { return S.objectQid(f) === null; })) attrCandidates = attrCandidates.concat(fs);
   });
   var classified = Cart.attrs && attrCandidates.length ? Cart.attrs.classify(attrCandidates) : null;
-  var useCompactAttrs = !!(classified && (classified.compactCount >= 2 || classified.tags.length > 0 || classified.bools.length > 0));
+  var useCompactAttrs = !!(classified && (classified.compactCount >= 2 || classified.tags.length > 0 || classified.bools.length > 0 || classified.absentCount > 0));
   var attrsNode = useCompactAttrs ? Cart.attrs.render(classified, {m: m, dense: true, includeProse: false, maxTags: 16}) : null;
   if (useCompactAttrs) {
     prose = prose.filter(function (s) { return s.missing || PILLAR_KEEP[s.facet] || !classified.compactPredicates.has(s.facet); });
@@ -298,7 +298,8 @@ function renderCard(m, e, ctx, opts) {
     attrsNode ? h('div', {'class': 'ecard-attrs'}, attrsNode) : null,
     rel.node,
     pending.length ? h('div', {'class': 'pline pending'}, 'pending: ', pending.map(function (f, i) {
-      return [i ? '; ' : '', f.predicate, ' ', f.object.entity ? P(f.object.entity, 'entity') : d.literalText(f.object.literal)];
+      return [i ? '; ' : '', f.predicate, ' ', S.isAbsentFact(f) ? h('span', {'class': 'attr-absent'}, 'none (verified)')
+        : (f.object.entity ? P(f.object.entity, 'entity') : d.literalText(f.object.literal))];
     })) : null,
     disputes.length ? h('div', {'class': 'disputes'}, disputes.map(function (dp) {
       return h('div', {'class': 'disputed'}, '⚠ ', dp.predicate, ': ', dp.facts.map(function (f, i) {
@@ -370,7 +371,7 @@ Cart.registerView({
       var q = search.value.trim().toLowerCase();
       if (!q) return true;
       var hay = [e.qid, e.canonical_name, e.summary].concat(e.aliases || []).concat(m.factsAbout(e.qid).map(function (f) {
-        return f.object && f.object.literal !== undefined ? String(f.object.literal) : '';
+        return S.isAbsentFact(f) ? 'none (verified)' : (f.object && f.object.literal !== undefined ? String(f.object.literal) : '');
       })).join(' ').toLowerCase();
       return hay.indexOf(q) >= 0;
     }

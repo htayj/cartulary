@@ -161,7 +161,8 @@ function mountJtms(el, ctx) {
     d.replace(head,
       labelPill(f.id), ' ', h('strong', null, 'fact ' + d.shortId(f.id)), ' ',
       P(f.subject, 'entity'), ' —', P(f.predicate, 'predicate'), '→ ',
-      q ? P(q, 'entity') : P(f, 'fact', {label: d.literalText(f.object.literal)}), ' ',
+      S.isAbsentFact(f) ? P(f, 'fact', {label: 'none (verified)', 'class': 'attr-absent', title: Cart.attrs ? Cart.attrs.absentTitle(f) : 'Verified absent'})
+        : (q ? P(q, 'entity') : P(f, 'fact', {label: d.literalText(f.object.literal)})), ' ',
       canRetract ? d.button(toggled.indexOf(f.id) >= 0 ? 'Undo what-if' : 'What if I retract this?', function () { toggle(f.id); },
         {'class': 'act' + (toggled.indexOf(f.id) >= 0 ? '' : ' primary')}) : null,
       ' ', L.navButtons(ctx, f, 'fact', ['inspector']));

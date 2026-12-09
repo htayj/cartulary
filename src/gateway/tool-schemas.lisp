@@ -105,7 +105,8 @@
   (json-object "oneOf"
                (vector (s-object (req "entity" entity-schema))
                        (s-object (req "literal" (s-any))
-                                 (opt "datatype" (s-vocab 'literal-datatype))))))
+                                 (opt "datatype" (s-vocab 'literal-datatype)))
+                       (s-object (req "absent" (json-object "const" t))))))
 
 (defun s-assertion ()
   (s-object (req "subject" (s-ref))
@@ -458,7 +459,7 @@
 
 ;;; 12–16: Layer 1 cataloging tools
 
-(define-tool "seed_source_anchors" (:catalog)
+(define-tool "seed_source_anchors" (:general :catalog)
   "Bulk-load mechanical source anchors as uncataloged."
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "anchors" (s-array (s-object (req "anchor_key" (s-text))
@@ -492,7 +493,7 @@
                     (req "possible_duplicates" (s-possible-duplicates))
                     (req "cluster_version" (s-count))))
 
-(define-tool "mark_anchor_out_of_scope" (:catalog)
+(define-tool "mark_anchor_out_of_scope" (:general :catalog)
   "Mark anchors out of scope with a rationale; logged to the review feed."
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "anchor_keys" (s-array (s-text) :min-items 1))

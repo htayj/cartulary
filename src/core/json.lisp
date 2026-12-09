@@ -39,20 +39,22 @@
   (write-char #\" stream))
 
 (defun write-object-ref-json (object stream)
-  (if (entity-object-p object)
-      (progn
-        (write-string "{\"entity\":" stream)
-        (write-json-string (object-qid object) stream)
-        (write-char #\} stream))
-      (let ((datatype (object-literal-datatype object)))
-        (write-char #\{ stream)
-        (when datatype
-          (write-string "\"datatype\":" stream)
-          (write-json-string (vocab-string datatype) stream)
-          (write-char #\, stream))
-        (write-string "\"literal\":" stream)
-        (write-json (object-literal-value object) stream)
-        (write-char #\} stream))))
+  (cond ((entity-object-p object)
+         (write-string "{\"entity\":" stream)
+         (write-json-string (object-qid object) stream)
+         (write-char #\} stream))
+        ((absent-object-p object)
+         (write-string "{\"absent\":true}" stream))
+        (t
+         (let ((datatype (object-literal-datatype object)))
+           (write-char #\{ stream)
+           (when datatype
+             (write-string "\"datatype\":" stream)
+             (write-json-string (vocab-string datatype) stream)
+             (write-char #\, stream))
+           (write-string "\"literal\":" stream)
+           (write-json (object-literal-value object) stream)
+           (write-char #\} stream)))))
 
 (defun write-scalar-json (kind value stream)
   (cond ((consp kind) (write-json-string (vocab-string value) stream))
@@ -162,12 +164,15 @@
 ;;; Record fields ⇄ JSON
 
 (defun encode-object-ref (object)
-  (if (entity-object-p object)
-      (json-object "entity" (object-qid object))
-      (let ((encoded (json-object "literal" (object-literal-value object))))
-        (alexandria:when-let ((datatype (object-literal-datatype object)))
-          (setf (gethash "datatype" encoded) (vocab-string datatype)))
-        encoded)))
+  (cond ((entity-object-p object)
+         (json-object "entity" (object-qid object)))
+        ((absent-object-p object)
+         (json-object "absent" t))
+        (t
+         (let ((encoded (json-object "literal" (object-literal-value object))))
+           (alexandria:when-let ((datatype (object-literal-datatype object)))
+             (setf (gethash "datatype" encoded) (vocab-string datatype)))
+           encoded))))
 
 (defun decode-object-ref (json field)
   (unless (hash-table-p json)
@@ -179,7 +184,11 @@
            (make-literal-object (gethash "literal" json)
                                 (alexandria:when-let ((datatype (gethash "datatype" json)))
                                   (parse-vocab 'literal-datatype datatype :field field))))
-          (t (invalid field "~S is neither {entity} nor {literal, datatype?}." keys)))))
+          ((equal keys '("absent"))
+           (unless (eq (gethash "absent" json) t)
+             (invalid field "absent object ref requires absent to be true, not ~S." (gethash "absent" json)))
+           (make-absent-object))
+          (t (invalid field "~S is neither {entity}, {literal, datatype?}, nor {absent: true}." keys)))))
 
 (defun encode-scalar (kind value)
   (cond ((consp kind) (vocab-string value))

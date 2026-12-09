@@ -55,7 +55,7 @@
 (defun check-object-kind (wm assertion)
   (let ((definition (wm-predicate-def wm (assertion-predicate assertion)))
         (object (assertion-object assertion)))
-    (when definition
+    (when (and definition (not (absent-object-p object)))
       (ecase (predicate-def-value-kind definition)
         (:entity (unless (entity-object-p object)
                    (invalid "object" "~A takes an entity object, not a literal." (assertion-predicate assertion))))

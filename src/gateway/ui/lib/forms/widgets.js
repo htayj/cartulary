@@ -324,12 +324,14 @@ function diffList(diffResult) {
   var rows = [];
   diffResult.untells.forEach(function (f) {
     rows.push(h('li', {'class': 'cf-minus'}, '− ', Cart.present(f.predicate, 'predicate'), ' ',
-      S.objectQid(f) ? Cart.present(S.objectQid(f), 'entity') : d.literalText(f.object.literal), ' ',
+      S.isAbsentFact(f) ? h('span', {'class': 'attr-absent'}, 'none (verified)')
+        : (S.objectQid(f) ? Cart.present(S.objectQid(f), 'entity') : d.literalText(f.object.literal)), ' ',
       Cart.present(f, 'fact', {label: d.shortId(f.id), 'class': 'mut'})));
   });
   diffResult.tells.forEach(function (t) {
     rows.push(h('li', {'class': 'cf-plus'}, '+ ', Cart.present(t.predicate, 'predicate'), ' ',
-      typeof t.object.entity === 'string' ? Cart.present(t.object.entity, 'entity') : d.literalText(t.object.literal)));
+      S.isAbsent(t.object) ? h('span', {'class': 'attr-absent'}, 'none (verified)')
+        : (typeof t.object.entity === 'string' ? Cart.present(t.object.entity, 'entity') : d.literalText(t.object.literal))));
   });
   diffResult.stuck.forEach(function (x) {
     rows.push(h('li', {'class': 'cf-stuck mut'}, '! ', x.fact.predicate, ' ', F.slots.valueText(x.fact.object),

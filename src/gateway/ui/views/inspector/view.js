@@ -33,6 +33,12 @@ function valueNode(f, opts) {
   var q = S.objectQid(f);
   var cls = (f.pending ? 'pending ' : '') + (S.isLive(f) || f.pending ? '' : 'retracted ') + (f.status === 'disputed' ? 'disputed ' : '') +
     (live.modify && f.id && S.isLive(f) ? 'modifiable' : '');
+  if (S.isAbsentFact(f)) {
+    var tip = Cart.attrs ? Cart.attrs.absentTitle(f) : ('Verified absent' + (f.source_ref ? ' — source: ' + f.source_ref : ''));
+    var absVal = P(f, 'fact', {label: 'none (verified)', 'class': 'attr-absent', title: tip});
+    return h('span', {'class': 'val ' + cls}, absVal,
+      f.status && f.status !== 'active' && !f.pending ? h('span', {'class': 'mut'}, ' ' + f.status) : null);
+  }
   var litLabel = opts.unquoted && Cart.attrs ? Cart.attrs.formatScalar(f.object.literal) : d.literalText(f.object.literal);
   var val = q ? P(q, 'entity') : P(f.object.literal, 'literal', {label: litLabel});
   var handle = f.id ? P(f, 'fact', {label: '•', title: 'fact ' + d.shortId(f.id) + ' (' + f.status + ')', 'class': 'fact-handle'}) : h('span', {'class': 'mut'}, '(pending)');
@@ -74,7 +80,7 @@ function inspectEntity(m, qid, cluster) {
   if (live.showRetracted) facts = facts.concat(src.retractedBySubject.get(qid) || []);
   var allFacts = facts.concat(pending);
   var classified = Cart.attrs ? Cart.attrs.classify(allFacts) : null;
-  var useCompact = !!(classified && (classified.compactCount >= 2 || classified.tags.length > 0 || classified.bools.length > 0));
+  var useCompact = !!(classified && (classified.compactCount >= 2 || classified.tags.length > 0 || classified.bools.length > 0 || classified.absentCount > 0));
   var compactNode = useCompact ? Cart.attrs.render(classified, {
     m: m, showCardinality: true, includeProse: false,
     renderValue: function (f) {
@@ -105,8 +111,12 @@ function inspectEntity(m, qid, cluster) {
     var status = m.facetStatus(qid);
     if (status.length) {
       out.push(section('Facets', h('div', {'class': 'facets'}, status.map(function (s) {
-        return h('div', {'class': 'facet ' + (s.satisfied ? 'ok' : 'missing')}, s.satisfied ? '✓ ' : '✕ ',
-          s.satisfied ? h('span', null, s.facet, s.via && s.via !== s.facet ? h('span', {'class': 'mut'}, ' via ' + s.via) : null)
+        var note = s.verifiedNone
+          ? h('span', {'class': 'attr-absent', title: s.facts[0] && Cart.attrs ? Cart.attrs.absentTitle(s.facts[0]) : 'Verified absent'}, 'none (verified)')
+          : (s.taxonomyRoot ? h('span', {'class': 'mut'}, 'taxonomy root')
+            : (s.via && s.via !== s.facet ? h('span', {'class': 'mut'}, 'via ' + s.via) : null));
+        return h('div', {'class': 'facet ' + (s.satisfied ? 'ok' : 'missing') + (s.verifiedNone ? ' verified-none' : '')}, s.satisfied ? '✓ ' : '✕ ',
+          s.satisfied ? h('span', null, s.facet, note ? [' ', note] : null)
             : P({qid: qid, predicate: s.alternatives[0], cluster: cluster}, 'missing-facet', {label: s.alternatives.join(' | ')}),
           h('span', {'class': 'mut'}, ' ' + s.source + (s.reported ? '' : ' (not reported)')));
       }))));
@@ -150,14 +160,18 @@ function justTree(m, factId, depth, seen) {
 
 function inspectFact(m, f, cluster) {
   var q = S.objectQid(f);
+  var isAbs = S.isAbsentFact(f);
   var consequents = m.consequents.get(f.id) || [];
+  var objNode = isAbs
+    ? P(f, 'fact', {label: 'none (verified)', 'class': 'attr-absent', title: Cart.attrs ? Cart.attrs.absentTitle(f) : 'Verified absent'})
+    : (q ? P(q, 'entity') : P(f.object.literal, 'literal', {label: d.literalText(f.object.literal)}));
   return [
     h('div', {'class': 'ihead'}, h('strong', null, 'fact ' + d.shortId(f.id)), ' ', d.pill(f.status, S.isLive(f) ? (f.status === 'disputed' ? 'bad' : 'ok') : 'advisory'),
       S.isLive(f) ? [' ', d.button('Retract…', function () { Cart.cmd.retractFact(cluster, f); })] : null),
-    h('div', {'class': 'fact-line'}, P(f.subject, 'entity'), ' —', P(f.predicate, 'predicate'), '→ ',
-      q ? P(q, 'entity') : P(f.object.literal, 'literal', {label: d.literalText(f.object.literal)})),
+    h('div', {'class': 'fact-line'}, P(f.subject, 'entity'), ' —', P(f.predicate, 'predicate'), '→ ', objNode),
     kv([['id', f.id], ['asserted by', f.asserted_by], ['source_ref', f.source_ref], ['confidence', String(f.confidence)],
-      ['datatype', f.object && f.object.datatype], ['anchors', fold(m.anchorsOfFact(f), function (a) { return P(a, 'anchor'); })],
+      isAbs ? ['verified absent', 'true'] : ['datatype', f.object && f.object.datatype],
+      ['anchors', fold(m.anchorsOfFact(f), function (a) { return P(a, 'anchor'); })],
       ['created', d.fmtDate(f.created_at)], ['retracted', d.fmtDate(f.retracted_at)],
       ['retraction cause', f.retraction_cause ? (m.facts.get(f.retraction_cause) ? P(m.facts.get(f.retraction_cause), 'fact') : f.retraction_cause) : null]]),
     section('Justifications (depth 2)', justTree(m, f.id, 2, new Set([f.id]))),
@@ -255,7 +269,7 @@ function modifyFact(cluster, m, f) {
   var isEntity = !!S.objectQid(f);
   var single = def && def.cardinality === 'single';
   return Cart.ui.form('Modify ' + f.predicate + ' of ' + m.label(f.subject), [
-    {name: 'value', label: 'New value', value: isEntity ? S.objectQid(f) : String(f.object.literal), required: true, accept: isEntity ? 'entity' : null},
+    {name: 'value', label: 'New value', value: S.isAbsentFact(f) ? '' : (isEntity ? S.objectQid(f) : String(f.object.literal)), required: true, accept: isEntity ? 'entity' : null},
     {name: 'kind', label: 'Value kind', type: 'select', value: isEntity ? 'entity' : 'literal', options: ['entity', 'literal']},
     {name: 'retract', label: 'Retract old value', type: 'checkbox', value: true,
       hint: single ? 'Single-valued predicate: keeping the old value makes the new one a single-valued-contradiction.' : 'Multi-valued: unchecking keeps both values.'},

@@ -445,3 +445,42 @@
             (let ((trig (conformance-export backend id :trig)))
               (fiveam:is (plusp (length trig)))
               (fiveam:is (string= trig (conformance-export backend id :trig))))))))))
+
+(fiveam:test storage-absent-object-round-trip
+  (fiveam:with-fixture conformance-store ()
+    (let* ((id "conformance-absent")
+           (cluster (conformance-cluster id :layer :general))
+           (entity (make-entity :cluster-id id :slug "goblin" :canonical-name "Goblin"))
+           (absent-fact (make-instance 'fact :id (make-uuid-v7) :cluster-id id
+                                             :subject (entity-qid entity)
+                                             :predicate "resistant-to"
+                                             :object (make-absent-object)
+                                             :status :active
+                                             :asserted-by "conformance"
+                                             :source-ref "bestiary"
+                                             :created-at *storage-conformance-time*)))
+      (multiple-value-bind (version commit)
+          (conformance-changes backend id 0 :cluster cluster :inserts (list entity absent-fact))
+        (fiveam:is (= 1 version))
+        (assert-conformance-snapshot backend cluster commit (list entity absent-fact)))
+      (let* ((snapshot (load-cluster-snapshot backend id))
+             (stored (first (snapshot-facts snapshot))))
+        (fiveam:is (absent-object-p (fact-object stored)))
+        (fiveam:is (string= "{\"absent\":true}"
+                            (json-string (gethash "object" (wire-form stored)))))
+        ;; Verify Postgres row codec encodes (:absent) into object_literal with NULL object_qid
+        ;; and decodes it back to (:absent) with zero schema changes.
+        (let ((pg-row (cartulary.postgres::encode-row absent-fact id)))
+          (fiveam:is (not (nth-value 1 (gethash "object_qid" pg-row))))
+          (fiveam:is (string= "{\"absent\":true}" (json-string (gethash "object_literal" pg-row))))
+          (fiveam:is (absent-object-p
+                      (cartulary.postgres::literal-column (json-string (gethash "object_literal" pg-row))))))
+        ;; Verify Oxigraph quad codec roundtrips (:absent) via sentinel IRI urn:cartulary:v:absent.
+        (let* ((quads (append (record-quads (snapshot-cluster snapshot) (snapshot-cluster snapshot))
+                              (record-quads entity (snapshot-cluster snapshot))
+                              (record-quads absent-fact (snapshot-cluster snapshot))))
+               (decoded (cartulary.oxigraph::decode-records quads id))
+               (decoded-fact (find (fact-id absent-fact)
+                                   (remove-if-not (lambda (r) (typep r 'fact)) decoded)
+                                   :key #'fact-id :test #'string=)))
+          (fiveam:is (and decoded-fact (absent-object-p (fact-object decoded-fact)))))))))

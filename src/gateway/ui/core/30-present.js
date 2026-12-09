@@ -266,7 +266,8 @@ defineType('entity', {describe: function (qid) { var m = model(); return m ? m.l
 defineType('stub', {supertypes: ['entity'], describe: function (qid) { var m = model(); return (m ? m.label(qid) : String(qid)) + ' (stub)'; }});
 defineType('fact', {describe: function (f) {
   var m = model();
-  var obj = f.object && typeof f.object.entity === 'string' ? (m ? m.label(f.object.entity) : f.object.entity) : d.literalText(f.object && f.object.literal);
+  var obj = Cart.store && Cart.store.isAbsentFact(f) ? 'none (verified)'
+    : (f.object && typeof f.object.entity === 'string' ? (m ? m.label(f.object.entity) : f.object.entity) : d.literalText(f.object && f.object.literal));
   return (m ? m.label(f.subject) : f.subject) + ' ' + f.predicate + ' ' + obj;
 }});
 defineType('literal', {describe: function (v) { return d.literalText(v); }});
@@ -309,6 +310,13 @@ var PHRASES = {
 };
 
 function factValueNode(f, opts) {
+  opts = opts || {};
+  if (Cart.store && Cart.store.isAbsentFact(f)) {
+    var tip = 'Verified absent' + (f.source_ref ? ' — source: ' + f.source_ref : '');
+    var absNode = present(f, 'fact', {label: 'none (verified)', 'class': 'attr-absent', title: tip});
+    var absCite = opts.cite ? opts.cite(f) : null;
+    return absCite ? h('span', null, absNode, absCite) : absNode;
+  }
   var q = f.object && typeof f.object.entity === 'string' ? f.object.entity : null;
   var node = q ? h('strong', null, present(q, 'entity')) : present(f, 'fact', {label: String(f.object.literal), 'class': 'lit'});
   var cite = opts.cite ? opts.cite(f) : null;
@@ -317,7 +325,8 @@ function factValueNode(f, opts) {
 
 function stop(facts) {
   var last = facts[facts.length - 1];
-  var lit = last && last.object && typeof last.object.entity !== 'string' ? String(last.object.literal) : '';
+  if (!last || !last.object || last.object.absent === true || typeof last.object.entity === 'string') return '.';
+  var lit = last.object.literal !== undefined && last.object.literal !== null ? String(last.object.literal) : '';
   return /[.!?]$/.test(lit) ? '' : '.';
 }
 
@@ -344,7 +353,10 @@ function proseFacets(m, qid, opts) {
     var facts = s.facts.filter(function (f) { return f.predicate === s.via; });
     var node;
     if (s.via === 'root') node = [h('em', null, e ? e.canonical_name || e.slug : qid), ' ' + PHRASES.root + '.'];
-    else if (s.via === 'supertype') node = [h('em', null, e ? e.canonical_name || e.slug : qid), ' ' + PHRASES.supertype + ' ', joinNodes(facts.map(function (f) { return factValueNode(f, opts); })), stop(facts)];
+    else if (s.via === 'taxonomy-root') node = [h('em', null, e ? e.canonical_name || e.slug : qid), ' is a taxonomy root.'];
+    else if (s.via === 'supertype') node = s.verifiedNone
+      ? [present(s.via, 'predicate'), ': ', joinNodes(facts.map(function (f) { return factValueNode(f, opts); })), '.']
+      : [h('em', null, e ? e.canonical_name || e.slug : qid), ' ' + PHRASES.supertype + ' ', joinNodes(facts.map(function (f) { return factValueNode(f, opts); })), stop(facts)];
     else if (s.via === 'relation-entity') node = [PHRASES['structural-relations'] + ' ', joinNodes(s.relations.map(function (r) {
       var other = r.domain === qid ? r.range : r.domain;
       return h('span', null, typeof other === 'string' ? h('strong', null, present(other, 'entity')) : '?', ' via ', present(r.qid, 'entity'));

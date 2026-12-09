@@ -79,7 +79,7 @@
           (mapcar (lambda (slot) (or (slot-value record slot) ""))
                   (record-spec-key-slots (record-spec-for record)))))
 
-;;; Object refs: (:entity qid) | (:literal json-value datatype-or-nil)
+;;; Object refs: (:entity qid) | (:literal json-value datatype-or-nil) | (:absent)
 
 (defun make-entity-object (qid)
   (list :entity (check-qid qid :field "object.entity")))
@@ -89,8 +89,12 @@
     (check-vocab 'literal-datatype datatype :field "object.datatype"))
   (list :literal value datatype))
 
+(defun make-absent-object ()
+  (list :absent))
+
 (defun entity-object-p (object) (and (consp object) (eq (first object) :entity)))
 (defun literal-object-p (object) (and (consp object) (eq (first object) :literal)))
+(defun absent-object-p (object) (and (consp object) (eq (first object) :absent)))
 (defun object-qid (object) (and (entity-object-p object) (second object)))
 (defun object-literal-value (object) (and (literal-object-p object) (second object)))
 (defun object-literal-datatype (object) (and (literal-object-p object) (third object)))
@@ -98,7 +102,8 @@
 (defun object-ref-p (object)
   (or (and (entity-object-p object) (= (length object) 2) (valid-qid-p (second object)))
       (and (literal-object-p object) (= (length object) 3)
-           (or (null (third object)) (vocab-member-p 'literal-datatype (third object))))))
+           (or (null (third object)) (vocab-member-p 'literal-datatype (third object))))
+      (and (absent-object-p object) (= (length object) 1))))
 
 ;;; Field validation, run on every record construction
 

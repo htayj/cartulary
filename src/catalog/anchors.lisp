@@ -15,6 +15,12 @@
     (invalid "cluster" "~A is a ~(~A~) cluster, not a source catalog." (cluster-id cluster) (cluster-layer-kind cluster)))
   cluster)
 
+(defun require-anchorable-cluster (cluster)
+  (unless (typep cluster '(or general-cluster source-catalog-cluster app-design-cluster))
+    (invalid "cluster" "~A is a ~(~A~) cluster and does not support source anchors."
+             (cluster-id cluster) (cluster-layer-kind cluster)))
+  cluster)
+
 ;;; Layer 1 guards
 
 (defun check-catalog-anchors (cluster wm source-anchor-keys)
@@ -66,7 +72,7 @@ systems is the job of Layer 2 alignments."
 → (:inserted :already-present :total-uncataloged)."
   (let ((cluster-id (check-cluster-id cluster-id)))
     (with-cluster-transaction (kb cluster-id state)
-      (require-source-catalog (state-cluster state))
+      (require-anchorable-cluster (state-cluster state))
       (check-revision-mutable kb (state-cluster state))
       (let* ((wm (state-wm state))
              (seen (make-hash-table :test 'equal))
@@ -107,7 +113,7 @@ systems is the job of Layer 2 alignments."
     (unless (and (stringp rationale) (>= (length (string-trim " " rationale)) 20))
       (invalid "rationale" "An out-of-scope rationale needs at least 20 characters."))
     (with-cluster-transaction (kb cluster-id state)
-      (require-source-catalog (state-cluster state))
+      (require-anchorable-cluster (state-cluster state))
       (check-revision-mutable kb (state-cluster state))
       (let* ((wm (state-wm state))
              (anchors (mapcar (lambda (key)

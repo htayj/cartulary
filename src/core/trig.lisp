@@ -141,14 +141,17 @@
         (t (literal value))))
 
 (defun object-term (ref)
-  (if (entity-object-p ref)
-      (entity-iri (object-qid ref))
-      (let ((val (object-literal-value ref)) (type (object-literal-datatype ref)))
-        (literal (if (and (stringp val) (not (eq type :json))) val (json-string val))
-                 (case type
-                   (:json (cy "json"))
-                   ((:integer :decimal :boolean :date) (xsd (vocab-string type)))
-                   (t (unless (stringp val) (cy "json"))))))))
+  (cond ((entity-object-p ref)
+         (entity-iri (object-qid ref)))
+        ((absent-object-p ref)
+         (cy "absent"))
+        (t
+         (let ((val (object-literal-value ref)) (type (object-literal-datatype ref)))
+           (literal (if (and (stringp val) (not (eq type :json))) val (json-string val))
+                    (case type
+                      (:json (cy "json"))
+                      ((:integer :decimal :boolean :date) (xsd (vocab-string type)))
+                      (t (unless (stringp val) (cy "json")))))))))
 
 (defun fact-spo (fact)
   (list (entity-iri (fact-subject fact)) (predicate-iri (fact-predicate fact))

@@ -179,6 +179,9 @@
           '(("ask" "general" "{'cluster':'x'}")
             ("ask" "general" "{'cluster':'x','pattern':{'extra':false}}")
             ("ask" "general" "{'cluster':'x','pattern':{'object':{'literal':1,'entity':'a'}}}")
+            ("ask" "general" "{'cluster':'x','pattern':{'object':{'absent':false}}}")
+            ("ask" "general" "{'cluster':'x','pattern':{'object':{'absent':true,'entity':'a'}}}")
+            ("tell" "general" "{'cluster':'a','source_ref':'r','facts':[{'subject':'a','predicate':'p','object':{'absent':false}}]}")
             ("ask" "general" "{'cluster':'x','pattern':{},'include_inferred':null}")
             ("resolve_entity" "general" "{'cluster':'x','name':'n','limit':21}")
             ("resolve_entity" "general" "{'cluster':'x','name':'n','limit':1.5}")
@@ -197,6 +200,11 @@
                                                  (j "{'subject':'a','predicate':'p','object':{'literal':false}}")))))
       (fiveam:is (= -32602 (wire-path (call-mcp "tell" args) "error" "code"))))
     (let ((reply (call-mcp "ask" (j "{'cluster':'a','pattern':{'object':{'literal':null}},'include_inferred':false}"))))
+      (fiveam:is (eq nil (gethash "isError" (gethash "result" reply) :missing))))
+    (let ((reply (call-mcp "ask" (j "{'cluster':'a','pattern':{'object':{'absent':true}}}"))))
+      (fiveam:is (eq nil (gethash "isError" (gethash "result" reply) :missing))))
+    (let ((reply (call-mcp "tell" (j "{'cluster':'a','source_ref':'r','facts':[{'subject':'a','predicate':'p','object':{'absent':true}}]}")
+                           :agent "writer")))
       (fiveam:is (eq nil (gethash "isError" (gethash "result" reply) :missing))))))
 
 (fiveam:test derivation-operator-rules

@@ -146,7 +146,8 @@
   (fiveam:is (eq :human-verified (parse-vocab 'fact-status "human-verified")))
   (fiveam:is (equal '("general" "source-catalog" "synthesis" "app-design") (vocabulary-strings 'layer-kind)))
   (fiveam:is (= 9 (length +derivation-operators+)))
-  (fiveam:is (= 20 (length +finding-kinds+)))
+  (fiveam:is (= 21 (length +finding-kinds+)))
+  (fiveam:is (eq :absence-contradiction (parse-vocab 'finding-kind "absence-contradiction")))
   (fiveam:is (eq :dangling-disposition-target (parse-vocab 'finding-kind "dangling-disposition-target")))
   (fiveam:is (eq :overly-specific-predicate (parse-vocab 'finding-kind "overly-specific-predicate")))
   (fiveam:is (= 7 (length +invariant-families+)))
@@ -254,7 +255,33 @@
   (signals-validation ("lineage_id")
     (make-instance 'derivation :id (make-uuid-v7) :synth-cluster-id "s@rev1" :profile-id (make-uuid-v7)
                                :operator :borrow :rationale "r"))
-  (fiveam:is (string= "x#a" (entity-qid (make-entity :cluster-id "x" :slug "a")))))
+  (fiveam:is (string= "x#a" (entity-qid (make-entity :cluster-id "x" :slug "a"))))
+  (let ((absent (make-absent-object)))
+    (fiveam:is (absent-object-p absent))
+    (fiveam:is (object-ref-p absent))
+    (fiveam:is (not (entity-object-p absent)))
+    (fiveam:is (not (literal-object-p absent)))
+    (fiveam:is (null (object-qid absent)))
+    (fiveam:is (null (object-literal-value absent)))
+    (fiveam:is (null (object-literal-datatype absent)))
+    (fiveam:is (not (object-ref-p '(:absent t))))
+    (fiveam:is (string= "{\"absent\":true}" (json-string (encode-field-value :object-ref absent))))
+    (fiveam:is (equal absent (decode-field-value :object-ref (j "{'absent':true}") "object")))
+    (signals-validation ("object") (decode-field-value :object-ref (j "{'absent':false}") "object"))
+    (signals-validation ("object") (decode-field-value :object-ref (j "{'absent':true,'entity':'x#a'}") "object"))
+    (signals-validation ("object") (decode-field-value :object-ref (j "{'absent':true,'literal':1}") "object"))
+    (let* ((cluster (make-cluster-instance :layer-kind :general :id "x" :version 1))
+           (ent (make-entity :cluster-id "x" :slug "a"))
+           (fact (make-instance 'fact :id (make-uuid-v7) :cluster-id "x" :subject "x#a"
+                                      :predicate "resistant-to" :object absent))
+           (snap (make-cluster-snapshot :cluster cluster :entities (list ent) :facts (list fact)))
+           (jsonl (snapshot->jsonl-string snap))
+           (reread (jsonl->snapshot jsonl))
+           (trig (with-output-to-string (out) (snapshot->trig snap out))))
+      (fiveam:is (string= (json-string (wire-form fact)) (json-string fact)))
+      (fiveam:is (absent-object-p (fact-object (first (snapshot-facts reread)))))
+      (fiveam:is (string= jsonl (snapshot->jsonl-string reread)))
+      (fiveam:is (search "<urn:cartulary:v:absent>" trig)))))
 
 (fiveam:test changeset-closed-operations
   (let ((changeset (make-changeset :cluster-id "x" :expected-version 3 :agent-id "a"))
@@ -402,7 +429,8 @@
 
 (defparameter *expected-mode-matrix*
   '((:general "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "ask"
-     "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed")
+     "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed"
+     "seed_source_anchors" "mark_anchor_out_of_scope")
     (:catalog "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "ask"
      "list_all" "get_frontier" "get_gaps" "explain"
      "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
@@ -643,7 +671,11 @@
                           (sort (alexandria:hash-table-keys descriptor) #'string<)))))))
 
 (fiveam:test tool-input-schemas-accept-and-reject
-  (fiveam:is (input-valid-p "tell" "{'cluster':'historical-computing','source_ref':'wikipedia','facts':[{'subject':'pdp-11','predicate':'made-by','object':{'entity':'dec'}},{'subject':'pdp-11','predicate':'release-year','object':{'literal':1970,'datatype':'integer'}}]}"))
+  (fiveam:is (input-valid-p "tell" "{'cluster':'historical-computing','source_ref':'wikipedia','facts':[{'subject':'pdp-11','predicate':'made-by','object':{'entity':'dec'}},{'subject':'pdp-11','predicate':'release-year','object':{'literal':1970,'datatype':'integer'}},{'subject':'pdp-11','predicate':'resistant-to','object':{'absent':true}}]}"))
+  (fiveam:is (not (input-valid-p "tell" "{'cluster':'historical-computing','source_ref':'x','facts':[{'subject':'a','predicate':'b','object':{'absent':false}}]}")))
+  (fiveam:is (not (input-valid-p "tell" "{'cluster':'historical-computing','source_ref':'x','facts':[{'subject':'a','predicate':'b','object':{'absent':true,'entity':'c'}}]}")))
+  (fiveam:is (input-valid-p "ask" "{'cluster':'historical-computing','pattern':{'object':{'absent':true}}}"))
+  (fiveam:is (not (input-valid-p "ask" "{'cluster':'historical-computing','pattern':{'object':{'absent':false}}}")))
   (fiveam:is (not (input-valid-p "tell" "{'cluster':'historical-computing','facts':[{'subject':'pdp-11','predicate':'made-by','object':{'entity':'dec'}}]}")))
   (fiveam:is (not (input-valid-p "tell" "{'cluster':'historical-computing','source_ref':'x','facts':[]}")))
   (fiveam:is (not (input-valid-p "tell" "{'cluster':'historical-computing','source_ref':'x','facts':[{'subject':'a','predicate':'b','object':{'entity':'c','literal':1}}]}")))

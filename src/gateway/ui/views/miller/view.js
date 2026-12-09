@@ -260,7 +260,9 @@ Cart.registerView({
         var canUntell = own && !x.pending && !x.retracting && !!f.id && S.isLive(f);
         return row(3, x, [
           h('span', {'class': 'mpred'}, P(f.predicate, 'predicate')),
-          h('span', {'class': 'mval'}, q ? ['→ ', P(q, 'entity')] : P(f.object.literal, 'literal', {label: d.literalText(f.object.literal)}),
+          h('span', {'class': 'mval'}, S.isAbsentFact(f)
+            ? P(f, 'fact', {label: 'none (verified)', 'class': 'attr-absent', title: Cart.attrs ? Cart.attrs.absentTitle(f) : 'Verified absent'})
+            : (q ? ['→ ', P(q, 'entity')] : P(f.object.literal, 'literal', {label: d.literalText(f.object.literal)})),
             f.id ? [' ', P(f, 'fact', {label: '•', title: 'fact ' + d.shortId(f.id) + ' (' + f.status + ')', 'class': 'mut'})] : h('span', {'class': 'mut'}, ' (queued)'),
             f.status === 'disputed' ? h('span', {'class': 'disputed'}, ' ⚠') : null),
           canUntell ? h('button', {type: 'button', 'class': 'mx', title: 'Untell (x)', 'aria-label': 'Untell ' + f.predicate,

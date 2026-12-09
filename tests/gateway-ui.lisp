@@ -123,7 +123,7 @@
                     "miller" "matrix" "frame" "alignment"
                     "compass" "containment"))
       (fiveam:is (member (format nil "ui/views/~A/view.js" view) paths :test #'string=) "bundle has view ~A" view))
-    (dolist (view '("compass" "containment"))
+    (dolist (view '("compass" "containment" "gaps"))
       (fiveam:is (member (format nil "ui/views/~A/view.css" view) paths :test #'string=) "bundle has ~A styles" view))
     (dolist (lib '("ui/lib/layout/attrs.js" "ui/lib/layout/attrs.css"
                    "ui/lib/layout/force.js" "ui/lib/layout/layered.js" "ui/lib/layout/jtms-sim.js"
@@ -649,3 +649,349 @@ console.log(JSON.stringify({
         (fiveam:is (equalp #(#("monster-flag" 4)) (gethash "tags" at)))
         (fiveam:is (equal '("statement") (coerce (gethash "prose" at) 'list)))
         (fiveam:is (= 8 (gethash "compactCount" at))))))
+
+(defparameter *ui-completeness-harness* "
+const fs = require('fs'), vm = require('vm');
+const [dir] = process.argv.slice(1);
+
+// Minimal DOM shim for testing attrs, prose, Inspector, Cards, Compass and Gaps Scorecard rendering
+class FakeNode {
+  constructor() { this.childNodes = []; this.parentNode = null; }
+  get firstChild() { return this.childNodes[0] || null; }
+  appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
+  removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) { this.childNodes.splice(i, 1); c.parentNode = null; } return c; }
+  get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
+}
+class FakeText extends FakeNode {
+  constructor(s) { super(); this._t = String(s); }
+  get textContent() { return this._t; }
+}
+class FakeEl extends FakeNode {
+  constructor(tag) {
+    super();
+    this.tagName = String(tag).toUpperCase();
+    this.attrs = {};
+    this.style = {};
+    this.dataset = {};
+    this.value = '';
+    this.checked = false;
+    this.hidden = false;
+    this.classList = {
+      add: (...cs) => { const set = new Set((this.attrs['class'] || '').split(/\\s+/).filter(Boolean)); cs.forEach(c => set.add(c)); this.attrs['class'] = Array.from(set).join(' '); },
+      remove: (...cs) => { const set = new Set((this.attrs['class'] || '').split(/\\s+/).filter(Boolean)); cs.forEach(c => set.delete(c)); this.attrs['class'] = Array.from(set).join(' '); },
+      toggle: (c, on) => { const has = this.classList.contains(c); const next = on === undefined ? !has : !!on; if (next) this.classList.add(c); else this.classList.remove(c); return next; },
+      contains: c => (this.attrs['class'] || '').split(/\\s+/).includes(c)
+    };
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener() {}
+  removeEventListener() {}
+  getBoundingClientRect() { return {width: 800, height: 600, left: 0, top: 0}; }
+  focus() {}
+  scrollIntoView() {}
+  get className() { return this.attrs['class'] || ''; }
+  set className(v) { this.attrs['class'] = String(v); }
+  walk(fn) { fn(this); this.childNodes.forEach(c => { if (c.walk) c.walk(fn); }); }
+  findAll(pred) { const out = []; this.walk(el => { if (pred(el)) out.push(el); }); return out; }
+  querySelectorAll(sel) {
+    if (sel.startsWith('.')) { const cls = sel.slice(1); return this.findAll(el => el.classList.contains(cls)); }
+    return this.findAll(el => el.tagName === sel.toUpperCase());
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+globalThis.Node = FakeNode;
+globalThis.document = {
+  createElement: tag => new FakeEl(tag),
+  createElementNS: (_ns, tag) => new FakeEl(tag),
+  createTextNode: s => new FakeText(s),
+  addEventListener: () => {},
+  body: new FakeEl('body'),
+  documentElement: new FakeEl('html')
+};
+globalThis.window = globalThis;
+globalThis.requestAnimationFrame = () => {};
+const registeredViews = {};
+globalThis.Cart = {
+  registerView: spec => { registeredViews[spec.id] = spec; },
+  state: {model: null, clusters: []},
+  shell: {focusKey: () => null, resolveFocus: () => null, isEnabled: () => true},
+  cmd: {
+    pendingFacts: () => [],
+    pendingRetractions: () => new Set(),
+    sourceRef: () => 'test:ref',
+    objectFor: (k, v) => k === 'entity' ? {entity: v} : {literal: v},
+    queue: {isOpen: () => false, size: () => 0, subscribe: () => {}}
+  }
+};
+for (const f of [
+  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js',
+  'lib/forms/schema-slots.js', 'lib/layout/attrs.js', 'lib/layout/common.js',
+  'lib/layout/force.js', 'lib/layout/panzoom.js', 'lib/layout/relations.js',
+  'views/inspector/view.js', 'views/cards/view.js', 'views/compass/view.js', 'views/gaps/view.js'
+]) {
+  vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
+}
+
+const C = 'nh';
+let fid = 0;
+const ent = (slug, type, meta) => ({qid: C + '#' + slug, slug, canonical_name: slug.replace(/-/g, ' '), meta_kind: meta || 'concept', type, is_stub: false});
+const fact = (s, p, o, ref) => ({
+  id: 'f' + (++fid), subject: C + '#' + s, predicate: p, status: 'active',
+  source_ref: ref || 'nethack-5.0.0:include/monsters.h',
+  object: o === null ? {absent: true} : (typeof o === 'string' && o.startsWith('#') ? {entity: C + o} : {literal: o})
+});
+
+const records = {
+  'schema-card': [
+    {type: 'creature', meta_kind: 'concept', expected_predicates: ['supertype']},
+    {type: 'monster', parent_type: 'creature', meta_kind: 'concept', expected_predicates: ['attacks', 'corpse-effect']}
+  ],
+  entity: [
+    ent('animal', 'monster'),
+    ent('newt', 'monster'),
+    ent('acid-blob', 'monster'),
+    ent('grid-bug', 'monster'),
+    ent('ghost-stub', 'monster')
+  ],
+  fact: [
+    // animal is a taxonomy root (newt, acid-blob, grid-bug point to it via supertype)
+    fact('newt', 'supertype', '#animal'),
+    fact('acid-blob', 'supertype', '#animal'),
+    fact('grid-bug', 'supertype', '#animal'),
+    // animal: attacks positive, corpse-effect verified absent
+    fact('animal', 'attacks', 'bite 1d2'),
+    fact('animal', 'corpse-effect', null, 'nethack-5.0.0:include/monsters.h'),
+    // newt: attacks positive, corpse-effect positive
+    fact('newt', 'attacks', 'bite 1d2'),
+    fact('newt', 'corpse-effect', 'energy boost'),
+    // acid-blob: attacks verified absent, corpse-effect positive, plus absence-contradiction test on extra pred
+    fact('acid-blob', 'attacks', null, 'nethack-5.0.0:src/monst.c'),
+    fact('acid-blob', 'corpse-effect', 'cures stoning'),
+    fact('acid-blob', 'special-drop', null, 'nethack-5.0.0:src/monst.c'),
+    fact('acid-blob', 'special-drop', 'acid venom', 'nethack-5.0.0:src/monst.c'),
+    // grid-bug: attacks unchecked, corpse-effect verified absent
+    fact('grid-bug', 'corpse-effect', null, 'nethack-5.0.0:include/monsters.h'),
+    // absent entity-valued predicate should NOT create edges
+    fact('newt', 'drops-item', null, 'nethack-5.0.0:src/monst.c')
+  ],
+  'source-anchor': [
+    {id: 'a1', anchor_key: 'nh:mon/newt', kind: 'symbol', locator: 'src/monst.c:10', title: 'newt', coverage_status: 'cataloged'},
+    {id: 'a2', anchor_key: 'nh:mon/acid-blob', kind: 'symbol', locator: 'src/monst.c:42', title: 'acid blob', coverage_status: 'cataloged'},
+    {id: 'a3', anchor_key: 'nh:mon/debug', kind: 'symbol', locator: 'src/monst.c:99', title: 'debug mon', coverage_status: 'out-of-scope', scope_rationale: 'Debug only'},
+    {id: 'a4', anchor_key: 'nh:mon/kobold', kind: 'symbol', locator: 'src/monst.c:120', title: 'kobold', coverage_status: 'uncataloged'}
+  ]
+};
+records.entity[4].is_stub = true;
+
+const m = new Cart.store.Model({cluster: {id: C, version: 2}, records}, {layer_kind: 'general'});
+Cart.state.model = m;
+
+// 1. Store helpers & facetStatus
+const absentFact = records.fact[4]; // animal corpse-effect absent
+const posFact = records.fact[3];
+const animalStatus = m.facetStatus(C + '#animal');
+const gridBugMissing = m.missingFacets(C + '#grid-bug');
+const animalMissing = m.missingFacets(C + '#animal');
+const acidDisputes = m.disputesOf(C + '#acid-blob');
+
+// 2. Relations projector & Compass zones exclude absent facts
+const proj = Cart.lib.layout.relations.project(m);
+const absentEdges = proj.edges.filter(e => e.pred === 'drops-item' || e.pred === 'corpse-effect' || e.pred === 'attacks');
+const cpZones = Cart.lib.layout.compass.collectZones(m, proj, C + '#newt');
+
+// 3. Attrs classifier & rendered chip + tooltip
+const animalClassified = Cart.attrs.classify(Cart.attrs.literalFactsOf(m, C + '#animal'));
+const animalAttrEl = Cart.attrs.render(animalClassified, {m});
+const absentChips = animalAttrEl.querySelectorAll('.attr-absent');
+
+// 4. Prose / Fact description / Schema slots valueText
+const proseGrid = Cart.prose.facets(m, C + '#grid-bug');
+const proseText = proseGrid.map(s => s.node.textContent).join(' ');
+const factDesc = Cart.presentation.describe(absentFact, 'fact');
+const slotValText = Cart.forms.slots.valueText(absentFact.object);
+const slotKey = Cart.forms.slots.objectKey(absentFact.object);
+
+// 5. Mount Inspector, Cards, Compass views and verify clean rendering (no undefined / [object Object])
+const baseCtx = {
+  cluster: C, info: {id: C, layer_kind: 'general', gate_status: 'draft', version: 2},
+  model: m, mode: 'general', selection: new Set(),
+  api: {tool: () => Promise.resolve({findings: [], counts: {}, stubs: [], total: 0})},
+  store: Cart.store, isEnabled: () => true, onSelection: () => {},
+  navigate: () => {}, setFocus: () => {}, select: () => {}, refresh: () => {}
+};
+const inspEl = new FakeEl('div');
+registeredViews.inspector.mount(inspEl, Object.assign({}, baseCtx, {focus: {obj: C + '#animal', type: 'entity'}}));
+const cardsEl = new FakeEl('div');
+registeredViews.cards.mount(cardsEl, baseCtx);
+const compEl = new FakeEl('div');
+registeredViews.compass.mount(compEl, Object.assign({}, baseCtx, {focus: {obj: C + '#animal', type: 'entity'}}));
+
+// 6. Gaps & Gate Completeness Scorecard
+const findings = [
+  {kind: 'absence-contradiction', severity: 'blocking', subjects: [C + '#acid-blob'], detail: {predicate: 'special-drop'}},
+  {kind: 'single-valued-contradiction', severity: 'blocking', subjects: [C + '#newt'], detail: {predicate: 'supertype'}},
+  {kind: 'missing-expected-facet', severity: 'advisory', subjects: [C + '#grid-bug'], detail: {predicates: ['attacks']}}
+];
+const sc = Cart.gaps.computeScorecard(m, findings);
+const scEl = Cart.gaps.renderScorecard(m, findings);
+const scText = scEl.textContent;
+const emptyModel = new Cart.store.Model({cluster: {id: 'empty', version: 1}, records: {entity: [], fact: []}}, {layer_kind: 'general'});
+
+console.log(JSON.stringify({
+  helpers: {
+    isAbsentTrue: Cart.store.isAbsent({absent: true}),
+    isAbsentFalse: Cart.store.isAbsent({literal: true}),
+    isAbsentFactTrue: Cart.store.isAbsentFact(absentFact),
+    isAbsentFactFalse: Cart.store.isAbsentFact(posFact),
+    absentObjectQidIsNull: Cart.store.objectQid(absentFact) === null,
+    absentFactValueUndef: Cart.store.factValue(absentFact) === undefined,
+    byObjectCount: m.byObject.size
+  },
+  facets: {
+    animalSupertype: animalStatus.find(s => s.facet === 'supertype' && s.source === 'schema'),
+    animalSupertypePillar: animalStatus.find(s => s.facet === 'supertype' && s.source === 'pillar'),
+    animalCorpse: animalStatus.find(s => s.facet === 'corpse-effect'),
+    animalMissing,
+    gridBugMissing,
+    acidDisputePreds: acidDisputes.map(x => x.predicate)
+  },
+  relations: {
+    absentEdgeCount: absentEdges.length,
+    totalEdges: proj.edges.length,
+    compassTop: cpZones.top.map(g => g.q)
+  },
+  attrs: {
+    absentCount: animalClassified.absentCount,
+    chipCount: absentChips.length,
+    chipText: absentChips[0] ? absentChips[0].textContent : null,
+    chipTitle: absentChips[0] ? absentChips[0].getAttribute('title') : null
+  },
+  text: {
+    factDesc,
+    slotValText,
+    slotKey,
+    proseHasNoneVerified: proseText.includes('none (verified)'),
+    proseHasUndefined: proseText.includes('undefined') || proseText.includes('[object Object]'),
+    inspectorHasNoneVerified: inspEl.textContent.includes('none (verified)'),
+    inspectorHasUndefined: inspEl.textContent.includes('undefined') || inspEl.textContent.includes('[object Object]'),
+    cardsHasNoneVerified: cardsEl.textContent.includes('none (verified)'),
+    cardsHasUndefined: cardsEl.textContent.includes('undefined') || cardsEl.textContent.includes('[object Object]'),
+    compassHasNoneVerified: compEl.textContent.includes('none (verified)'),
+    compassHasUndefined: compEl.textContent.includes('undefined') || compEl.textContent.includes('[object Object]')
+  },
+  scorecard: {
+    symbols: sc.symbols,
+    facets: sc.facets,
+    contraTotal: sc.contradictions.total,
+    contraAbsence: sc.contradictions.absence.length,
+    contraSingle: sc.contradictions.singleValued.length,
+    renderedHasSymbolHeading: scText.includes('Symbol Enumeration Coverage'),
+    renderedHasFacetHeading: scText.includes('Schema Facet Completeness'),
+    renderedHasAbsenceContra: scText.includes('absence-contradiction'),
+    renderedHasSingleContra: scText.includes('single-valued-contradiction'),
+    renderedHasKobold: scText.includes('nh:mon/kobold'),
+    emptyScorecardIsNull: Cart.gaps.renderScorecard(emptyModel, []) === null
+  }
+}));
+")
+
+(fiveam:test ui-absent-facts-and-completeness-scorecard
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; completeness UI not checked")
+      (let* ((root (namestring (ui-source-root)))
+             (res (parse-json (uiop:run-program (list "node" "-e" *ui-completeness-harness* root)
+                                                :output :string :error-output :string)))
+             (hp (gethash "helpers" res))
+             (fc (gethash "facets" res))
+             (rl (gethash "relations" res))
+             (at (gethash "attrs" res))
+             (tx (gethash "text" res))
+             (sc (gethash "scorecard" res)))
+        ;; Store helpers
+        (fiveam:is-true (gethash "isAbsentTrue" hp))
+        (fiveam:is (null (gethash "isAbsentFalse" hp)))
+        (fiveam:is-true (gethash "isAbsentFactTrue" hp))
+        (fiveam:is (null (gethash "isAbsentFactFalse" hp)))
+        (fiveam:is-true (gethash "absentObjectQidIsNull" hp))
+        (fiveam:is-true (gethash "absentFactValueUndef" hp))
+        (fiveam:is (= 1 (gethash "byObjectCount" hp)) "only animal has incoming entity links; absent facts are skipped")
+        ;; Facet status (verified-none & taxonomy roots)
+        (let ((sup (gethash "animalSupertype" fc))
+              (sup-p (gethash "animalSupertypePillar" fc))
+              (crp (gethash "animalCorpse" fc)))
+          (fiveam:is-true (gethash "satisfied" sup))
+          (fiveam:is-true (gethash "taxonomyRoot" sup))
+          (fiveam:is (equal "taxonomy-root" (gethash "via" sup)))
+          (fiveam:is-true (gethash "satisfied" sup-p))
+          (fiveam:is-true (gethash "taxonomyRoot" sup-p))
+          (fiveam:is-true (gethash "satisfied" crp))
+          (fiveam:is-true (gethash "verifiedNone" crp))
+          (fiveam:is (equal "verified-none" (gethash "status" crp))))
+        (fiveam:is (equalp #() (gethash "schema" (gethash "animalMissing" fc))))
+        (fiveam:is (equalp #("attacks") (gethash "schema" (gethash "gridBugMissing" fc))))
+        (fiveam:is (equal '("special-drop") (coerce (gethash "acidDisputePreds" fc) 'list)))
+        ;; Relations & Compass exclude absent facts
+        (fiveam:is (= 0 (gethash "absentEdgeCount" rl)))
+        (fiveam:is (= 3 (gethash "totalEdges" rl)))
+        (fiveam:is (equal '("nh#animal") (coerce (gethash "compassTop" rl) 'list)))
+        ;; Attrs chip & tooltip
+        (fiveam:is (= 1 (gethash "absentCount" at)))
+        (fiveam:is (= 1 (gethash "chipCount" at)))
+        (fiveam:is (equal "none (verified)" (gethash "chipText" at)))
+        (fiveam:is (equal "Verified absent — source: nethack-5.0.0:include/monsters.h" (gethash "chipTitle" at)))
+        ;; Views render none (verified) and NEVER undefined or [object Object]
+        (fiveam:is (equal "animal corpse-effect none (verified)" (gethash "factDesc" tx)))
+        (fiveam:is (equal "none (verified)" (gethash "slotValText" tx)))
+        (fiveam:is (equal "a:true" (gethash "slotKey" tx)))
+        (fiveam:is-true (gethash "proseHasNoneVerified" tx))
+        (fiveam:is (null (gethash "proseHasUndefined" tx)))
+        (fiveam:is-true (gethash "inspectorHasNoneVerified" tx))
+        (fiveam:is (null (gethash "inspectorHasUndefined" tx)))
+        (fiveam:is-true (gethash "cardsHasNoneVerified" tx))
+        (fiveam:is (null (gethash "cardsHasUndefined" tx)))
+        (fiveam:is-true (gethash "compassHasNoneVerified" tx))
+        (fiveam:is (null (gethash "compassHasUndefined" tx)))
+        ;; Gaps & Gate Completeness Scorecard
+        (let* ((sym (gethash "symbols" sc))
+               (fac (gethash "facets" sc))
+               (rows (coerce (gethash "rows" fac) 'list)))
+          (fiveam:is (= 4 (gethash "total" sym)))
+          (fiveam:is (= 2 (gethash "cataloged" sym)))
+          (fiveam:is (= 1 (gethash "outOfScope" sym)))
+          (fiveam:is (= 1 (gethash "uncatalogedCount" sym)))
+          (fiveam:is (= 75 (gethash "pct" sym)))
+          ;; Abstract parent type 'creature' has 0 direct entities and is skipped; 'monster' has 3 expected predicates
+          (fiveam:is (= 3 (length rows)))
+          (flet ((row (pred) (find-if (lambda (r) (equal pred (gethash "predicate" r))) rows)))
+            (let ((atk (row "attacks"))
+                  (crp (row "corpse-effect"))
+                  (sup (row "supertype")))
+              (fiveam:is (= 4 (gethash "entities" atk)))
+              (fiveam:is (= 2 (gethash "asserted" atk)))
+              (fiveam:is (= 1 (gethash "verifiedNone" atk)))
+              (fiveam:is (= 1 (gethash "unchecked" atk)))
+              (fiveam:is (= 75 (gethash "pct" atk)))
+              (fiveam:is (= 4 (gethash "entities" crp)))
+              (fiveam:is (= 2 (gethash "asserted" crp)))
+              (fiveam:is (= 2 (gethash "verifiedNone" crp)))
+              (fiveam:is (= 0 (gethash "unchecked" crp)))
+              (fiveam:is (= 100 (gethash "pct" crp)))
+              ;; supertype: 3 asserted + 1 taxonomy root = 100% complete, 0 unchecked
+              (fiveam:is (= 4 (gethash "entities" sup)))
+              (fiveam:is (= 3 (gethash "asserted" sup)))
+              (fiveam:is (= 1 (gethash "taxonomyRoots" sup)))
+              (fiveam:is (= 0 (gethash "unchecked" sup)))
+              (fiveam:is (= 100 (gethash "pct" sup)))))
+          (fiveam:is (= 12 (gethash "totalChecks" fac)))
+          (fiveam:is (= 1 (gethash "totalUnchecked" fac)))
+          (fiveam:is (= 2 (gethash "contraTotal" sc)))
+          (fiveam:is (= 1 (gethash "contraAbsence" sc)))
+          (fiveam:is (= 1 (gethash "contraSingle" sc)))
+          (fiveam:is-true (gethash "renderedHasSymbolHeading" sc))
+          (fiveam:is-true (gethash "renderedHasFacetHeading" sc))
+          (fiveam:is-true (gethash "renderedHasAbsenceContra" sc))
+          (fiveam:is-true (gethash "renderedHasSingleContra" sc))
+          (fiveam:is-true (gethash "renderedHasKobold" sc))
+          (fiveam:is-true (gethash "emptyScorecardIsNull" sc))))))

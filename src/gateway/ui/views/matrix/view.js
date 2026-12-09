@@ -220,6 +220,15 @@ Cart.registerView({
       if (s.satisfied) {
         var disputed = s.facts.some(function (f) { return f.status === 'disputed'; });
         var alt = s.via && s.via !== s.facet;
+        if (s.verifiedNone) {
+          var absFact = s.facts[0];
+          var absTip = absFact && Cart.attrs ? Cart.attrs.absentTitle(absFact) : 'Verified absent';
+          return h('td', {'class': 'xc ok verified-none' + (disputed ? ' disputed' : ''), title: s.facet + ': ' + absTip},
+            absFact ? P(absFact, 'fact', {label: '∅✓', title: absTip}) : '∅✓');
+        }
+        if (s.taxonomyRoot) {
+          return h('td', {'class': 'xc ok alt', title: s.facet + ': taxonomy root (referenced by subtypes)'}, '⊤');
+        }
         var n = s.via === 'relation-entity' ? s.relations.length : s.facts.filter(function (f) { return f.predicate === s.via; }).length;
         var label = (disputed ? '⚠' : alt ? '↺' : '') + n;
         var title = s.facet + (alt ? ' via ' + s.via : '') + ': ' + n + ' value(s)' + (disputed ? ', disputed' : '');
@@ -248,7 +257,7 @@ Cart.registerView({
         cols.forEach(function (c, j) {
           var s = map[c.facet];
           if (s && !s.satisfied && s.reported) missingByCol[j]++;
-          line.push(!s ? 'n/a' : s.satisfied ? (s.via !== s.facet ? 'via ' + s.via : String(s.facts.length)) : (s.reported ? 'missing' : 'optional'));
+          line.push(!s ? 'n/a' : s.satisfied ? (s.verifiedNone ? 'none (verified)' : s.taxonomyRoot ? 'taxonomy-root' : (s.via !== s.facet ? 'via ' + s.via : String(s.facts.length))) : (s.reported ? 'missing' : 'optional'));
         });
         tsvRows.push(line);
       });
@@ -558,7 +567,10 @@ Cart.registerView({
           cells.map(function (vs) {
             return h('td', null, vs.length ? vs.map(function (v, i) {
               var q = S.objectQid(v.fact);
-              return h('span', {'class': 'xv' + (v.pending ? ' pending' : '')}, i ? '; ' : '', q ? P(q, 'entity') : P(v.fact.object.literal, 'literal', {label: d.literalText(v.fact.object.literal)}));
+              var valEl = S.isAbsentFact(v.fact)
+                ? P(v.fact, 'fact', {label: 'none (verified)', 'class': 'attr-absent', title: Cart.attrs ? Cart.attrs.absentTitle(v.fact) : 'Verified absent'})
+                : (q ? P(q, 'entity') : P(v.fact.object.literal, 'literal', {label: d.literalText(v.fact.object.literal)}));
+              return h('span', {'class': 'xv' + (v.pending ? ' pending' : '')}, i ? '; ' : '', valEl);
             }) : h('span', {'class': 'mut'}, '—'));
           })));
       });

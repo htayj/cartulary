@@ -63,18 +63,55 @@ children point to via one of these predicates is not flagged as missing it.")
                                                                "predicates" (coerce missing 'vector))))))))
 
 (define-finding-rule single-valued-contradictions (wm)
-  "Live facts with distinct objects for one subject on a single-valued predicate."
+  "Live facts with distinct positive objects for one subject on a single-valued predicate."
   (loop for (subject . predicate) being the hash-keys of (wm-facts-by-subject-predicate wm)
           using (hash-value facts)
         when (and (rest facts) (wm-single-valued-p wm predicate))
-          append (let ((distinct (remove-duplicates facts :key #'fact-object-key :test #'string=)))
+          append (let* ((positive (remove-if (lambda (fact) (absent-object-p (fact-object fact))) facts))
+                        (distinct (remove-duplicates positive :key #'fact-object-key :test #'string=)))
                    (when (rest distinct)
                      (list (make-finding*
                             :single-valued-contradiction (wm-cluster-id wm) (list subject)
                             :severity :blocking
                             :detail (json-object
                                      "predicate" predicate
-                                     "fact_ids" (coerce (sort (mapcar #'fact-id facts) #'string<) 'vector)
+                                     "fact_ids" (coerce (sort (mapcar #'fact-id positive) #'string<) 'vector)
                                      "values" (map 'vector (lambda (fact)
                                                              (encode-field-value :object-ref (fact-object fact)))
                                                    (sort (copy-list distinct) #'string< :key #'fact-object-key)))))))))
+
+(define-finding-rule absence-contradictions (wm)
+  "Live absent fact combined with one or more live positive facts for one subject and predicate."
+  (loop for (subject . predicate) being the hash-keys of (wm-facts-by-subject-predicate wm)
+          using (hash-value facts)
+        when (rest facts)
+          append (let ((absent (remove-if-not (lambda (fact) (absent-object-p (fact-object fact))) facts))
+                       (positive (remove-if (lambda (fact) (absent-object-p (fact-object fact))) facts)))
+                   (when (and absent positive)
+                     (let ((distinct (remove-duplicates facts :key #'fact-object-key :test #'string=)))
+                       (list (make-finding*
+                              :absence-contradiction (wm-cluster-id wm) (list subject)
+                              :severity :blocking
+                              :detail (json-object
+                                       "predicate" predicate
+                                       "fact_ids" (coerce (sort (mapcar #'fact-id facts) #'string<) 'vector)
+                                       "absent_fact_ids" (coerce (sort (mapcar #'fact-id absent) #'string<) 'vector)
+                                       "positive_fact_ids" (coerce (sort (mapcar #'fact-id positive) #'string<) 'vector)
+                                       "values" (map 'vector (lambda (fact)
+                                                               (encode-field-value :object-ref (fact-object fact)))
+                                                     (sort (copy-list distinct) #'string< :key #'fact-object-key))))))))))
+
+(defun uncataloged-anchors (wm)
+  (wm-anchors-with-status wm :uncataloged))
+
+(define-finding-rule uncataloged-anchor-coverage (wm)
+  "Every registered source anchor still neither cataloged nor marked out of scope."
+  (when (plusp (hash-table-count (wm-anchors-by-key wm)))
+    (let ((severity (if (typep (wm-cluster wm) 'source-catalog-cluster) :blocking :advisory)))
+      (mapcar (lambda (anchor)
+                (make-finding* :uncataloged-anchor (wm-cluster-id wm) '()
+                               :severity severity
+                               :detail (json-object "anchor_key" (source-anchor-anchor-key anchor)
+                                                    "kind" (vocab-string (source-anchor-kind anchor))
+                                                    "locator" (source-anchor-locator anchor))))
+              (uncataloged-anchors wm)))))

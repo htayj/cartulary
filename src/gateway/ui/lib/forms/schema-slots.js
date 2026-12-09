@@ -36,7 +36,7 @@ var PILLAR_KINDS = ['concept', 'relation', 'invariant', 'operation'];
 var HIDDEN_PREDICATES = {'anchored-in': 1};
 
 function inferKind(m, slug) {
-  var facts = m ? (m.byPredicate.get(slug) || []) : [];
+  var facts = (m ? (m.byPredicate.get(slug) || []) : []).filter(function (f) { return !S.isAbsentFact(f); });
   if (!facts.length) return 'literal';
   var ents = facts.filter(function (f) { return !!S.objectQid(f); }).length;
   return ents * 2 >= facts.length ? 'entity' : 'literal';
@@ -55,6 +55,7 @@ function predicateInfo(m, slug) {
 
 function objectKey(obj) {
   if (!obj) return '';
+  if (S.isAbsent(obj)) return 'a:true';
   if (typeof obj.entity === 'string') return 'e:' + obj.entity;
   return 'l:' + JSON.stringify(obj.literal);
 }
@@ -111,7 +112,7 @@ function entitySlots(m, qid, cluster) {
   status.forEach(function (s) {
     if (s.source === 'schema' && s.duplicatesPillar) return;
     s.alternatives.forEach(function (p) { covered[p] = 1; });
-    var chosen = s.via && s.via !== 'relation-entity' ? s.via : null;
+    var chosen = s.via && s.via !== 'relation-entity' && s.via !== 'taxonomy-root' ? s.via : null;
     slots.push(makeSlot(m, entries, {facet: s.facet, alternatives: s.alternatives, chosen: chosen, source: s.source,
       required: s.reported, satisfied: s.satisfied, via: s.via, relations: s.relations}));
   });
@@ -275,6 +276,7 @@ function parseValue(m, kind, text) {
 
 function valueText(obj) {
   if (!obj) return '';
+  if (S.isAbsent(obj)) return 'none (verified)';
   if (typeof obj.entity === 'string') return obj.entity;
   var v = obj.literal;
   return v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v);
@@ -282,6 +284,7 @@ function valueText(obj) {
 
 function kindOf(obj) {
   if (!obj) return 'literal';
+  if (S.isAbsent(obj)) return 'absent';
   if (typeof obj.entity === 'string') return 'entity';
   return obj.literal !== null && typeof obj.literal === 'object' ? 'json' : 'literal';
 }

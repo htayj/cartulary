@@ -52,7 +52,8 @@
    #:record-spec-name #:record-spec-wire-name #:record-spec-key-slots #:record-spec-fields
    #:field-slot #:field-accessor #:field-wire-key #:field-kind #:field-required
    ;; object refs
-   #:make-entity-object #:make-literal-object #:entity-object-p #:literal-object-p
+   #:make-entity-object #:make-literal-object #:make-absent-object
+   #:entity-object-p #:literal-object-p #:absent-object-p
    #:object-qid #:object-literal-value #:object-literal-datatype #:object-ref-p
    ;; clusters
    #:cluster #:cluster-id #:cluster-description #:cluster-prefix #:cluster-gate-status

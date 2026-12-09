@@ -138,7 +138,26 @@
           (fiveam:is (= 5 (snapshot-version snapshot)))
           (fiveam:is (equal fact-id (fact-id fact)))
           (fiveam:is (eq :retracted (fact-status fact)))
-          (push (list "export" body) transcript))))
+          (push (list "export" body) transcript))
+        (let ((seeded (tool "seed_source_anchors"
+                            (j "{'cluster':'lab','anchors':[{'anchor_key':'sym:bridge','kind':'package-symbol','locator':'net.lisp:1'},{'anchor_key':'sym:legacy','kind':'package-symbol','locator':'net.lisp:2'}]}")
+                            :actor "seeder")))
+          (fiveam:is (= 2 (gethash "inserted" seeded)))
+          (fiveam:is (= 2 (gethash "total_uncataloged" seeded))))
+        (let ((told-abs (tool "tell"
+                              (j "{'cluster':'lab','source_ref':'net.lisp:1','source_anchor_keys':['sym:bridge'],
+                                   'facts':[{'subject':'bridge','predicate':'connects','object':{'absent':true}},
+                                            {'subject':'bridge','predicate':'speed','object':{'absent':true}}]}"))))
+          (fiveam:is (null (coerce (gethash "missing_expected_facets" told-abs) 'list)))
+          (fiveam:is (= 2 (wire-path (tool "ask" (j "{'cluster':'lab','pattern':{'subject':'bridge','object':{'absent':true}}}"))
+                                     "total"))))
+        (let ((scoped (tool "mark_anchor_out_of_scope"
+                            (j "{'cluster':'lab','anchor_keys':['sym:legacy'],'rationale':'Legacy hardware anchor excluded from lab scope.'}")
+                            :actor "reviewer")))
+          (fiveam:is (= 1 (gethash "updated" scoped)))
+          (fiveam:is (zerop (gethash "remaining_uncataloged" scoped))))
+        (fiveam:is (zerop (length (wire-path (tool "get_gaps" (j "{'cluster':'lab','kinds':['uncataloged-anchor']}"))
+                                             "findings"))))))
     (nreverse transcript)))
 
 (defun run-baseline-session (transport)

@@ -9,11 +9,21 @@ var PILLAR_FACETS = {
   operation: [['typed-inputs'], ['mutates'], ['preserves-invariants'], ['failure-or-edge-cases']]
 };
 var PILLARS = ['concept', 'relation', 'invariant', 'operation'];
+var TAXONOMY_PARENT_PREDS = {supertype: 1, 'is-a': 1};
 var LIVE = {'active': 1, 'disputed': 1, 'human-verified': 1};
 
 function isLive(fact) { return !!(fact && LIVE[fact.status]); }
-function objectQid(fact) { return fact && fact.object && typeof fact.object.entity === 'string' ? fact.object.entity : null; }
-function factValue(fact) { var q = objectQid(fact); return q !== null ? q : (fact.object ? fact.object.literal : undefined); }
+function isAbsent(obj) { return !!(obj && obj.absent === true); }
+function isAbsentFact(fact) { return !!(fact && isAbsent(fact.object)); }
+function objectQid(fact) {
+  if (isAbsentFact(fact)) return null;
+  return fact && fact.object && typeof fact.object.entity === 'string' ? fact.object.entity : null;
+}
+function factValue(fact) {
+  if (isAbsentFact(fact)) return undefined;
+  var q = objectQid(fact);
+  return q !== null ? q : (fact && fact.object ? fact.object.literal : undefined);
+}
 function push(map, key, value) {
   var list = map.get(key);
   if (!list) map.set(key, list = []);
@@ -110,7 +120,7 @@ Model.prototype.factsAbout = function (qid, predicate) {
 };
 
 Model.prototype.firstValue = function (qid, predicate) {
-  var facts = this.factsAbout(qid, predicate).slice().sort(byId);
+  var facts = this.factsAbout(qid, predicate).filter(function (f) { return !isAbsentFact(f); }).sort(byId);
   return facts.length ? factValue(facts[0]) : undefined;
 };
 
@@ -155,6 +165,11 @@ Model.prototype.relationsTouching = function (qid) {
 
 Model.prototype.pillarFacets = function (metaKind) { return PILLAR_FACETS[metaKind] || []; };
 
+Model.prototype.isTaxonomyRoot = function (qid, predicate) {
+  if (!TAXONOMY_PARENT_PREDS[predicate]) return false;
+  return (this.byObject.get(qid) || []).some(function (f) { return f.predicate === predicate; });
+};
+
 Model.prototype.facetStatus = function (qid) {
   var m = this;
   var e = m.entities.get(qid);
@@ -173,14 +188,27 @@ Model.prototype.facetStatus = function (qid) {
       relations = m.relationsTouching(qid);
       if (!via && relations.length) via = 'relation-entity';
     }
-    out.push({facet: alts[0], alternatives: alts, satisfied: !!via, via: via, facts: facts, relations: relations,
+    var isRoot = !via && !pillarReported && alts.some(function (p) { return m.isTaxonomyRoot(qid, p); });
+    if (isRoot) via = 'taxonomy-root';
+    var hasPos = facts.some(function (f) { return !isAbsentFact(f); }) || relations.length > 0;
+    var hasAbs = facts.some(isAbsentFact);
+    var status = hasPos ? 'asserted' : (hasAbs ? 'verified-none' : (isRoot ? 'taxonomy-root' : 'missing'));
+    out.push({facet: alts[0], alternatives: alts, satisfied: !!via, via: via, status: status,
+      verifiedNone: !hasPos && hasAbs, taxonomyRoot: isRoot, facts: facts, relations: relations,
       source: 'pillar', reported: pillarReported});
   });
   var pillarPreds = {};
   out.forEach(function (s) { s.alternatives.forEach(function (p) { pillarPreds[p] = 1; }); });
   m.expectedPredicates(e.type).forEach(function (p) {
     var facts = m.factsAbout(qid, p);
-    out.push({facet: p, alternatives: [p], satisfied: facts.length > 0, via: facts.length ? p : null, facts: facts,
+    var hasPos = facts.some(function (f) { return !isAbsentFact(f); });
+    var hasAbs = facts.some(isAbsentFact);
+    var isRoot = !facts.length && m.isTaxonomyRoot(qid, p);
+    var satisfied = facts.length > 0 || isRoot;
+    var via = facts.length ? p : (isRoot ? 'taxonomy-root' : null);
+    var status = hasPos ? 'asserted' : (hasAbs ? 'verified-none' : (isRoot ? 'taxonomy-root' : 'missing'));
+    out.push({facet: p, alternatives: [p], satisfied: satisfied, via: via, status: status,
+      verifiedNone: !hasPos && hasAbs, taxonomyRoot: isRoot, facts: facts,
       relations: [], source: 'schema', reported: !e.is_stub, duplicatesPillar: !!pillarPreds[p]});
   });
   return out;
@@ -212,7 +240,9 @@ Model.prototype.disputesOf = function (qid) {
     var distinct = {};
     facts.forEach(function (f) { distinct[JSON.stringify(f.object)] = 1; });
     var contradiction = def && def.cardinality === 'single' && Object.keys(distinct).length > 1;
-    if (disputed || contradiction) out.push({predicate: pred, facts: facts});
+    var hasAbsent = facts.some(isAbsentFact);
+    var hasPositive = facts.some(function (f) { return !isAbsentFact(f); });
+    if (disputed || contradiction || (hasAbsent && hasPositive)) out.push({predicate: pred, facts: facts});
   });
   return out;
 };
@@ -380,5 +410,6 @@ Cart.store = {
   },
   loadJustifications: loadJustifications,
   peek: peek, invalidate: invalidate, subscribe: subscribe,
-  Model: Model, PILLAR_FACETS: PILLAR_FACETS, PILLARS: PILLARS, isLive: isLive, objectQid: objectQid, factValue: factValue
+  Model: Model, PILLAR_FACETS: PILLAR_FACETS, PILLARS: PILLARS, TAXONOMY_PARENT_PREDS: TAXONOMY_PARENT_PREDS,
+  isLive: isLive, isAbsent: isAbsent, isAbsentFact: isAbsentFact, objectQid: objectQid, factValue: factValue
 };

@@ -100,7 +100,7 @@ POSSIBLE-DUPLICATES: list of POSSIBLE-DUPLICATE-ENTRY objects."
           :frontier-stubs
           (mapcar (lambda (finding) (first (finding-subjects finding)))
                   (findings-of-kind scoped :frontier-stub))
-          :active-contradictions (findings-of-kind scoped :single-valued-contradiction)
+          :active-contradictions (filter-findings scoped :kinds '(:single-valued-contradiction :absence-contradiction))
           :possible-duplicates possible-duplicates)))
 
 ;;; Ontology-quality pack: advisory lints over modeled ontology entities (every meta-kind but

@@ -54,7 +54,9 @@ knowledge base supplied to START-SERVER as its context."
     (install "get_frontier" #'get-frontier '("cluster"))
     (install "get_gaps" #'get-gaps '("cluster") :target :kinds)
     (install "explain" #'explain '("cluster" "fact_id"))
-    (install "get_review_feed" #'cartulary.engine:get-review-feed nil :since :cluster :limit))
+    (install "get_review_feed" #'cartulary.engine:get-review-feed nil :since :cluster :limit)
+    (install "seed_source_anchors" #'cartulary.engine:seed-source-anchors '("cluster" "anchors"))
+    (install "mark_anchor_out_of_scope" #'cartulary.engine:mark-anchor-out-of-scope '("cluster" "anchor_keys" "rationale")))
   registry)
 
 (export 'register-baseline-handlers)

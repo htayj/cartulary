@@ -46,7 +46,10 @@
               (setf (gethash "subject" wire) (strip-prefix "urn:cartulary:e:" s)
                     (gethash "predicate" wire) (strip-prefix "urn:cartulary:p:" p)
                     (gethash "object" wire)
-                    (if (stringp o) (json-object "entity" (strip-prefix "urn:cartulary:e:" o))
+                    (if (stringp o)
+                        (if (string= o (cy "absent"))
+                            (json-object "absent" t)
+                            (json-object "entity" (strip-prefix "urn:cartulary:e:" o)))
                         (parse-json (second (first-object props (cy "objectForm")))))))))
     (json->record class wire)))
 

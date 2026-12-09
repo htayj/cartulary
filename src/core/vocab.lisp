@@ -34,7 +34,7 @@
   :focus-vs-control :lifetime-decoupling :dispatch-order)
 
 (define-vocabulary finding-kind +finding-kinds+
-  :missing-expected-facet :frontier-stub :single-valued-contradiction :possible-duplicate
+  :missing-expected-facet :frontier-stub :single-valued-contradiction :absence-contradiction :possible-duplicate
   :uncataloged-anchor :four-pillar-gap :missing-behavioral-facets :unanswered-cq
   :unaligned-homonym :unaccounted-source-entity :invariant-conflict
   :re-derivation-prompt :stale-derivation

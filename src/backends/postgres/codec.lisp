@@ -76,9 +76,12 @@
 (defun nullable-column (value) (unless (eq value :null) value))
 
 (defun literal-column (text)
-  (let* ((literal (parse-json text)) (datatype (gethash "datatype" literal)))
-    (list :literal (gethash "literal" literal)
-          (when datatype (parse-vocab 'literal-datatype datatype)))))
+  (let ((parsed (parse-json text)))
+    (if (and (eq (gethash "absent" parsed) t) (= (hash-table-count parsed) 1))
+        (make-absent-object)
+        (let ((datatype (gethash "datatype" parsed)))
+          (list :literal (gethash "literal" parsed)
+                (when datatype (parse-vocab 'literal-datatype datatype)))))))
 
 ;; The default cl-postgres text reader grows a vector one character at a
 ;; time. PostgreSQL sends a byte length, so read each UTF-8 field in bulk.

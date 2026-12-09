@@ -574,3 +574,118 @@
                          :agent-id "designer" :source-ref "design")))
       (fiveam:is (eq :active (fact-status (engine::wm-fact (engine:state-wm (engine:ensure-cluster-state ready "app/mux"))
                                                           (first (getf result :fact-ids)))))))))
+
+(fiveam:test explicit-absence-tell-ask-contradiction-and-untell
+  (let ((kb (computing-kb)))
+    (engine:define-type kb *ic* "computer"
+                        :expected-predicates (list (ipredicate "resistant-to" :multi :entity)))
+    ;; Telling {"absent": true} on an entity-valued predicate succeeds, satisfies missing-expected-facets,
+    ;; and spawns no frontier stub.
+    (let* ((told (itell kb (list (j "{'subject':'pdp-11','predicate':'made-by','object':{'entity':'dec'}}")
+                                 (j "{'subject':'pdp-11','predicate':'release-year','object':{'literal':1970}}")
+                                 (j "{'subject':'pdp-11','predicate':'runs-os','object':{'absent':true}}")
+                                 (j "{'subject':'pdp-11','predicate':'resistant-to','object':{'absent':true}}")
+                                 (j "{'subject':'pdp-11','predicate':'word-size','object':{'literal':16}}"))
+                        :entities (list (list :slug "pdp-11" :canonical-name "PDP-11" :type "minicomputer")
+                                        (list :slug "dec" :canonical-name "DEC"))))
+           (absent-os-id (third (getf told :fact-ids)))
+           (absent-res-id (fourth (getf told :fact-ids))))
+      (fiveam:is (null (result-schema-errors "tell" told)) "~S" (result-schema-errors "tell" told))
+      (fiveam:is (null (getf told :missing-expected-facets)))
+      (fiveam:is (null (getf told :frontier-stubs)))
+      (fiveam:is (null (getf told :active-contradictions)))
+      (fiveam:is (absent-object-p (fact-object (ifact kb absent-res-id))))
+      (fiveam:is (zerop (getf (list-all kb *ic* "minicomputer" :only-incomplete t) :total)))
+      ;; Re-telling the same (:absent) fact deduplicates and returns the same fact ID.
+      (let ((dup (itell kb (list (list :subject "pdp-11" :predicate "resistant-to" :object (make-absent-object))))))
+        (fiveam:is (equal (list absent-res-id) (getf dup :fact-ids))))
+      ;; ask() with {"absent": true} matches only absent facts; omitting object returns positive + absent.
+      (let ((only-absent (ask kb *ic* (j "{'subject':'pdp-11','object':{'absent':true}}")))
+            (all-pdp (ask kb *ic* (list :subject "pdp-11"))))
+        (fiveam:is (null (result-schema-errors "ask" only-absent)))
+        (fiveam:is (= 2 (getf only-absent :total)))
+        (fiveam:is (every (lambda (f) (absent-object-p (fact-object f))) (getf only-absent :facts)))
+        (fiveam:is (= 5 (getf all-pdp :total))))
+      ;; Reject malformed absent refs.
+      (signals-validation ("object")
+        (itell kb (list (j "{'subject':'pdp-11','predicate':'runs-os','object':{'absent':false}}"))))
+      (signals-validation ("object")
+        (itell kb (list (j "{'subject':'pdp-11','predicate':'runs-os','object':{'absent':true,'entity':'dec'}}"))))
+      ;; Asserting a positive fact on the same predicate as (:absent) emits :blocking :absence-contradiction.
+      (let* ((conflict (itell kb (list (iassert "pdp-11" "resistant-to" "heat"))
+                              :entities (list (list :slug "heat" :canonical-name "Heat"))))
+             (pos-res-id (first (getf conflict :fact-ids)))
+             (contradictions (getf conflict :active-contradictions)))
+        (fiveam:is (null (result-schema-errors "tell" conflict)))
+        (fiveam:is (= 1 (length contradictions)))
+        (fiveam:is (eq :absence-contradiction (finding-kind (first contradictions))))
+        (fiveam:is (eq :blocking (finding-severity (first contradictions))))
+        (fiveam:is (= 1 (gethash "absence-contradiction" (getf (get-gaps kb *ic*) :counts))))
+        ;; Retracting the absent fact resolves :absence-contradiction cleanly.
+        (untell kb *ic* absent-res-id :reason "actually resistant to heat" :agent-id "tester")
+        (fiveam:is (null (getf (get-gaps kb *ic* :kinds '("absence-contradiction")) :findings)))
+        (fiveam:is (eq :active (istatus kb pos-res-id))))
+      ;; Single-valued predicate with absent + positive: emits :absence-contradiction without :single-valued-contradiction,
+      ;; and untelling resolves dispute and contradiction.
+      (let* ((sv-conflict (itell kb (list (j "{'subject':'pdp-11','predicate':'made-by','object':{'absent':true}}"))))
+             (sv-abs-id (first (getf sv-conflict :fact-ids))))
+        (fiveam:is (= 1 (length (getf sv-conflict :active-contradictions))))
+        (fiveam:is (eq :absence-contradiction (finding-kind (first (getf sv-conflict :active-contradictions)))))
+        (fiveam:is (null (getf (get-gaps kb *ic* :kinds '("single-valued-contradiction")) :findings)))
+        (untell kb *ic* sv-abs-id :reason "DEC definitely made it" :agent-id "tester")
+        (fiveam:is (null (getf (get-gaps kb *ic* :kinds '("absence-contradiction")) :findings)))
+        (fiveam:is (eq :active (istatus kb (first (getf told :fact-ids)))))
+        (fiveam:is (eq :active (istatus kb absent-os-id)))))))
+
+(fiveam:test opt-in-source-anchors-on-general-and-app-design-clusters
+  (let ((kb (computing-kb)))
+    ;; With 0 anchors registered, a general cluster has 0 :uncataloged-anchor findings.
+    (fiveam:is (null (getf (get-gaps kb *ic* :kinds '("uncataloged-anchor")) :findings)))
+    ;; Seeding anchors on a general cluster succeeds and emits :advisory :uncataloged-anchor findings.
+    (let ((seeded (engine:seed-source-anchors
+                   kb *ic* (list (list :anchor-key "sym:pdp-11" :kind :package-symbol :locator "hw.lisp:1")
+                                 (list :anchor-key "sym:vax" :kind :package-symbol :locator "hw.lisp:2"))
+                   :agent-id "seeder")))
+      (fiveam:is (equal '(:inserted 2 :already-present 0 :total-uncataloged 2) seeded)))
+    (let ((gaps (getf (get-gaps kb *ic* :kinds '("uncataloged-anchor")) :findings)))
+      (fiveam:is (= 2 (length gaps)))
+      (fiveam:is (every (lambda (f) (eq :advisory (finding-severity f))) gaps)))
+    ;; tell without source_anchor_keys remains valid (optional on general).
+    (itell kb (list (iassert "dec" "founded" 1957))
+           :entities (list (list :slug "dec" :canonical-name "DEC")))
+    ;; tell with unknown source_anchor_keys is rejected.
+    (signals-validation ("source_anchor_keys")
+      (itell kb (list (iassert "pdp-11" "word-size" 16)) :source-anchor-keys '("sym:missing")))
+    ;; tell with valid source_anchor_keys attaches anchor_ids and transitions anchor to :cataloged.
+    (let* ((told (itell kb (list (iassert "pdp-11" "word-size" 16))
+                        :entities (list (list :slug "pdp-11" :canonical-name "PDP-11" :type "minicomputer"))
+                        :source-anchor-keys '("sym:pdp-11")))
+           (fact (ifact kb (first (getf told :fact-ids))))
+           (anchor (engine::wm-anchor (engine:state-wm (engine:ensure-cluster-state kb *ic*)) "sym:pdp-11")))
+      (fiveam:is (equal (list (source-anchor-id anchor)) (fact-anchor-ids fact)))
+      (fiveam:is (eq :cataloged (source-anchor-coverage-status anchor))))
+    (fiveam:is (= 1 (length (getf (get-gaps kb *ic* :kinds '("uncataloged-anchor")) :findings))))
+    ;; mark_anchor_out_of_scope works on general clusters and clears the remaining finding.
+    (let ((scoped (engine:mark-anchor-out-of-scope
+                   kb *ic* '("sym:vax")
+                   "VAX belongs to the 32-bit era cluster rather than this manifest."
+                   :agent-id "reviewer")))
+      (fiveam:is (equal '(:updated 1 :remaining-uncataloged 0) scoped)))
+    (fiveam:is (null (getf (get-gaps kb *ic* :kinds '("uncataloged-anchor")) :findings))))
+  ;; App-design clusters also support opt-in anchors; synthesis clusters reject them.
+  (let ((dkb (design-kb :gate :ready)))
+    (fiveam:is (equal '(:inserted 1 :already-present 0 :total-uncataloged 1)
+                      (engine:seed-source-anchors
+                       dkb "app/mux" (list (list :anchor-key "ui:pane-view" :kind :source-file :locator "pane.lisp"))
+                       :agent-id "seeder")))
+    (let ((gaps (getf (get-gaps dkb "app/mux" :kinds '("uncataloged-anchor")) :findings)))
+      (fiveam:is (= 1 (length gaps)))
+      (fiveam:is (eq :advisory (finding-severity (first gaps)))))
+    (tell dkb "app/mux" (list (list :subject "pane-view" :predicate "realizes"
+                                    :object (list :entity "synth/mux@rev1#pane")))
+          :entities (list (list :slug "pane-view" :canonical-name "Pane view"))
+          :source-anchor-keys '("ui:pane-view") :source-ref "pane.lisp" :agent-id "designer")
+    (fiveam:is (null (getf (get-gaps dkb "app/mux" :kinds '("uncataloged-anchor")) :findings)))
+    (signals-validation ("cluster")
+      (engine:seed-source-anchors
+       dkb "synth/mux@rev1" (list (list :anchor-key "s:1" :kind :source-file :locator "s.lisp"))))))

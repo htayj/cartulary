@@ -287,7 +287,8 @@
          (wm (engine::build-wm-index snapshot))
          (probe (make-instance 'rules-probe-cluster :id *rc*)))
     (fiveam:is (equal '(engine::dangling-stub-frontier engine::missing-expected-facets
-                        engine::single-valued-contradictions)
+                        engine::single-valued-contradictions engine::absence-contradictions
+                        engine::uncataloged-anchor-coverage)
                       (engine::pack-rules :baseline)))
     (fiveam:is (equal '(:frontier-stub) (mapcar #'finding-kind (rfindings snapshot))))
     (fiveam:is (equal '(:frontier-stub :four-pillar-gap)
@@ -422,3 +423,56 @@
       (declare (ignore _))
       (format t "~&    wm-index build, 1,000 facts: mean ~,3F ms over ~D builds~%" mean runs)
       (fiveam:is (< mean 3) "mean ~,3F ms" mean))))
+
+(fiveam:test absent-object-facets-contradictions-and-opt-in-anchors
+  (let* ((cards (list (rcard "monster" nil "resistant-to" "boss-of")))
+         (predicates (list (rpredicate "resistant-to" :multi :entity)
+                           (rpredicate "boss-of" :single :entity)))
+         (goblin (rentity "goblin" :type "monster"))
+         (absent-res (make-instance 'fact :id (make-uuid-v7) :cluster-id *rc*
+                                          :subject (rq "goblin") :predicate "resistant-to"
+                                          :object (make-absent-object)))
+         (absent-boss (make-instance 'fact :id (make-uuid-v7) :cluster-id *rc*
+                                           :subject (rq "goblin") :predicate "boss-of"
+                                           :object (make-absent-object)))
+         (pos-res (rfact "goblin" "resistant-to" "fire"))
+         (pos-boss (rfact "goblin" "boss-of" "orc")))
+    ;; Canonical object keys are disjoint across absent, entity, and literal.
+    (fiveam:is (string= "A" (engine::fact-object-key absent-res)))
+    (fiveam:is (alexandria:starts-with-subseq "E:" (engine::fact-object-key pos-res)))
+    (fiveam:is (alexandria:starts-with-subseq "L:" (engine::fact-object-key (rfact "goblin" "hp" 7))))
+    ;; Live (:absent) facts satisfy expected facets and never spawn frontier stubs.
+    (let ((clean (rfindings (rsnapshot :entities (list goblin) :cards cards :predicates predicates
+                                       :facts (list absent-res absent-boss)))))
+      (fiveam:is (null (rkind clean :missing-expected-facet)))
+      (fiveam:is (null (rkind clean :frontier-stub)))
+      (fiveam:is (null (rkind clean :absence-contradiction)))
+      (fiveam:is (null (rkind clean :single-valued-contradiction))))
+    ;; Absent + positive on multi-valued predicate emits :blocking :absence-contradiction.
+    (let* ((findings (rfindings (rsnapshot :entities (list goblin (rentity "fire")) :cards cards :predicates predicates
+                                           :facts (list absent-res absent-boss pos-res))))
+           (abs-conflicts (rkind findings :absence-contradiction)))
+      (fiveam:is (= 1 (length abs-conflicts)))
+      (fiveam:is (eq :blocking (finding-severity (first abs-conflicts))))
+      (fiveam:is (equal (list (rq "goblin")) (finding-subjects (first abs-conflicts))))
+      (fiveam:is (string= "resistant-to" (gethash "predicate" (finding-detail (first abs-conflicts)))))
+      (fiveam:is (= 1 (length (getf (engine::anti-neglect-envelope findings) :active-contradictions)))))
+    ;; Absent + single positive on single-valued predicate emits :absence-contradiction without double-flagging :single-valued-contradiction.
+    (let ((findings (rfindings (rsnapshot :entities (list goblin (rentity "orc")) :cards cards :predicates predicates
+                                          :facts (list absent-res absent-boss pos-boss)))))
+      (fiveam:is (= 1 (length (rkind findings :absence-contradiction))))
+      (fiveam:is (null (rkind findings :single-valued-contradiction))))
+    ;; Opt-in source anchors on a general cluster emit :advisory :uncataloged-anchor findings.
+    (let* ((a1 (make-instance 'source-anchor :id (make-uuid-v7) :cluster-id *rc*
+                                             :anchor-key "sym:goblin" :kind :package-symbol
+                                             :locator "monsters.lisp:10"))
+           (a2 (make-instance 'source-anchor :id (make-uuid-v7) :cluster-id *rc*
+                                             :anchor-key "sym:orc" :kind :package-symbol
+                                             :locator "monsters.lisp:20" :coverage-status :cataloged))
+           (snap (make-cluster-snapshot :cluster (make-cluster-instance :layer-kind :general :id *rc* :version 1)
+                                        :anchors (list a1 a2)))
+           (findings (rfindings snap))
+           (uncat (rkind findings :uncataloged-anchor)))
+      (fiveam:is (= 1 (length uncat)))
+      (fiveam:is (eq :advisory (finding-severity (first uncat))))
+      (fiveam:is (string= "sym:goblin" (gethash "anchor_key" (finding-detail (first uncat))))))))

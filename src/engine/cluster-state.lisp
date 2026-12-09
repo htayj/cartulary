@@ -22,12 +22,6 @@
 
 (defmethod wm-of ((state cluster-state)) (state-wm state))
 
-(defun object-ref-key (object)
-  "Equality key of an object ref, matching FACT-OBJECT-KEY."
-  (if (entity-object-p object)
-      (object-qid object)
-      (json-string (encode-field-value :object-ref object))))
-
 (defun build-term-index (snapshot)
   "normalize-term → sorted QIDs whose slug, canonical name or an alias normalizes to it."
   (let ((index (make-hash-table :test 'equal)))

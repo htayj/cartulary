@@ -23,6 +23,7 @@
 [data-view="matrix"] .xcol:hover{color:var(--acc)}
 [data-view="matrix"] .xc{text-align:center;font-family:var(--mono);min-width:26px}
 [data-view="matrix"] .xc.ok{background:color-mix(in srgb,var(--ok) 16%,transparent)}
+[data-view="matrix"] .xc.verified-none{background:var(--code);color:var(--mut);font-style:italic}
 [data-view="matrix"] .xc.alt{background:color-mix(in srgb,var(--acc) 16%,transparent)}
 [data-view="matrix"] .xc.disputed{background:color-mix(in srgb,var(--bad) 22%,transparent);color:var(--bad)}
 [data-view="matrix"] .xc.miss{background:color-mix(in srgb,var(--bad) 10%,transparent)}

@@ -12,6 +12,7 @@ function phrase(p) {
 }
 
 function chipLabel(obj) {
+  if (S.isAbsent(obj)) return h('span', {'class': 'attr-absent', title: 'Verified absent'}, 'none (verified)');
   return typeof obj.entity === 'string' ? P(obj.entity, 'entity') : h('span', {'class': 'flit'}, d.literalText(obj.literal));
 }
 
@@ -49,6 +50,11 @@ function slotEditor(o) {
     return values.length ? values.map(function (v, k) { return [k ? ', ' : '', chipLabel(v)]; }) : h('span', {'class': 'mut'}, '—');
   }
   function singleCell(p, i, values) {
+    if (values[0] && S.isAbsent(values[0])) {
+      return [h('span', {'class': 'attr-absent', title: 'Verified absent'}, 'none (verified)'), ' ',
+        h('button', {type: 'button', 'class': 'cf-x', title: 'Clear verified absence', 'aria-label': 'Clear ' + p,
+          onclick: function () { set([]); render(); }}, '×')];
+    }
     var ed = F.widgets.valueEditor({model: mdl, kind: values[0] ? F.slots.kindOf(values[0]) : i.valueKind, kinds: kindsFor(i), value: values[0] || null,
       choices: i.choices, label: p, prompt: 'Use as ' + p + (o.subjectLabel ? ' of ' + o.subjectLabel : ''), size: 30,
       placeholder: p === 'root' ? 'true, or a short justification' : null,
@@ -114,6 +120,7 @@ function slotGroups(slots) {
 }
 
 function catalogFacetValue(obj) {
+  if (S.isAbsent(obj)) throw new Error('Verified absence cannot be passed inside catalog_entity facets; use tell instead.');
   if (typeof obj.entity === 'string') return obj.entity;
   var v = obj.literal;
   if (v === null || typeof v === 'object') throw new Error('catalog_entity facets take strings, numbers or booleans, not JSON objects.');

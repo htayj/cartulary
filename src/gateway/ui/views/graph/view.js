@@ -735,6 +735,7 @@ function mountGraph(el, ctx) {
   }
 
   function factValue(f) {
+    if (S.isAbsentFact(f)) return P(f, 'fact', {label: 'none (verified)', 'class': 'attr-absent', title: Cart.attrs ? Cart.attrs.absentTitle(f) : 'Verified absent'});
     var q = S.objectQid(f);
     return q ? P(q, 'entity') : P(f, 'fact', {label: d.literalText(f.object.literal)});
   }

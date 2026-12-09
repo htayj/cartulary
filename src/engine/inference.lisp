@@ -59,7 +59,7 @@
 
 (defun anchor-ids-for-keys (wm keys)
   (mapcar (lambda (key)
-            (let ((anchor (wm-anchor wm key)))
+            (let ((anchor (and (stringp key) (wm-anchor wm key))))
               (unless anchor
                 (invalid "source_anchor_keys" "Anchor ~S is not registered in ~A." key (wm-cluster-id wm)))
               (source-anchor-id anchor)))
@@ -210,7 +210,8 @@ value for a single-valued predicate disputes itself and every active value it co
          (cluster-id (wm-cluster-id wm))
          (assertions (parse-assertions assertions cluster-id))
          (specs (parse-entity-specs entities))
-         (anchor-ids (anchor-ids-for-keys wm (as-list source-anchor-keys)))
+         (anchor-keys (remove-duplicates (as-list source-anchor-keys) :test #'equal))
+         (anchor-ids (anchor-ids-for-keys wm anchor-keys))
          (now (now-timestamp))
          (changeset (make-changeset :cluster-id cluster-id :expected-version (state-version state)
                                     :agent-id agent-id)))
@@ -222,6 +223,12 @@ value for a single-valued predicate disputes itself and every active value it co
              (fact-ids (plan-facts changeset kb cluster state assertions
                                    :agent-id agent-id :source-ref source-ref :anchor-ids anchor-ids
                                    :confidence confidence :now now)))
+        (dolist (key anchor-keys)
+          (let ((anchor (wm-anchor wm key)))
+            (when (and anchor (eq (source-anchor-coverage-status anchor) :uncataloged))
+              (changeset-update changeset :anchor-coverage
+                                :anchor-id (source-anchor-id anchor)
+                                :status :cataloged))))
         (changeset-insert changeset (tell-event cluster-id agent-id now fact-ids created source-ref))
         (let ((new-state (commit-to-state kb state changeset)))
           (append (list :fact-ids fact-ids

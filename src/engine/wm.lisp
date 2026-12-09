@@ -58,12 +58,17 @@
 (defun pair-key (a b)
   (if (string< a b) (format nil "~A~C~A" a #\Newline b) (format nil "~A~C~A" b #\Newline a)))
 
+(defun object-ref-key (object)
+  "Canonical equality key for an object ref, disjoint across entity, literal, and absent."
+  (cond ((entity-object-p object) (concatenate 'string "E:" (object-qid object)))
+        ((absent-object-p object) "A")
+        (t (with-output-to-string (out)
+             (write-string "L:" out)
+             (cartulary.core::write-object-ref-json object out)))))
+
 (defun fact-object-key (fact)
-  "Equality key for a fact's object: the QID or the canonical JSON of the literal."
-  (let ((object (fact-object fact)))
-    (if (entity-object-p object)
-        (object-qid object)
-        (json-string (encode-field-value :object-ref object)))))
+  "Equality key for a fact's object."
+  (object-ref-key (fact-object fact)))
 
 (defun build-wm-index (snapshot &key imports)
   "Index SNAPSHOT in one pass. IMPORTS: snapshots of imported clusters, indexed alongside."
@@ -290,17 +295,24 @@
   (inverse nil))
 
 (defun fact-value (fact)
-  "The object of FACT as a QID or a literal value."
+  "The object of FACT as a QID or a literal value (NIL for absent)."
   (let ((object (fact-object fact)))
-    (if (entity-object-p object) (object-qid object) (object-literal-value object))))
+    (cond ((entity-object-p object) (object-qid object))
+          ((literal-object-p object) (object-literal-value object))
+          (t nil))))
 
 (defun wm-first-value (wm subject predicate)
-  "Value of the smallest-id live fact SUBJECT PREDICATE ?, or NIL."
-  (alexandria:when-let ((facts (wm-facts-about wm subject predicate)))
+  "Value of the smallest-id live positive fact SUBJECT PREDICATE ?, or NIL."
+  (alexandria:when-let ((facts (remove-if (lambda (fact) (absent-object-p (fact-object fact)))
+                                          (wm-facts-about wm subject predicate))))
     (fact-value (first (sort (copy-list facts) #'string< :key #'fact-id)))))
 
 (defun wm-values (wm subject predicate)
-  (sort (remove-duplicates (mapcar #'fact-value (wm-facts-about wm subject predicate)) :test #'equal)
+  (sort (remove-duplicates
+         (loop for fact in (wm-facts-about wm subject predicate)
+               unless (absent-object-p (fact-object fact))
+                 collect (fact-value fact))
+         :test #'equal)
         #'string< :key #'princ-to-string))
 
 (defun vocab-or-nil (vocabulary value)
