@@ -163,5 +163,6 @@
 
 (defsystem "cartulary"
   :description "Ontology and expert-system agent memory"
+  :license "AGPL-3.0-or-later"
   :depends-on ("cartulary/server")
   :in-order-to ((test-op (test-op "cartulary/tests"))))

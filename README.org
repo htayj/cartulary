@@ -121,3 +121,7 @@ nix develop -c bash -ec '
   RESOLVER=lexical scripts/test.sh resolver-conformance
 '
 #+end_src
+
+* License
+
+Cartulary is licensed under the GNU Affero General Public License v3.0 or later (=AGPL-3.0-or-later=). See [[file:LICENSE][LICENSE]] for the full license text.
