@@ -184,7 +184,8 @@ When STRIP-CONTROLS is true, control characters (< 0x20 or 0x7F) are replaced by
       (dolist (cq (snapshot-cq-resolutions snapshot)) (note (cq-resolution-updated-at cq)))
       (dolist (a (snapshot-alignments snapshot)) (note (alignment-created-at a)))
       (dolist (p (snapshot-profiles snapshot)) (note (synthesis-profile-created-at p)))
-      (dolist (d (snapshot-derivations snapshot)) (note (derivation-created-at d))))
+      (dolist (d (snapshot-derivations snapshot)) (note (derivation-created-at d)))
+      (dolist (r (snapshot-rules snapshot)) (note (rule-created-at r))))
     (sort (alexandria:hash-table-keys ts) #'string<)))
 
 (defun filter-snapshot-since-revision (snapshot since-revision &key events)
@@ -282,7 +283,11 @@ When STRIP-CONTROLS is true, control characters (< 0x20 or 0x7F) are replaced by
                     (kept-derivations
                       (loop for d in (snapshot-derivations snapshot)
                             when (after-p (derivation-created-at d))
-                              collect d)))
+                              collect d))
+                    (kept-rules
+                      (loop for r in (snapshot-rules snapshot)
+                            when (after-p (rule-created-at r))
+                              collect r)))
                (dolist (sc kept-cards)
                  (dolist (p (schema-card-expected-predicates sc))
                    (setf (gethash p kept-preds) t)))
@@ -300,7 +305,8 @@ When STRIP-CONTROLS is true, control characters (< 0x20 or 0x7F) are replaced by
                                         :cq-resolutions kept-cqs
                                         :alignments kept-alignments
                                         :profiles kept-profiles
-                                        :derivations kept-derivations))))))))))
+                                        :derivations kept-derivations
+                                        :rules kept-rules))))))))))
 
 (defun parse-subgraph-seeds (subgraph cluster-id)
   (let ((raw (cond ((null subgraph) nil)
@@ -423,7 +429,8 @@ When STRIP-CONTROLS is true, control characters (< 0x20 or 0x7F) are replaced by
                                            :cq-resolutions kept-cqs
                                            :alignments kept-alignments
                                            :profiles kept-profiles
-                                           :derivations kept-derivations))))))))))
+                                           :derivations kept-derivations
+                                           :rules (copy-list (snapshot-rules snapshot))))))))))))
 
 (defun trivial-source-detail-p (detail fact)
   "True when DETAIL is NIL or duplicates only FACT's own source_ref/asserted_by/anchor_ids."
@@ -454,6 +461,7 @@ When STRIP-CONTROLS is true, control characters (< 0x20 or 0x7F) are replaced by
   (and (= 1 (length fact-justifications))
        (eq (justification-support justification) :source)
        (null (justification-antecedents justification))
+       (null (justification-out-antecedents justification))
        (null (justification-rule-name justification))
        (not (justification-disabled-p justification))
        (trivial-source-detail-p (justification-detail justification) fact)))

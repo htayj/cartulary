@@ -6,7 +6,7 @@
   :documentation "Append-only record classes a changeset may insert.")
 
 (alexandria:define-constant +upsert-record-types+
-    '(schema-card predicate-def cq-resolution)
+    '(schema-card predicate-def cq-resolution rule)
   :test #'equal
   :documentation "Keyed record classes a changeset may upsert.")
 
@@ -18,7 +18,8 @@
       (:anchor-coverage (:anchor-id :status) (:rationale))
       (:derivation-status (:derivation-id :status) ())
       (:profile-active (:profile-id :active) ())
-      (:cluster-gate (:cluster-id :gate-status) ()))
+      (:cluster-gate (:cluster-id :gate-status) ())
+      (:rule-delete (:cluster-id :name) ()))
   :test #'equal
   :documentation "The closed list of in-place updates: (op required-keys optional-keys).")
 
@@ -87,6 +88,7 @@ swaps EXPECTED-VERSION → EXPECTED-VERSION + 1 or signals STALE-CLUSTER-VERSION
                  (invalid "detail" "~S is not a JSON object or null." value)))
       (:qid (check-qid value))
       (:cluster-id (check-cluster-id value))
+      (:name (check-slug value :field "name"))
       (:entity (unless (typep value 'entity) (invalid "entity" "~S is not an entity." value)))
       (:aliases (unless (and (listp value) (every #'stringp value))
                   (invalid "aliases" "~S is not a list of strings." value)))

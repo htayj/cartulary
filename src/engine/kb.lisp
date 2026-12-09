@@ -497,6 +497,7 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
                                           :support (justification-support j)
                                           :rule-name (justification-rule-name j)
                                           :antecedents (mapcar #'r-ant (justification-antecedents j))
+                                          :out-antecedents (mapcar #'r-ant (justification-out-antecedents j))
                                           :detail (remap-import-detail (justification-detail j)
                                                                        target-cluster-id anchor-ids)
                                           :created-at (justification-created-at j)))
@@ -598,7 +599,21 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
                                           :status (derivation-status d)
                                           :created-by (derivation-created-by d)
                                           :created-at (derivation-created-at d)))
-                         (snapshot-derivations snapshot))))
+                         (snapshot-derivations snapshot)))
+               (rules
+                 (mapcar (lambda (r)
+                           (make-instance 'rule
+                                          :cluster-id target-cluster-id
+                                          :name (rule-name r)
+                                          :direction (rule-direction r)
+                                          :importance (rule-importance r)
+                                          :body (copy-field-tree (rule-body r))
+                                          :head (copy-field-tree (rule-head r))
+                                          :enabled-p (rule-enabled-p r)
+                                          :description (rule-description r)
+                                          :created-by (rule-created-by r)
+                                          :created-at (rule-created-at r)))
+                         (snapshot-rules snapshot))))
           (make-cluster-snapshot :cluster cluster
                                  :entities entities
                                  :facts facts
@@ -609,7 +624,8 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
                                  :cq-resolutions cq-resolutions
                                  :alignments alignments
                                  :profiles profiles
-                                 :derivations derivations))))))
+                                 :derivations derivations
+                                 :rules rules))))))
 
 (defmethod import-cluster ((kb knowledge-base) cluster-id snapshot &key (if-exists :error) agent-id)
   (declare (ignore agent-id))
@@ -636,4 +652,5 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
                                 "justifications" (length (snapshot-justifications snap))
                                 "schema_cards" (length (snapshot-schema-cards snap))
                                 "predicate_defs" (length (snapshot-predicate-defs snap))
-                                "anchors" (length (snapshot-anchors snap))))))))
+                                "anchors" (length (snapshot-anchors snap))
+                                "rules" (length (snapshot-rules snap))))))))

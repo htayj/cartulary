@@ -21,7 +21,7 @@ It returns a domain result plist or a JSON object. CONTEXT is passed to START-SE
 
 (defun write-tool-p (name)
   (member name '("create_cluster" "define_type" "tell" "untell" "mutate" "unjustify"
-                 "import_cluster"
+                 "define_rule" "undefine_rule" "import_cluster"
                  "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope"
                  "resolve_competency_question" "check_catalog_gate" "record_alignment"
                  "apply_derivation" "reweight_synthesis_profile")

@@ -588,3 +588,70 @@
             (fiveam:is (= 0 (gethash "facts" (getf rep :imported-counts)))))
           (fiveam:is (string= small-jsonl (cartulary.engine:export-cluster-text kb "nh-test" :jsonl)))
           (fiveam:is (zerop (getf (ask kb "nh-test" (list)) :total))))))))
+
+(fiveam:test storage-rules-and-out-antecedents-round-trip
+  (fiveam:with-fixture conformance-store ()
+    (let* ((id "conformance-wave-b")
+           (cluster (conformance-cluster id :layer :general))
+           (e1 (make-entity :cluster-id id :slug "tweety" :canonical-name "Tweety" :type-slug "bird"))
+           (f-bird (make-instance 'fact :id (make-uuid-v7) :cluster-id id
+                                        :subject (entity-qid e1) :predicate "is-bird"
+                                        :object (make-literal-object t :boolean)
+                                        :created-at *storage-conformance-time*))
+           (f-peng (make-instance 'fact :id (make-uuid-v7) :cluster-id id
+                                        :subject (entity-qid e1) :predicate "is-penguin"
+                                        :object (make-literal-object t :boolean)
+                                        :status :retracted :created-at *storage-conformance-time*))
+           (f-fly (make-instance 'fact :id (make-uuid-v7) :cluster-id id
+                                       :subject (entity-qid e1) :predicate "can-fly"
+                                       :object (make-literal-object t :boolean)
+                                       :created-at *storage-conformance-time*))
+           (just-def (make-instance 'justification :id (make-uuid-v7) :fact-id (fact-id f-fly)
+                                                   :support :rule :rule-name "birds-fly"
+                                                   :antecedents (list (fact-id f-bird))
+                                                   :out-antecedents (list (fact-id f-peng))
+                                                   :created-at *storage-conformance-time*))
+           (rule-bw (make-instance 'rule :cluster-id id :name "ancestor-rule"
+                                         :direction :backward :importance 10
+                                         :body (j "{'and':[{'subject':'?x','predicate':'parent','object':'?y'},{'subject':'?y','predicate':'ancestor','object':'?z'}]}")
+                                         :head (j "{'subject':'?x','predicate':'ancestor','object':'?z'}")
+                                         :enabled-p t :description "Transitive ancestor"
+                                         :created-by "conformance" :created-at *storage-conformance-time*))
+           (rule-fw (make-instance 'rule :cluster-id id :name "birds-fly"
+                                         :direction :forward :importance 2.5d0
+                                         :body (j "{'and':[{'subject':'?x','predicate':'is-bird','object':{'literal':true}},{'not':[{'subject':'?x','predicate':'is-penguin','object':{'literal':true}}]}]}")
+                                         :head (j "{'subject':'?x','predicate':'can-fly','object':{'literal':true}}")
+                                         :enabled-p t :created-by "conformance"
+                                         :created-at *storage-conformance-time*)))
+      (fiveam:is (= 1 (conformance-changes backend id 0 :cluster cluster
+                                           :inserts (list e1 f-bird f-peng f-fly just-def)
+                                           :upserts (list rule-bw rule-fw))))
+      ;; Re-open backend to verify idempotent DDL (rules table + out_antecedents ALTER TABLE)
+      (backend-close backend)
+      (backend-open backend)
+      (let* ((snap (load-cluster-snapshot backend id))
+             (stored-just (first (snapshot-justifications snap)))
+             (stored-bw (find "ancestor-rule" (snapshot-rules snap) :key #'rule-name :test #'string=))
+             (stored-fw (find "birds-fly" (snapshot-rules snap) :key #'rule-name :test #'string=)))
+        (fiveam:is (equal (list (fact-id f-peng)) (justification-out-antecedents stored-just)))
+        (fiveam:is (= 2 (length (snapshot-rules snap))))
+        (fiveam:is (eq :backward (rule-direction stored-bw)))
+        (fiveam:is (= 10 (rule-importance stored-bw)))
+        (fiveam:is (eq :forward (rule-direction stored-fw)))
+        (fiveam:is (= 2.5d0 (rule-importance stored-fw)))
+        (assert-conformance-records (list rule-bw rule-fw) (snapshot-rules snap)))
+      ;; Upsert existing rule (disable & change importance) and delete the other rule via :rule-delete
+      (let ((updated-bw (make-instance 'rule :cluster-id id :name "ancestor-rule"
+                                             :direction :backward :importance 20
+                                             :body (rule-body rule-bw) :head (rule-head rule-bw)
+                                             :enabled-p nil :description "Updated"
+                                             :created-by "conformance" :created-at *storage-conformance-time*)))
+        (fiveam:is (= 2 (conformance-changes backend id 1
+                                             :upserts (list updated-bw)
+                                             :updates (list (list :rule-delete :cluster-id id :name "birds-fly")))))
+        (let* ((snap2 (load-cluster-snapshot backend id))
+               (stored-bw (first (snapshot-rules snap2))))
+          (fiveam:is (= 1 (length (snapshot-rules snap2))))
+          (fiveam:is (string= "ancestor-rule" (rule-name stored-bw)))
+          (fiveam:is (= 20 (rule-importance stored-bw)))
+          (fiveam:is (null (rule-enabled-p stored-bw))))))))

@@ -63,11 +63,14 @@ CREATE TABLE IF NOT EXISTS justifications (
     support text NOT NULL CHECK (support IN ('source', 'human', 'rule', 'derivation')),
     rule_name text,
     antecedents text[] NOT NULL DEFAULT '{}',
+    out_antecedents text[] NOT NULL DEFAULT '{}',
     detail jsonb,
     created_at timestamptz,
     created_at_wire text,
     FOREIGN KEY (cluster_id, fact_id) REFERENCES facts(cluster_id, id) DEFERRABLE INITIALLY DEFERRED
 );
+
+ALTER TABLE justifications ADD COLUMN IF NOT EXISTS out_antecedents text[] NOT NULL DEFAULT '{}';
 
 CREATE TABLE IF NOT EXISTS schema_cards (
     cluster_id text NOT NULL REFERENCES clusters(id),
@@ -104,6 +107,21 @@ ALTER TABLE predicates ADD COLUMN IF NOT EXISTS allowed_values text[] NOT NULL D
 ALTER TABLE predicates ADD COLUMN IF NOT EXISTS is_unique boolean NOT NULL DEFAULT false;
 ALTER TABLE predicates ADD COLUMN IF NOT EXISTS read_only boolean NOT NULL DEFAULT false;
 ALTER TABLE predicates ADD COLUMN IF NOT EXISTS default_value jsonb;
+
+CREATE TABLE IF NOT EXISTS rules (
+    cluster_id text NOT NULL REFERENCES clusters(id),
+    name text NOT NULL,
+    direction text NOT NULL DEFAULT 'backward' CHECK (direction IN ('backward', 'forward')),
+    importance numeric NOT NULL DEFAULT 0,
+    body jsonb NOT NULL,
+    head jsonb NOT NULL,
+    enabled boolean NOT NULL DEFAULT true,
+    description text,
+    created_by text,
+    created_at timestamptz,
+    created_at_wire text,
+    PRIMARY KEY (cluster_id, name)
+);
 
 CREATE TABLE IF NOT EXISTS source_anchors (
     id uuid PRIMARY KEY,

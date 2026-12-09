@@ -172,8 +172,32 @@ IF-EXISTS is :error or :replace. Returns the persisted cluster version."))
 (defgeneric unjustify (kb cluster justification-id &key expected-version agent-id reason)
   (:documentation "Disable one justification record without permanently retracting its fact node."))
 
-(defgeneric ask (kb cluster pattern &key include-inferred include-subtypes include-retracted limit)
-  (:documentation "Exhaustive fact retrieval; no truncation unless LIMIT."))
+(defgeneric ask (kb cluster pattern
+                 &key include-inferred include-subtypes include-retracted limit
+                      clauses include-imports include-proofs do-backward-rules)
+  (:documentation "Exhaustive fact retrieval; no truncation unless LIMIT. Optionally accepts multi-triple CLAUSES."))
+
+(defgeneric ask-continuations (kb cluster goal continuation
+                               &key include-inferred include-subtypes include-imports
+                                    do-backward-rules include-retracted)
+  (:documentation "Continuation-passing multi-triple ?var query engine over working memory."))
+
+(defgeneric query (kb cluster
+                   &key clauses where select order-by limit offset count-only
+                        include-inferred include-subtypes include-imports
+                        include-proofs do-backward-rules)
+  (:documentation "Structured multi-triple ?var query over CLUSTER."))
+
+(defgeneric define-rule (kb cluster name
+                         &key direction importance body head enabled description
+                              agent-id expected-version)
+  (:documentation "Create or update a declarative cluster rule."))
+
+(defgeneric list-rules (kb cluster &key direction enabled-only)
+  (:documentation "List persisted declarative rules on CLUSTER."))
+
+(defgeneric undefine-rule (kb cluster name &key agent-id expected-version)
+  (:documentation "Remove declarative rule NAME from CLUSTER."))
 
 (defgeneric list-all (kb cluster type-slug &key include-subtypes only-incomplete))
 

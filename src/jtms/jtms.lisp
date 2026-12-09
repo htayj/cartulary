@@ -4,33 +4,41 @@
    #:jtms #:make-jtms #:jtms-from-snapshot #:gate-premise-id
    #:ensure-node #:add-fact-node #:add-justification #:add-justification-record #:add-premise
    #:set-premise #:retract-node #:disable-justification #:relabel
-   #:node-in-p #:node-known-p #:node-permanently-retracted-p
-   #:jtms-node-count #:jtms-justification-count
-   #:in-node-ids #:out-node-ids #:projected-status
+   #:node-in-p #:node-unknown-p #:node-label #:node-known-p #:node-permanently-retracted-p
+   #:jtms-node-count #:jtms-justification-count #:jtms-has-out-antecedents-p
+   #:in-node-ids #:out-node-ids #:unknown-node-ids #:projected-status
    #:status-updates #:note-status-updates #:explain-tree))
 
 (in-package #:cartulary.jtms)
 
-;;; Justification-based TMS (ACTION_PLAN §2.3). Justifications persist; labels never do.
-;;; A node is IN iff some enabled justification has every antecedent IN. RELABEL computes
-;;; the least fixpoint from premises with per-justification countdowns, so cycles cannot
-;;; support themselves and the cost is linear in nodes + antecedent edges.
+;;; Justification-based TMS (ACTION_PLAN §2.3 + Wave B non-monotonic OUT-list).
+;;; Justifications persist; labels never do.
+;;; A justification supports its consequent iff every positive antecedent is IN and every
+;;; OUT-antecedent is OUT.
+;;; Fast path: when no link carries out-antecedents, RELABEL runs the linear least-fixpoint
+;;; countdown algorithm in O(|V| + |E|).
+;;; Non-monotonic path: when any link carries out-antecedents, RELABEL computes the exact
+;;; 3-valued well-founded labeling (:in, :out, :unknown) via Van Gelder alternating fixpoint.
 
-(defstruct (node (:constructor make-node (id &optional fact)) (:copier nil))
+(defstruct (node (:constructor make-node (id index &optional fact)) (:copier nil))
   (id "" :type string)
+  (index 0 :type fixnum)
   (fact nil)
   (status nil)
   (retracted-p nil)
   (in nil)
   (was-in nil)
+  (label :out :type keyword)
+  (was-label :out :type keyword)
   (support nil)
   (justifications '() :type list)
   (consequences '() :type list))
 
-(defstruct (link (:constructor make-link (consequent antecedents support rule-name source enabled id))
+(defstruct (link (:constructor make-link (consequent antecedents out-antecedents support rule-name source enabled id))
                  (:copier nil))
   (consequent nil :type node)
   (antecedents '() :type list)
+  (out-antecedents '() :type list)
   (antecedent-count 0 :type fixnum)
   (out-count 0 :type fixnum)
   (support nil)
@@ -42,7 +50,8 @@
 (defclass jtms ()
   ((nodes :initform (make-hash-table :test 'equal) :reader jtms-nodes)
    (node-vector :initform (make-array 64 :adjustable t :fill-pointer 0) :reader jtms-node-vector)
-   (link-vector :initform (make-array 64 :adjustable t :fill-pointer 0) :reader jtms-link-vector)))
+   (link-vector :initform (make-array 64 :adjustable t :fill-pointer 0) :reader jtms-link-vector)
+   (has-out-antecedents-p :initform nil :accessor jtms-has-out-antecedents-p)))
 
 (defun make-jtms ()
   (make-instance 'jtms))
@@ -67,8 +76,9 @@
 (defun ensure-node (jtms id)
   "The node for ID, created OUT with no justifications if absent."
   (or (find-node jtms id)
-      (let ((node (make-node id)))
-        (vector-push-extend node (jtms-node-vector jtms))
+      (let* ((vec (jtms-node-vector jtms))
+             (node (make-node id (length vec))))
+        (vector-push-extend node vec)
         (setf (gethash id (jtms-nodes jtms)) node))))
 
 (defun add-fact-node (jtms fact)
@@ -78,13 +88,17 @@
     node))
 
 (defun add-justification (jtms consequent-id antecedent-ids
-                          &key id support rule-name source (enabled t))
-  "Justify CONSEQUENT-ID by the conjunction of ANTECEDENT-IDS (none for a premise)."
+                          &key id support rule-name source (enabled t) out-antecedents)
+  "Justify CONSEQUENT-ID by the conjunction of ANTECEDENT-IDS (all IN) and OUT-ANTECEDENTS (all OUT)."
   (let* ((consequent (ensure-node jtms consequent-id))
          (antecedents (mapcar (lambda (antecedent-id) (ensure-node jtms antecedent-id))
                               (remove-duplicates antecedent-ids :test #'string= :from-end t)))
-         (link (make-link consequent antecedents support rule-name source enabled id)))
+         (outs (mapcar (lambda (out-id) (ensure-node jtms out-id))
+                       (remove-duplicates out-antecedents :test #'string= :from-end t)))
+         (link (make-link consequent antecedents outs support rule-name source enabled id)))
     (setf (link-antecedent-count link) (length antecedents))
+    (when outs
+      (setf (jtms-has-out-antecedents-p jtms) t))
     (push link (node-justifications consequent))
     (dolist (antecedent antecedents)
       (push link (node-consequences antecedent)))
@@ -103,6 +117,7 @@
   (let ((fact-node (find-node jtms (justification-fact-id justification))))
     (add-justification jtms (justification-fact-id justification)
                        (justification-antecedents justification)
+                       :out-antecedents (justification-out-antecedents justification)
                        :id (justification-id justification)
                        :support (justification-support justification)
                        :rule-name (justification-rule-name justification)
@@ -114,18 +129,100 @@
   (add-justification jtms id '() :support support :enabled in))
 
 (defun premise-links (node)
-  (remove-if #'link-antecedents (node-justifications node)))
+  (remove-if (lambda (link) (or (link-antecedents link) (link-out-antecedents link)))
+             (node-justifications node)))
 
 ;;; Labeling
 
+(defun link-outs-clear-p (link blocked-bits)
+  (declare (type simple-bit-vector blocked-bits))
+  (dolist (out-node (link-out-antecedents link) t)
+    (when (= 1 (sbit blocked-bits (node-index out-node)))
+      (return nil))))
+
+(defun positive-closure-bits (nodes links blocked-bits record-support-p)
+  "Compute least fixpoint of enabled links whose out-antecedents are absent from BLOCKED-BITS."
+  (declare (type simple-bit-vector blocked-bits))
+  (let* ((n (length nodes))
+         (in-bits (make-array n :element-type 'bit :initial-element 0))
+         (stack '()))
+    (when record-support-p
+      (loop for node across nodes
+            do (setf (node-support node) nil)))
+    (loop for link across links
+          do (setf (link-out-count link) (link-antecedent-count link))
+             (when (and (link-enabled link)
+                        (zerop (link-antecedent-count link))
+                        (link-outs-clear-p link blocked-bits))
+               (push link stack)))
+    (loop while stack
+          do (let* ((link (pop stack))
+                    (node (link-consequent link))
+                    (idx (node-index node)))
+               (when (zerop (sbit in-bits idx))
+                 (setf (sbit in-bits idx) 1)
+                 (when record-support-p
+                   (setf (node-support node) link))
+                 (dolist (consequence (node-consequences node))
+                   (when (and (zerop (decf (link-out-count consequence)))
+                              (link-enabled consequence)
+                              (link-outs-clear-p consequence blocked-bits))
+                     (push consequence stack))))))
+    in-bits))
+
+(defun relabel-well-founded (jtms)
+  "3-valued well-founded labeling (:in, :out, :unknown) via Van Gelder alternating fixpoint."
+  (let* ((nodes (jtms-node-vector jtms))
+         (links (jtms-link-vector jtms))
+         (n (length nodes)))
+    (loop for node across nodes
+          do (setf (node-was-in node) (node-in node)
+                   (node-was-label node) (node-label node)
+                   (node-in node) nil
+                   (node-label node) :out
+                   (node-support node) nil))
+    (let ((definitely-in (make-array n :element-type 'bit :initial-element 0))
+          (possibly-in nil))
+      (loop
+        (setf possibly-in (positive-closure-bits nodes links definitely-in nil))
+        (let ((next-in (positive-closure-bits nodes links possibly-in t)))
+          (when (equal definitely-in next-in)
+            (setf definitely-in next-in)
+            (return))
+          (setf definitely-in next-in)))
+      (loop for idx below n
+            for node = (aref nodes idx)
+            do (cond ((= 1 (sbit definitely-in idx))
+                      (setf (node-in node) t
+                            (node-label node) :in))
+                     ((= 1 (sbit possibly-in idx))
+                      (setf (node-in node) nil
+                            (node-label node) :unknown
+                            (node-support node) nil))
+                     (t
+                      (setf (node-in node) nil
+                            (node-label node) :out
+                            (node-support node) nil)))))
+    (let ((went-in '()) (went-out '()))
+      (loop for node across nodes
+            unless (eq (node-in node) (node-was-in node))
+              do (if (node-in node)
+                     (push (node-id node) went-in)
+                     (push (node-id node) went-out)))
+      (values (sort went-in #'string<) (sort went-out #'string<)))))
+
 (defun relabel (jtms)
   "Recompute the well-founded labeling. → (values went-in-ids went-out-ids)."
+  (when (jtms-has-out-antecedents-p jtms)
+    (return-from relabel (relabel-well-founded jtms)))
   (let ((nodes (jtms-node-vector jtms))
         (links (jtms-link-vector jtms))
         (stack '()))
     (loop for node across nodes
           do (setf (node-was-in node) (node-in node)
+                   (node-was-label node) (node-label node)
                    (node-in node) nil
+                   (node-label node) :out
                    (node-support node) nil))
     (loop for link across links
           do (setf (link-out-count link) (link-antecedent-count link))
@@ -136,6 +233,7 @@
                     (node (link-consequent link)))
                (unless (node-in node)
                  (setf (node-in node) t
+                       (node-label node) :in
                        (node-support node) link)
                  (dolist (consequence (node-consequences node))
                    (when (and (zerop (decf (link-out-count consequence)))
@@ -153,6 +251,10 @@
   (let ((node (find-node jtms id)))
     (and node (node-in node))))
 
+(defun node-unknown-p (jtms id)
+  (let ((node (find-node jtms id)))
+    (and node (eq (node-label node) :unknown))))
+
 (defun node-permanently-retracted-p (jtms id)
   (let ((node (find-node jtms id)))
     (and node (node-retracted-p node) t)))
@@ -165,6 +267,7 @@
 
 (defun in-node-ids (jtms) (fact-node-ids jtms #'node-in))
 (defun out-node-ids (jtms) (fact-node-ids jtms (complement #'node-in)))
+(defun unknown-node-ids (jtms) (fact-node-ids jtms (lambda (n) (eq (node-label n) :unknown))))
 
 (defun set-premise (jtms id in)
   "Enable or disable ID's premise justifications (e.g. flip gate:<rev>), then relabel.
@@ -191,15 +294,15 @@
 
 (defun disable-justification (jtms justification-id)
   "Disable one justification link WITHOUT marking its consequent permanently retracted, then relabel.
-→ (values consequent-fact-id went-out-fact-ids)."
+→ (values consequent-fact-id went-out-fact-ids went-in-fact-ids)."
   (let ((link (or (find-link jtms justification-id)
                   (error 'not-found :kind "justification" :id justification-id
                                     :message (format nil "Justification ~A is not in the JTMS." justification-id)))))
     (setf (link-enabled link) nil)
     (multiple-value-bind (went-in went-out) (relabel jtms)
-      (declare (ignore went-in))
       (values (node-id (link-consequent link))
-              (remove-if (lambda (out-id) (null (node-fact (find-node jtms out-id)))) went-out)))))
+              (remove-if (lambda (out-id) (null (node-fact (find-node jtms out-id)))) went-out)
+              (remove-if (lambda (in-id) (null (node-fact (find-node jtms in-id)))) went-in)))))
 
 ;;; Status projection
 
@@ -331,7 +434,8 @@ whose retraction cause is itself (or absent) is a retracted root; others are rec
                "mnemonic" (json-or-null (link-mnemonic link))
                "rule" (json-or-null (link-rule-name link))
                "source" (json-or-null (link-source link))
-               "antecedents" (map 'vector #'node-id (link-antecedents link))))
+               "antecedents" (map 'vector #'node-id (link-antecedents link))
+               "out_antecedents" (map 'vector #'node-id (link-out-antecedents link))))
 
 (defun explain-tree (jtms id)
   "Justification tree for ID: the well-founded support of an IN node, otherwise its first
@@ -345,6 +449,7 @@ enabled justification. Cycles among OUT nodes are cut with empty antecedents."
                  (json-object
                   "fact_id" (node-id node)
                   "status" (if status (vocab-string status) 'null)
+                  "label" (vocab-string (node-label node))
                   "support" (if (and link (link-support link)) (vocab-string (link-support link)) 'null)
                   "mnemonic" (json-or-null (link-mnemonic link))
                   "rule" (json-or-null (and link (link-rule-name link)))
@@ -354,5 +459,10 @@ enabled justification. Cycles among OUT nodes are cut with empty antecedents."
                       (vector)
                       (map 'vector (lambda (antecedent) (tree antecedent (cons node path)))
                            (link-antecedents link)))
+                  "out_antecedents"
+                  (if (or (null link) (member node path))
+                      (vector)
+                      (map 'vector (lambda (out-node) (tree out-node (cons node path)))
+                           (link-out-antecedents link)))
                   "alternatives" (map 'vector #'alternative-link-json others)))))
       (tree (require-node jtms id) '()))))

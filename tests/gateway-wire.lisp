@@ -328,3 +328,26 @@
       (fiveam:is (equal "source/a" (wire-path reply "args" "cluster")))
       (fiveam:is (equal "replace" (wire-path reply "args" "if_exists")))
       (fiveam:is (equal "{\"record\":\"cluster\",\"id\":\"source/a\"}" (wire-path reply "args" "jsonl"))))))
+
+(fiveam:test wave-b-query-and-rule-tools-over-http
+  (with-wire-server ()
+    ;; query & list_rules are read-only in :general mode and invisible in :catalog/:synthesize/:design
+    (let ((q-args (j "{'cluster':'nh','clauses':[{'subject':'?a','predicate':'grants-intrinsic','object':'?i'}],'include_proofs':true}")))
+      (let ((res (wire-path (call-mcp "query" q-args :mode "general") "result")))
+        (fiveam:is (eq nil (gethash "isError" res :missing)))
+        (fiveam:is (equalp q-args (wire-path res "structuredContent" "args"))))
+      (dolist (mode '("catalog" "synthesize" "design"))
+        (fiveam:is (= -32602 (wire-path (call-mcp "query" q-args :mode mode) "error" "code"))))
+      (fiveam:is (= -32602 (wire-path (call-mcp "query" (j "{'cluster':'nh'}") :mode "general") "error" "code"))))
+    ;; ask accepts clauses without pattern, and still rejects neither pattern nor clauses
+    (let ((ask-clauses (j "{'cluster':'nh','clauses':[{'subject':'?x','predicate':'p','object':'?y'}],'include_imports':true,'include_proofs':true}")))
+      (fiveam:is (eq nil (gethash "isError" (wire-path (call-mcp "ask" ask-clauses) "result") :missing))))
+    ;; define_rule & undefine_rule require X-Cartulary-Agent; list_rules is read-only
+    (let ((def-args (j "{'cluster':'nh','name':'r1','direction':'backward','importance':5,'body':{'subject':'?x','predicate':'p','object':'?y'},'head':{'subject':'?x','predicate':'q','object':'?y'}}"))
+          (del-args (j "{'cluster':'nh','name':'r1'}")))
+      (fiveam:is (eq t (gethash "isError" (wire-path (call-mcp "define_rule" def-args) "result"))))
+      (fiveam:is (eq nil (gethash "isError" (wire-path (call-mcp "define_rule" def-args :agent "author") "result") :missing)))
+      (fiveam:is (eq nil (gethash "isError" (wire-path (call-mcp "list_rules" (j "{'cluster':'nh'}")) "result") :missing)))
+      (fiveam:is (eq t (gethash "isError" (wire-path (call-mcp "undefine_rule" del-args) "result"))))
+      (fiveam:is (eq nil (gethash "isError" (wire-path (call-mcp "undefine_rule" del-args :agent "author") "result") :missing)))
+      (fiveam:is (= -32602 (wire-path (call-mcp "define_rule" def-args :mode "catalog" :agent "author") "error" "code"))))))

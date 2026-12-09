@@ -59,6 +59,9 @@
 (define-vocabulary support-type +support-types+
   :source :human :rule :derivation)
 
+(define-vocabulary rule-direction +rule-directions+
+  :backward :forward)
+
 (define-vocabulary coverage-status +coverage-statuses+
   :uncataloged :cataloged :out-of-scope)
 

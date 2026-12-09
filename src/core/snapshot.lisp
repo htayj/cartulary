@@ -10,7 +10,8 @@
       (cq-resolution . cq-resolutions)
       (alignment . alignments)
       (synthesis-profile . profiles)
-      (derivation . derivations))
+      (derivation . derivations)
+      (rule . rules))
   :test #'equal
   :documentation "Record class → snapshot slot, in canonical export order.")
 
@@ -25,7 +26,8 @@
    (cq-resolutions :initarg :cq-resolutions :initform '() :reader snapshot-cq-resolutions)
    (alignments :initarg :alignments :initform '() :reader snapshot-alignments)
    (profiles :initarg :profiles :initform '() :reader snapshot-profiles)
-   (derivations :initarg :derivations :initform '() :reader snapshot-derivations))
+   (derivations :initarg :derivations :initform '() :reader snapshot-derivations)
+   (rules :initarg :rules :initform '() :reader snapshot-rules))
   (:documentation "Every record of one cluster as loaded by LOAD-CLUSTER-SNAPSHOT."))
 
 (defun make-cluster-snapshot (&rest initargs &key cluster &allow-other-keys)

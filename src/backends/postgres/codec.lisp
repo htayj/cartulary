@@ -16,6 +16,7 @@
     (alignment "alignments")
     (synthesis-profile "synthesis_profiles")
     (derivation "derivations")
+    (rule "rules")
     (event "review_events")))
 
 (defun owner-column (class)
@@ -61,7 +62,7 @@
 (defun select-column (field)
   (let ((kind (field-kind field)) (column (field-column field)))
     (cond ((eq kind :object-ref) "object_qid, object_literal::text")
-          ((eq kind :unit-interval) (format nil "~A::float8, scale(~A)" column column))
+          ((member kind '(:unit-interval :number)) (format nil "~A::float8, scale(~A)" column column))
           ((eq kind :timestamp)
            (format nil "coalesce(~A_wire, to_json(~A) #>> '{}')" column column))
           ((equal kind '(:list :uuid)) (format nil "~A::text[]" column))
@@ -125,7 +126,7 @@
                       `(let ((text ,value))
                          (unless (eq text :null)
                            (decode-field-value ',kind (parse-json text) ,(field-wire-key field)))))
-                     ((eq kind :unit-interval)
+                     ((member kind '(:unit-interval :number))
                       `(let ((n ,value) (scale ,(funcall next))) (if (zerop scale) (round n) n)))
                      (t `(nullable-column ,value))))))
     `(progn
@@ -157,7 +158,7 @@
 
 (define-record-readers cluster entity fact justification schema-card predicate-def
                        source-anchor competency-question cq-resolution alignment
-                       synthesis-profile derivation event)
+                       synthesis-profile derivation rule event)
 
 (defparameter *layer-tables* '(source-anchor cq-resolution alignment synthesis-profile derivation))
 

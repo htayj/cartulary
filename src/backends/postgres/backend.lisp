@@ -78,7 +78,7 @@ and explicit initargs override the connection settings."
 
 (defmethod backend-reset ((backend postgres-backend))
   (with-backend (backend)
-    (pg:execute "TRUNCATE clusters, entities, facts, justifications, schema_cards, predicates,
+    (pg:execute "TRUNCATE clusters, entities, facts, justifications, schema_cards, predicates, rules,
                   source_anchors, competency_questions, cq_resolutions, alignments, synthesis_profiles,
                   derivations, review_events, entity_vectors CASCADE")))
 
@@ -167,7 +167,12 @@ and explicit initargs override the connection settings."
                              cluster-id (arg :profile-id) (if (arg :active) "true" "false")))
                 (:cluster-gate
                  (pg:execute "UPDATE clusters SET gate_status = $3 WHERE id = $1 AND id = $2"
-                             cluster-id (arg :cluster-id) (vocab-string (arg :gate-status)))))))
+                             cluster-id (arg :cluster-id) (vocab-string (arg :gate-status))))
+                (:rule-delete
+                 (unless (string= (arg :cluster-id) cluster-id)
+                   (invalid "cluster" "Rule delete for ~A inside a changeset for ~A." (arg :cluster-id) cluster-id))
+                 (pg:execute "DELETE FROM rules WHERE cluster_id = $1 AND name = $2"
+                             cluster-id (arg :name))))))
         (when (zerop count)
           (invalid "update" "~A has no matching record in cluster ~A." op cluster-id))))))
 
@@ -211,6 +216,7 @@ and explicit initargs override the connection settings."
                             "DELETE FROM entities WHERE cluster_id = $1"
                             "DELETE FROM schema_cards WHERE cluster_id = $1"
                             "DELETE FROM predicates WHERE cluster_id = $1"
+                            "DELETE FROM rules WHERE cluster_id = $1"
                             "DELETE FROM source_anchors WHERE cluster_id = $1"))
               (pg:execute stmt cluster-id)))
           (let ((row (encode-row cluster cluster-id)))

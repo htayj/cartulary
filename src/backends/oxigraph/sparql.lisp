@@ -88,7 +88,14 @@
                (arg :active)))
         (:cluster-gate
          (unless (equal (arg :cluster-id) (cluster-id cluster)) (invalid "cluster" "Gate targets another cluster."))
-         (setf (cluster-gate-status cluster) (arg :gate-status)))))))
+         (setf (cluster-gate-status cluster) (arg :gate-status)))
+        (:rule-delete
+         (unless (equal (arg :cluster-id) (cluster-id cluster))
+           (invalid "cluster" "Rule delete targets another cluster."))
+         (let ((iri (cat "urn:cartulary:rule:"
+                         (quri:url-encode (format nil "~A ~A" (arg :cluster-id) (arg :name))))))
+           (row iri 'rule)
+           (remhash iri table)))))))
 
 (defun apply-changes (cs cluster records)
   (let ((table (make-hash-table :test 'equal)) (anchor-keys (make-hash-table :test 'equal))
@@ -129,7 +136,9 @@
       (:anchor-coverage (cat "anchor:" (getf args :anchor-id)))
       (:derivation-status (cat "urn:cartulary:derivation:" (getf args :derivation-id)))
       (:profile-active (cat "urn:cartulary:synthesis-profile:" (getf args :profile-id)))
-      (:cluster-gate nil))))
+      (:cluster-gate nil)
+      (:rule-delete (cat "urn:cartulary:rule:"
+                         (quri:url-encode (format nil "~A ~A" (getf args :cluster-id) (getf args :name))))))))
 
 (defun commit-inputs (backend cs cluster)
   ;; Read only resources that could change, including every peer reifying a

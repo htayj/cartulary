@@ -187,7 +187,24 @@
                                                                  "jsonl" lab-jsonl
                                                                  "if_exists" "error"))))
               (fiveam:is (equal "lab-copy" (wire-path imported "cluster" "id")))
-              (fiveam:is (= 2 (wire-path imported "imported_counts" "entities"))))))))
+              (fiveam:is (= 2 (wire-path imported "imported_counts" "entities"))))
+            ;; Exercise Wave B tools (query, define_rule, list_rules, undefine_rule) over REST & MCP
+            (let ((defined-rule
+                    (tool "define_rule"
+                          (j "{'cluster':'lab','name':'bridge-links','direction':'backward','importance':10,
+                               'body':{'subject':'?a','predicate':'connects','object':'?b'},
+                               'head':{'subject':'?a','predicate':'linked-to','object':'?b'}}")
+                          :actor "author")))
+              (fiveam:is (equal "bridge-links" (wire-path defined-rule "rule" "name")))
+              (let ((listed (tool "list_rules" (j "{'cluster':'lab'}"))))
+                (fiveam:is (= 1 (gethash "total" listed))))
+              (let ((qres (tool "query"
+                                (j "{'cluster':'lab','clauses':[{'subject':'?x','predicate':'linked-to','object':'?y'}],'include_proofs':true}"))))
+                (fiveam:is (= 1 (gethash "total" qres)))
+                (fiveam:is (equal "lab#bridge" (wire-path qres "bindings" 0 "?x")))
+                (fiveam:is (equal "lab#port" (wire-path qres "bindings" 0 "?y"))))
+              (let ((removed (tool "undefine_rule" (j "{'cluster':'lab','name':'bridge-links'}") :actor "author")))
+                (fiveam:is (equal "bridge-links" (gethash "deleted" removed)))))))))
     (nreverse transcript)))
 
 (defun run-baseline-session (transport)
@@ -1057,6 +1074,100 @@
              (progn
                (backend-reset backend)
                (unwind-protect (run-pillar-a4-e2e backend kb)
+                 (backend-reset backend)))
+          (backend-close backend)))
+      (fiveam:skip "BACKEND is not postgres")))
+
+;;; Wave B E2E (memory + postgres): multi-triple query, declarative rules, Joshua defrule export, LTMS nogoods
+
+(defun run-wave-b-e2e (backend kb)
+  (let* ((server (gw:start-server :port 0 :backend backend :context kb))
+         (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
+    (unwind-protect
+         (flet ((tool (name args &key (actor "agent") (status 200))
+                  (e2e-tool :rest name args :actor actor :status status)))
+           (tool "create_cluster" (j "{'id':'nh-b','description':'NetHack Wave B E2E','layer_kind':'general'}"))
+           (tool "define_type"
+                 (j "{'cluster':'nh-b','type':'armor','expected_predicates':[
+                       {'slug':'grants-intrinsic','cardinality':'multi','value_kind':'entity'},
+                       {'slug':'cost','cardinality':'single','value_kind':'literal','literal_datatype':'integer'}]}"))
+           (tool "tell"
+                 (j "{'cluster':'nh-b','source_ref':'objects.c','confidence':0.85,
+                      'entities':[{'slug':'red-dsm','canonical_name':'Red DSM','type':'armor'},
+                                  {'slug':'fire-res','canonical_name':'Fire Resistance'},
+                                  {'slug':'fire-breath','canonical_name':'Fire Breath'},
+                                  {'slug':'red-dragon','canonical_name':'Red Dragon'}],
+                      'facts':[{'subject':'red-dsm','predicate':'grants-intrinsic','object':{'entity':'fire-res'}},
+                               {'subject':'red-dsm','predicate':'cost','object':{'literal':1200,'datatype':'integer'}},
+                               {'subject':'fire-res','predicate':'blocks-attack','object':{'entity':'fire-breath'}},
+                               {'subject':'red-dragon','predicate':'deals-attack','object':{'entity':'fire-breath'}}]}"))
+           ;; 1. Multi-hop query over REST & MCP
+           (let* ((q-args (j "{'cluster':'nh-b','clauses':[
+                                {'subject':'?a','predicate':'grants-intrinsic','object':'?i'},
+                                {'subject':'?i','predicate':'blocks-attack','object':'?atk'},
+                                {'subject':'?m','predicate':'deals-attack','object':'?atk'},
+                                {'subject':'?a','predicate':'cost','object':'?c'},
+                                {'filter':{'var':'?c','op':'>=','value':1000}}],
+                               'select':['?a','?m','?c'],'include_proofs':true}"))
+                  (q-rest (tool "query" q-args))
+                  (q-mcp (e2e-tool :mcp "query" q-args)))
+             (fiveam:is (= 1 (gethash "total" q-rest)))
+             (fiveam:is (equal "nh-b#red-dsm" (wire-path q-rest "bindings" 0 "?a")))
+             (fiveam:is (equal "nh-b#red-dragon" (wire-path q-rest "bindings" 0 "?m")))
+             (fiveam:is (= 1200 (wire-path q-rest "bindings" 0 "?c")))
+             (fiveam:is (= 4 (length (wire-path q-rest "bindings" 0 "_proof" "fact_ids"))))
+             (fiveam:is (string= (json-string q-rest) (json-string q-mcp))))
+           ;; 2. Define :forward rule + verify :support :rule explain() + Joshua defrule export
+           (let ((r-def (tool "define_rule"
+                              (j "{'cluster':'nh-b','name':'counters-dragon','direction':'forward','importance':10,
+                                   'body':[{'subject':'?a','predicate':'grants-intrinsic','object':'?i'},
+                                           {'subject':'?i','predicate':'blocks-attack','object':'?atk'},
+                                           {'subject':'?m','predicate':'deals-attack','object':'?atk'}],
+                                   'head':{'subject':'?a','predicate':'counters','object':'?m'}}"))))
+             (fiveam:is (= 1 (gethash "derived_fact_count" r-def)))
+             ;; Stale expected_version returns HTTP 409
+             (tool "define_rule"
+                   (j "{'cluster':'nh-b','name':'stale-r','direction':'backward','expected_version':0,
+                        'body':{'subject':'?x','predicate':'cost','object':'?y'},
+                        'head':{'subject':'?x','predicate':'price','object':'?y'}}")
+                   :status 409)
+             ;; Ask returns the forward-derived fact and explain() returns its :support :rule tree!
+             (let* ((asked (tool "ask" (j "{'cluster':'nh-b','pattern':{'subject':'red-dsm','predicate':'counters'}}")))
+                    (derived-fid (wire-path asked "facts" 0 "id"))
+                    (exp (tool "explain" (json-object "cluster" "nh-b" "fact_id" derived-fid))))
+               (fiveam:is (= 1 (gethash "total" asked)))
+               (fiveam:is (equal "rule" (wire-path exp "tree" "support")))
+               (fiveam:is (equal "counters-dragon" (wire-path exp "tree" "rule")))
+               (fiveam:is (= 3 (length (wire-path exp "tree" "antecedents")))))
+             ;; Export Joshua format contains real (defrule counters-dragon (:forward :importance 10) ...)
+             (let ((joshua (wire-request "/api/clusters/nh-b/export?format=joshua&mode=per-predicate"
+                                         :method :get :type "text/x-lisp")))
+               (fiveam:is (search "(defrule counters-dragon (:forward :importance 10)" joshua)))
+             ;; Trigger single-valued conflict & confirm LTMS nogoods in get_gaps and explain
+             (let* ((conf (tool "tell" (j "{'cluster':'nh-b','source_ref':'alt',
+                                            'facts':[{'subject':'red-dsm','predicate':'cost','object':{'literal':900,'datatype':'integer'}}]}")))
+                    (conf-fid (wire-path conf "fact_ids" 0))
+                    (gaps (tool "get_gaps" (j "{'cluster':'nh-b','kinds':['single-valued-contradiction']}")))
+                    (exp (tool "explain" (json-object "cluster" "nh-b" "fact_id" conf-fid))))
+               (fiveam:is (= 2 (length (wire-path gaps "findings" 0 "detail" "culprit_fact_ids"))))
+               (fiveam:is (= 1 (length (gethash "nogoods" exp)))))))
+      (gw:stop-server server))))
+
+(fiveam:test wave-b-query-rules-and-ltms-e2e-memory
+  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
+         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+    (unwind-protect (run-wave-b-e2e backend kb)
+      (backend-close backend))))
+
+(fiveam:test wave-b-query-rules-and-ltms-e2e-postgres
+  (if (equal (uiop:getenv "BACKEND") "postgres")
+      (let* ((backend (make-conformance-backend))
+             (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+        (backend-open backend)
+        (unwind-protect
+             (progn
+               (backend-reset backend)
+               (unwind-protect (run-wave-b-e2e backend kb)
                  (backend-reset backend)))
           (backend-close backend)))
       (fiveam:skip "BACKEND is not postgres")))

@@ -66,7 +66,17 @@
     (untell (kb cluster fact-id &key agent-id reason expected-version))
     (mutate (kb cluster &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict))
     (unjustify (kb cluster justification-id &key expected-version agent-id reason))
-    (ask (kb cluster pattern &key include-inferred include-subtypes include-retracted limit))
+    (ask (kb cluster pattern &key include-inferred include-subtypes include-retracted limit
+          clauses include-imports include-proofs do-backward-rules))
+    (ask-continuations (kb cluster goal continuation
+                        &key include-inferred include-subtypes include-imports
+                        do-backward-rules include-retracted))
+    (query (kb cluster &key clauses where select order-by limit offset count-only
+            include-inferred include-subtypes include-imports include-proofs do-backward-rules))
+    (define-rule (kb cluster name &key direction importance body head enabled description
+                  agent-id expected-version))
+    (list-rules (kb cluster &key direction enabled-only))
+    (undefine-rule (kb cluster name &key agent-id expected-version))
     (list-all (kb cluster type-slug &key include-subtypes only-incomplete))
     (explain (kb cluster fact-id))
     (get-gaps (kb cluster &key target kinds))
@@ -432,7 +442,8 @@
 
 (defparameter *expected-tools*
   '("list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate" "unjustify"
-    "ask" "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed" "import_cluster"
+    "ask" "query" "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed" "import_cluster"
+    "define_rule" "list_rules" "undefine_rule"
     "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
     "check_catalog_gate"
     "record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis"
@@ -440,8 +451,9 @@
 
 (defparameter *expected-mode-matrix*
   '((:general "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate"
-     "unjustify" "ask" "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed"
-     "import_cluster" "seed_source_anchors" "mark_anchor_out_of_scope")
+     "unjustify" "ask" "query" "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed"
+     "import_cluster" "define_rule" "list_rules" "undefine_rule"
+     "seed_source_anchors" "mark_anchor_out_of_scope")
     (:catalog "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate"
      "ask" "list_all" "get_frontier" "get_gaps" "explain"
      "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
@@ -636,7 +648,7 @@
 
 (fiveam:test twenty-two-tools-in-table-order
   (fiveam:is (equal *expected-tools* (gw::all-tool-names)))
-  (fiveam:is (= 25 (length (gw::all-tool-names)))))
+  (fiveam:is (= 29 (length (gw::all-tool-names)))))
 
 (fiveam:test mode-visibility-matrix
   (loop for (mode . names) in *expected-mode-matrix*
@@ -1250,3 +1262,77 @@ absent facts, retracted facts, multi-support & rule justifications, anchor batch
       (fiveam:is (not (find-if (lambda (f) (and (member (first f) '(:r :s :i :f :b :a))
                                                 (equal (car (last f)) "01a24a3d-4a32-7000-8000-0000000000f9")))
                                forms))))))
+
+;;; Wave B contract checks (rule record, out_antecedents, Joshua defrule export, schemas)
+
+(fiveam:test wave-b-rule-out-antecedents-export-and-schemas
+  ;; 1. rule record + justification.out_antecedents JSONL, TriG, and Joshua defrule export
+  (let* ((cid "nh-waveb")
+         (cluster (make-cluster-instance :layer-kind :general :id cid :version 2
+                                         :created-at "2026-12-09T18:00:00.000Z"))
+         (e1 (make-entity :cluster-id cid :slug "red-dsm" :canonical-name "Red DSM" :type-slug "armor"))
+         (e2 (make-entity :cluster-id cid :slug "fire-res" :canonical-name "Fire Resistance" :type-slug "intrinsic"))
+         (e3 (make-entity :cluster-id cid :slug "fire-breath" :canonical-name "Fire Breath" :type-slug "attack"))
+         (f1-id "01a24a3d-4a32-7000-8000-000000000b01")
+         (f2-id "01a24a3d-4a32-7000-8000-000000000b02")
+         (f-exc-id "01a24a3d-4a32-7000-8000-000000000b03")
+         (f1 (make-instance 'fact :id f1-id :cluster-id cid :subject (entity-qid e1)
+                                  :predicate "grants-intrinsic" :object (make-entity-object (entity-qid e2))
+                                  :source-ref "objects.c"))
+         (f2 (make-instance 'fact :id f2-id :cluster-id cid :subject (entity-qid e2)
+                                  :predicate "blocks-attack" :object (make-entity-object (entity-qid e3))
+                                  :source-ref "zap.c"))
+         (j-out (make-instance 'justification :id "01a24a3d-4a32-7000-8000-000000000b10"
+                                              :fact-id f2-id :support :rule :rule-name "default-block"
+                                              :antecedents (list f1-id)
+                                              :out-antecedents (list f-exc-id)))
+         (r-bw (make-instance 'rule :cluster-id cid :name "armor-blocks-attack"
+                                    :direction :backward :importance 10
+                                    :body (j "{'and':[{'subject':'?a','predicate':'grants-intrinsic','object':'?i'},{'subject':'?i','predicate':'blocks-attack','object':'?atk'}]}")
+                                    :head (j "{'subject':'?a','predicate':'blocks-attack','object':'?atk'}")
+                                    :enabled-p t :description "Armor blocks attacks via its intrinsic"
+                                    :created-by "author" :created-at "2026-12-09T18:00:01.000Z"))
+         (r-fw (make-instance 'rule :cluster-id cid :name "default-safe"
+                                    :direction :forward :importance 5.5d0
+                                    :body (j "{'and':[{'subject':'?a','predicate':'grants-intrinsic','object':'?i'},{'not':[{'subject':'?a','predicate':'cursed','object':{'literal':true}}]}]}")
+                                    :head (j "{'subject':'?a','predicate':'safe-armor','object':{'literal':true}}")
+                                    :enabled-p t :created-by "author" :created-at "2026-12-09T18:00:02.000Z"))
+         (snap (make-cluster-snapshot :cluster cluster :entities (list e1 e2 e3)
+                                      :facts (list f1 f2) :justifications (list j-out)
+                                      :rules (list r-bw r-fw)))
+         (jsonl (snapshot->jsonl-string snap))
+         (reread (jsonl->snapshot jsonl))
+         (auto-snap (jsonl->snapshot (snapshot->jsonl-string snap :justifications :auto)))
+         (trig (with-output-to-string (out) (snapshot->trig snap out)))
+         (joshua (with-output-to-string (out) (write-snapshot :joshua snap out :mode :per-predicate))))
+    (fiveam:is (string= (json-string (wire-form r-bw)) (json-string r-bw)))
+    (fiveam:is (string= (json-string (wire-form j-out)) (json-string j-out)))
+    (fiveam:is (= 2 (length (snapshot-rules reread))))
+    (fiveam:is (equal (list f-exc-id) (justification-out-antecedents (first (snapshot-justifications reread)))))
+    (fiveam:is (= 1 (length (snapshot-justifications auto-snap)))
+               "justifications=:auto preserves justification with out_antecedents")
+    (fiveam:is (string= jsonl (snapshot->jsonl-string reread)))
+    (fiveam:is (search "outAntecedents" trig))
+    (fiveam:is (search "armor-blocks-attack" trig))
+    ;; Joshua exporter emits real (defrule ...) forms with direction & importance!
+    (fiveam:is (search "(defrule armor-blocks-attack (:backward :importance 10)" joshua))
+    (fiveam:is (search "(defrule default-safe (:forward :importance 5.5" joshua))
+    (fiveam:is (search "[grants-intrinsic ?a ?i]" joshua))
+    (fiveam:is (plusp (length (read-all-lisp-forms joshua)))))
+  ;; 2. Changeset :rule-delete op validation
+  (let ((cs (make-changeset :cluster-id "hc" :expected-version 1)))
+    (fiveam:is (eq :rule-delete (changeset-update cs :rule-delete :cluster-id "hc" :name "my-rule")))
+    (signals-validation ("name") (changeset-update cs :rule-delete :cluster-id "hc" :name "Bad Rule")))
+  ;; 3. Wave B tool schemas (query, ask with clauses, define_rule, list_rules, undefine_rule)
+  (fiveam:is (not (gw::write-tool-p "query")))
+  (fiveam:is (not (gw::write-tool-p "list_rules")))
+  (fiveam:is (gw::write-tool-p "define_rule"))
+  (fiveam:is (gw::write-tool-p "undefine_rule"))
+  (fiveam:is (input-valid-p "query" "{'cluster':'nh','clauses':[{'subject':'?a','predicate':'grants-intrinsic','object':'?i'}],'select':['?a','?i'],'order_by':[{'var':'?a','direction':'asc'}],'limit':10,'offset':0,'include_proofs':true,'include_imports':true}"))
+  (fiveam:is (not (input-valid-p "query" "{'cluster':'nh'}")))
+  (fiveam:is (input-valid-p "ask" "{'cluster':'nh','clauses':[{'subject':'?a','predicate':'p','object':'?b'}],'include_proofs':true,'include_imports':true}"))
+  (fiveam:is (not (input-valid-p "ask" "{'cluster':'nh'}")))
+  (fiveam:is (input-valid-p "define_rule" "{'cluster':'nh','name':'r1','direction':'backward','importance':10,'body':{'subject':'?x','predicate':'p','object':'?y'},'head':{'subject':'?x','predicate':'q','object':'?y'},'expected_version':1}"))
+  (fiveam:is (not (input-valid-p "define_rule" "{'cluster':'nh','name':'r1','direction':'sideways','body':{},'head':{}}")))
+  (fiveam:is (input-valid-p "list_rules" "{'cluster':'nh','direction':'forward','enabled_only':true}"))
+  (fiveam:is (input-valid-p "undefine_rule" "{'cluster':'nh','name':'r1','expected_version':2}")))

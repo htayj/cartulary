@@ -1032,3 +1032,326 @@
                            :facts (list (list :subject "d2" :predicate "serial" :object (list :literal "SN-001"))))))
         (fiveam:is (eq :retracted (istatus kb sn-fid)))
         (fiveam:is (eq :active (istatus kb (first (getf moved :fact-ids)))))))))
+
+;;; Wave B: B1 Multi-Triple ?var Query Engine, B2 Declarative Cluster Rules, B3 Non-Monotonic & LTMS
+
+(defun nethack-wave-b-kb ()
+  "Seed a NetHack-style knowledge base with armors, intrinsics, attacks, dragons, costs, and subtypes."
+  (let ((kb (ikb)))
+    (engine:create-cluster kb :id "nh" :description "NetHack Wave B" :layer-kind :general :agent-id "cat")
+    (engine:define-type kb "nh" "item" :meta-kind :concept
+                        :expected-predicates (list (ipredicate "cost" :single :literal)
+                                                   (ipredicate "label" :single :literal)))
+    (engine:define-type kb "nh" "armor" :parent-type "item" :meta-kind :concept
+                        :expected-predicates (list (list :slug "grants-intrinsic" :cardinality :multi
+                                                         :value-kind :entity :inverse "granted-by")
+                                                   (ipredicate "ac" :single :literal)))
+    (engine:define-type kb "nh" "dragon-armor" :parent-type "armor" :meta-kind :concept
+                        :expected-predicates (list (ipredicate "ac" :single :literal)))
+    (engine:define-type kb "nh" "monster" :meta-kind :concept
+                        :expected-predicates (list (ipredicate "deals-attack" :multi :entity)
+                                                   (ipredicate "conveys-intrinsic" :multi :entity)))
+    (engine:define-type kb "nh" "intrinsic" :meta-kind :concept
+                        :expected-predicates (list (ipredicate "blocks-attack" :multi :entity)))
+    (engine:define-type kb "nh" "attack" :meta-kind :concept
+                        :expected-predicates (list (ipredicate "element" :single :literal)))
+    (tell kb "nh"
+          (list (list :subject "red-dsm" :predicate "grants-intrinsic" :object '(:entity "fire-res"))
+                (list :subject "red-dsm" :predicate "ac" :object '(:literal 9 :integer))
+                (list :subject "red-dsm" :predicate "cost" :object '(:literal 1200 :integer))
+                (list :subject "red-dsm" :predicate "label" :object '(:literal "Red Dragon Scale Mail" :string))
+                (list :subject "silver-dsm" :predicate "grants-intrinsic" :object '(:entity "reflection"))
+                (list :subject "silver-dsm" :predicate "ac" :object '(:literal 9 :integer))
+                (list :subject "silver-dsm" :predicate "cost" :object '(:literal 1500 :integer))
+                (list :subject "silver-dsm" :predicate "label" :object '(:literal "Silver Dragon Scale Mail" :string))
+                (list :subject "cloak-mr" :predicate "grants-intrinsic" :object '(:entity "magic-res"))
+                (list :subject "cloak-mr" :predicate "ac" :object '(:literal 1 :integer))
+                (list :subject "cloak-mr" :predicate "cost" :object '(:literal 60 :integer))
+                (list :subject "cloak-mr" :predicate "label" :object '(:literal "Cloak of Magic Resistance" :string))
+                (list :subject "fire-res" :predicate "blocks-attack" :object '(:entity "fire-breath"))
+                (list :subject "reflection" :predicate "blocks-attack" :object '(:entity "fire-breath"))
+                (list :subject "reflection" :predicate "blocks-attack" :object '(:entity "cold-breath"))
+                (list :subject "magic-res" :predicate "blocks-attack" :object '(:entity "disintegrate"))
+                (list :subject "red-dragon" :predicate "deals-attack" :object '(:entity "fire-breath"))
+                (list :subject "red-dragon" :predicate "conveys-intrinsic" :object '(:entity "fire-res"))
+                (list :subject "silver-dragon" :predicate "deals-attack" :object '(:entity "cold-breath"))
+                (list :subject "silver-dragon" :predicate "conveys-intrinsic" :object '(:absent))
+                (list :subject "black-dragon" :predicate "deals-attack" :object '(:entity "disintegrate")))
+          :entities (list (list :slug "red-dsm" :canonical-name "Red DSM" :type "dragon-armor")
+                          (list :slug "silver-dsm" :canonical-name "Silver DSM" :type "dragon-armor")
+                          (list :slug "cloak-mr" :canonical-name "Cloak of MR" :type "armor")
+                          (list :slug "fire-res" :canonical-name "Fire Resistance" :type "intrinsic")
+                          (list :slug "reflection" :canonical-name "Reflection" :type "intrinsic")
+                          (list :slug "magic-res" :canonical-name "Magic Resistance" :type "intrinsic")
+                          (list :slug "fire-breath" :canonical-name "Fire Breath" :type "attack")
+                          (list :slug "cold-breath" :canonical-name "Cold Breath" :type "attack")
+                          (list :slug "disintegrate" :canonical-name "Disintegration" :type "attack")
+                          (list :slug "red-dragon" :canonical-name "Red Dragon" :type "monster")
+                          (list :slug "silver-dragon" :canonical-name "Silver Dragon" :type "monster")
+                          (list :slug "black-dragon" :canonical-name "Black Dragon" :type "monster"))
+          :agent-id "cat" :source-ref "nethack-wiki" :confidence 0.9d0)
+    kb))
+
+(fiveam:test wave-b1-multi-triple-query-joins-filters-imports-and-continuations
+  (let ((kb (nethack-wave-b-kb)))
+    ;; 1. 2-hop join: ?armor grants ?intrinsic, ?intrinsic blocks ?attack (plus include_proofs)
+    (let ((res (query kb "nh"
+                      :clauses (j "[{'subject':'?armor','predicate':'grants-intrinsic','object':'?i'},
+                                    {'subject':'?i','predicate':'blocks-attack','object':'?attack'}]")
+                      :select '("?armor" "?attack")
+                      :order-by (j "[{'var':'?armor','direction':'asc'},{'var':'?attack','direction':'asc'}]")
+                      :include-proofs t)))
+      (fiveam:is (null (result-schema-errors "query" res)) "~S" (result-schema-errors "query" res))
+      (fiveam:is (= 4 (getf res :total)))
+      (fiveam:is (equal '(("nh#cloak-mr" "nh#disintegrate")
+                          ("nh#red-dsm" "nh#fire-breath")
+                          ("nh#silver-dsm" "nh#cold-breath")
+                          ("nh#silver-dsm" "nh#fire-breath"))
+                        (mapcar (lambda (row) (list (gethash "?armor" row) (gethash "?attack" row)))
+                                (getf res :bindings))))
+      (let ((proof (gethash "_proof" (first (getf res :bindings)))))
+        (fiveam:is (= 2 (length (gethash "fact_ids" proof))))
+        (fiveam:is (= 2 (length (gethash "steps" proof))))))
+    ;; 2. 3-hop join: ?armor counters ?dragon (grants-intrinsic + blocks-attack + deals-attack) via ask :clauses!
+    (let ((res (ask kb "nh" nil
+                    :clauses (j "[{'subject':'?armor','predicate':'grants-intrinsic','object':'?i'},
+                                  {'subject':'?i','predicate':'blocks-attack','object':'?atk'},
+                                  {'subject':'?dragon','predicate':'deals-attack','object':'?atk'}]")
+                    :include-proofs t)))
+      (fiveam:is (null (result-schema-errors "ask" res)) "~S" (result-schema-errors "ask" res))
+      (fiveam:is (= 4 (getf res :total)))
+      (fiveam:is (= 4 (length (getf res :bindings))))
+      (fiveam:is (plusp (length (getf res :facts)))))
+    ;; 3. Compound connectives: OR, NOT, OPTIONAL + missing/present/absent filters
+    (let ((or-res (query kb "nh"
+                         :clauses (j "[{'or':[{'subject':'?m','predicate':'deals-attack','object':'fire-breath'},
+                                              {'subject':'?m','predicate':'deals-attack','object':'cold-breath'}]}]")
+                         :order-by '("?m"))))
+      (fiveam:is (equal '("nh#red-dragon" "nh#silver-dragon")
+                        (mapcar (lambda (r) (gethash "?m" r)) (getf or-res :bindings)))))
+    (let ((not-res (query kb "nh"
+                          :clauses (j "[{'type':{'var':'?a','type':'armor','include_subtypes':true}},
+                                        {'not':[{'subject':'?a','predicate':'grants-intrinsic','object':'fire-res'}]}]")
+                          :order-by '("?a"))))
+      (fiveam:is (equal '("nh#cloak-mr" "nh#silver-dsm")
+                        (mapcar (lambda (r) (gethash "?a" r)) (getf not-res :bindings)))))
+    (let ((opt-res (query kb "nh"
+                          :clauses (j "[{'type':{'var':'?m','type':'monster'}},
+                                        {'optional':[{'subject':'?m','predicate':'conveys-intrinsic','object':'?ci'}]},
+                                        {'filter':{'var':'?ci','op':'missing'}}]")
+                          :select '("?m"))))
+      (fiveam:is (equal '("nh#black-dragon")
+                        (mapcar (lambda (r) (gethash "?m" r)) (getf opt-res :bindings)))))
+    ;; 4. Virtual predicates: type (include_subtypes nil), meta_kind, absent
+    (fiveam:is (= 1 (getf (query kb "nh" :clauses (j "[{'type':{'var':'?a','type':'armor','include_subtypes':false}}]")) :total)))
+    (fiveam:is (= 3 (getf (query kb "nh" :clauses (j "[{'type':{'var':'?a','type':'armor','include_subtypes':true}}]")) :total)))
+    (fiveam:is (= 12 (getf (query kb "nh" :clauses (j "[{'meta_kind':{'var':'?x','meta_kind':'concept'}}]") :count-only t) :total)))
+    (let ((abs-res (query kb "nh" :clauses (j "[{'absent':{'subject':'?m','predicate':'conveys-intrinsic'}}]"))))
+      (fiveam:is (equal '("nh#silver-dragon") (mapcar (lambda (r) (gethash "?m" r)) (getf abs-res :bindings)))))
+    ;; 5. Full 13 Statice/Joshua filter operators + order_by desc + limit/offset + count_only
+    (let ((num-res (query kb "nh"
+                          :clauses (j "[{'subject':'?a','predicate':'cost','object':'?c'},
+                                        {'filter':{'var':'?c','op':'>=','value':1000}},
+                                        {'filter':{'var':'?c','op':'<','value':1500}}]")
+                          :select '("?a" "?c"))))
+      (fiveam:is (equal '(("nh#red-dsm" 1200))
+                        (mapcar (lambda (r) (list (gethash "?a" r) (gethash "?c" r))) (getf num-res :bindings)))))
+    (let ((str-res (query kb "nh"
+                          :clauses (j "[{'subject':'?a','predicate':'label','object':'?l'},
+                                        {'filter':{'var':'?l','op':'contains','value':'dragon'}},
+                                        {'filter':{'var':'?l','op':'contains-exact','value':'Dragon'}},
+                                        {'filter':{'var':'?l','op':'prefix','value':'silver'}},
+                                        {'filter':{'var':'?l','op':'prefix-exact','value':'Silver'}},
+                                        {'filter':{'var':'?l','op':'!=','value':'Other'}},
+                                        {'filter':{'var':'?l','op':'present'}}]")
+                          :select '("?a"))))
+      (fiveam:is (equal '("nh#silver-dsm") (mapcar (lambda (r) (gethash "?a" r)) (getf str-res :bindings)))))
+    ;; Test <=, >, =, absent, present, missing via entity-predicate filters + pagination
+    (let ((page (query kb "nh"
+                       :clauses (j "[{'subject':'?a','predicate':'cost','object':'?c'},
+                                     {'filter':{'var':'?c','op':'>','value':50}},
+                                     {'filter':{'var':'?c','op':'<=','value':1500}}]")
+                       :order-by (j "[{'var':'?c','direction':'desc'}]")
+                       :offset 1 :limit 1)))
+      (fiveam:is (= 3 (getf page :total)))
+      (fiveam:is (equal '("nh#red-dsm") (mapcar (lambda (r) (gethash "?a" r)) (getf page :bindings)))))
+    (let ((abs-filter (query kb "nh"
+                             :clauses (j "[{'type':{'var':'?m','type':'monster'}},
+                                           {'filter':{'var':'?m','predicate':'conveys-intrinsic','op':'absent'}}]"))))
+      (fiveam:is (equal '("nh#silver-dragon") (mapcar (lambda (r) (gethash "?m" r)) (getf abs-filter :bindings)))))
+    ;; 6. Cross-cluster include_imports
+    (engine:create-cluster kb :id "nh-ext" :description "Extension" :layer-kind :general
+                              :imports '("nh") :allow-draft-imports t :agent-id "cat")
+    (tell kb "nh-ext" (list (list :subject "hero" :predicate "wears" :object '(:entity "nh#red-dsm")))
+          :entities (list (list :slug "hero" :canonical-name "Hero"))
+          :agent-id "cat" :source-ref "run")
+    (let ((no-imp (query kb "nh-ext"
+                         :clauses (j "[{'subject':'?h','predicate':'wears','object':'?a'},
+                                       {'subject':'?a','predicate':'grants-intrinsic','object':'?i'}]")))
+          (with-imp (query kb "nh-ext"
+                           :clauses (j "[{'subject':'?h','predicate':'wears','object':'?a'},
+                                         {'subject':'?a','predicate':'grants-intrinsic','object':'?i'}]")
+                           :include-imports t)))
+      (fiveam:is (= 0 (getf no-imp :total)))
+      (fiveam:is (= 1 (getf with-imp :total)))
+      (fiveam:is (string= "nh#fire-res" (gethash "?i" (first (getf with-imp :bindings))))))
+    ;; 7. Continuation-passing ask-continuations with early exit
+    (let ((visited 0)
+          (first-armor nil))
+      (block early
+        (ask-continuations kb "nh"
+                           (j "[{'subject':'?a','predicate':'grants-intrinsic','object':'?i'}]")
+                           (lambda (env proof)
+                             (declare (ignore proof))
+                             (incf visited)
+                             (setf first-armor (cdr (assoc "?a" env :test #'string=)))
+                             (return-from early))))
+      (fiveam:is (= 1 visited) "continuation early exit stops immediately after 1 match")
+      (fiveam:is (stringp first-armor)))))
+
+(fiveam:test wave-b2-declarative-backward-and-forward-rules-jtms-and-nogoods
+  (let ((kb (nethack-wave-b-kb)))
+    ;; 1. define_rule CAS check + list_rules + undefine_rule
+    (let* ((ver (engine:state-version (engine:ensure-cluster-state kb "nh")))
+           (r1 (define-rule kb "nh" "armor-blocks-attack"
+                            :direction :backward :importance 10
+                            :body (j "[{'subject':'?a','predicate':'grants-intrinsic','object':'?i'},
+                                       {'subject':'?i','predicate':'blocks-attack','object':'?atk'}]")
+                            :head (j "{'subject':'?a','predicate':'armor-blocks','object':'?atk'}")
+                            :description "Lazy backward armor-blocks-attack"
+                            :agent-id "author" :expected-version ver)))
+      (fiveam:is (null (result-schema-errors "define_rule" r1)))
+      (fiveam:is (= (1+ ver) (getf r1 :cluster-version)))
+      (fiveam:is (zerop (getf r1 :derived-fact-count)) "backward rules materialize zero facts at commit")
+      ;; Stale expected_version rejected!
+      (fiveam:is (typep (signals-condition (stale-cluster-version)
+                          (define-rule kb "nh" "other"
+                                       :direction :backward
+                                       :body (j "{'subject':'?x','predicate':'ac','object':'?y'}")
+                                       :head (j "{'subject':'?x','predicate':'has-ac','object':'?y'}")
+                                       :expected-version ver))
+                        'stale-cluster-version))
+      ;; Query invokes :backward rule lazily and returns structured backward-rule proof tree!
+      (let ((bw-q (query kb "nh"
+                         :clauses (j "[{'subject':'?a','predicate':'armor-blocks','object':'fire-breath'}]")
+                         :order-by '("?a") :include-proofs t)))
+        (fiveam:is (equal '("nh#red-dsm" "nh#silver-dsm")
+                          (mapcar (lambda (r) (gethash "?a" r)) (getf bw-q :bindings))))
+        (let* ((proof (gethash "_proof" (first (getf bw-q :bindings))))
+               (step (aref (gethash "steps" proof) 0)))
+          (fiveam:is (string= "backward-rule" (gethash "kind" step)))
+          (fiveam:is (string= "armor-blocks-attack" (gethash "rule" step)))
+          (fiveam:is (= 2 (length (gethash "antecedents" step))))
+          (fiveam:is (= 2 (length (gethash "fact_ids" proof))))))
+      ;; do_backward_rules=nil disables backward rule execution!
+      (fiveam:is (zerop (getf (query kb "nh"
+                                     :clauses (j "[{'subject':'?a','predicate':'armor-blocks','object':'fire-breath'}]")
+                                     :do-backward-rules nil)
+                              :total)))
+      ;; Single-triple ask ALSO picks up :backward rules when include_inferred & do_backward_rules are true!
+      (fiveam:is (= 2 (getf (ask kb "nh" (list :predicate "armor-blocks" :object '(:entity "fire-breath"))) :total))))
+    ;; 2. Recursive :backward rule with cycle detection (cyclic taxonomy a -> b -> c -> a!)
+    (tell kb "nh" (list (list :subject "n-a" :predicate "parent" :object '(:entity "n-b"))
+                        (list :subject "n-b" :predicate "parent" :object '(:entity "n-c"))
+                        (list :subject "n-c" :predicate "parent" :object '(:entity "n-a")))
+          :agent-id "cat" :source-ref "cycle-test")
+    (define-rule kb "nh" "ancestor-base" :direction :backward :importance 20
+                 :body (j "{'subject':'?x','predicate':'parent','object':'?y'}")
+                 :head (j "{'subject':'?x','predicate':'ancestor','object':'?y'}") :agent-id "author")
+    (define-rule kb "nh" "ancestor-rec" :direction :backward :importance 10
+                 :body (j "[{'subject':'?x','predicate':'ancestor','object':'?y'},
+                            {'subject':'?y','predicate':'parent','object':'?z'}]")
+                 :head (j "{'subject':'?x','predicate':'ancestor','object':'?z'}") :agent-id "author")
+    (let ((anc (query kb "nh"
+                      :clauses (j "[{'subject':'n-a','predicate':'ancestor','object':'?z'}]")
+                      :order-by '("?z") :include-proofs t)))
+      (fiveam:is (equal '("nh#n-a" "nh#n-b" "nh#n-c")
+                        (mapcar (lambda (r) (gethash "?z" r)) (getf anc :bindings)))
+                 "left-recursive backward rule over a 3-cycle terminates cleanly and finds all 3 reachable nodes"))
+    ;; 3. Importance-ordered chained :forward rules + :support :rule JTMS + explain + untell/unjustify cascade!
+    (define-rule kb "nh" "fwd-armor-blocks" :direction :forward :importance 20
+                 :body (j "[{'subject':'?a','predicate':'grants-intrinsic','object':'?i'},
+                            {'subject':'?i','predicate':'blocks-attack','object':'?atk'}]")
+                 :head (j "{'subject':'?a','predicate':'fwd-blocks','object':'?atk'}")
+                 :agent-id "author")
+    (let ((r-chain (define-rule kb "nh" "fwd-counters-monster" :direction :forward :importance 10
+                                :body (j "[{'subject':'?a','predicate':'fwd-blocks','object':'?atk'},
+                                           {'subject':'?m','predicate':'deals-attack','object':'?atk'}]")
+                                :head (j "{'subject':'?a','predicate':'counters-monster','object':'?m'}")
+                                :agent-id "author")))
+      (fiveam:is (= 8 (getf r-chain :derived-fact-count)) "4 fwd-blocks + 4 counters-monster derived facts"))
+    ;; Verify derived fact has real :support :rule, propagated min confidence (0.9), and multi-hop explain() tree!
+    (let* ((counters (ask kb "nh" (list :subject "red-dsm" :predicate "counters-monster")))
+           (c-fact (first (getf counters :facts)))
+           (exp (explain kb "nh" (fact-id c-fact)))
+           (tree (getf exp :tree)))
+      (fiveam:is (= 1 (getf counters :total)))
+      (fiveam:is (string= "nh#red-dragon" (object-qid (fact-object c-fact))))
+      (fiveam:is (= 0.9d0 (fact-confidence c-fact)))
+      (fiveam:is (null (result-schema-errors "explain" exp)) "~S" (result-schema-errors "explain" exp))
+      (fiveam:is (string= "rule" (gethash "support" tree)))
+      (fiveam:is (string= "fwd-counters-monster" (gethash "rule" tree)))
+      (fiveam:is (= 2 (length (gethash "antecedents" tree))))
+      ;; One antecedent is itself a :support :rule fact from fwd-armor-blocks!
+      (let ((rule-ant (find-if (lambda (n) (string= "rule" (gethash "support" n)))
+                               (coerce (gethash "antecedents" tree) 'list))))
+        (fiveam:is-true rule-ant "multi-hop explain shows nested fwd-armor-blocks rule derivation")
+        (fiveam:is (string= "fwd-armor-blocks" (gethash "rule" rule-ant)))
+        (fiveam:is (= 2 (length (gethash "antecedents" rule-ant))))))
+    ;; include_inferred=nil excludes forward-derived facts!
+    (fiveam:is (zerop (getf (ask kb "nh" (list :subject "red-dsm" :predicate "counters-monster") :include-inferred nil) :total)))
+    ;; Unjustify premise (red-dsm grants-intrinsic fire-res) -> derived facts disappear; re-tell restores them!
+    (let* ((grant-fact (first (getf (ask kb "nh" (list :subject "red-dsm" :predicate "grants-intrinsic")) :facts)))
+           (grant-just (first (gethash (fact-id grant-fact)
+                                       (engine::wm-justifications-by-fact (engine:state-wm (engine:ensure-cluster-state kb "nh"))))))
+           (unjust (unjustify kb "nh" (justification-id grant-just) :reason "testing cascade" :agent-id "auditor")))
+      (fiveam:is (eq :retracted (getf unjust :fact-status)))
+      (fiveam:is (zerop (getf (ask kb "nh" (list :subject "red-dsm" :predicate "counters-monster")) :total))
+                 "unjustify cascades cleanly to drop forward-derived facts")
+      ;; Re-tell premise -> restores both premise and forward-derived counters-monster!
+      (tell kb "nh" (list (list :subject "red-dsm" :predicate "grants-intrinsic" :object '(:entity "fire-res")))
+            :agent-id "cat" :source-ref "restored-wiki" :confidence 0.8d0)
+      (let ((restored (ask kb "nh" (list :subject "red-dsm" :predicate "counters-monster"))))
+        (fiveam:is (= 1 (getf restored :total)) "re-telling premise restores forward-derived facts")))
+    ;; 4. Non-monotonic :forward rule with :not clause + out_antecedents!
+    (tell kb "nh" (list (list :subject "tweety" :predicate "is-bird" :object '(:literal t :boolean)))
+          :agent-id "cat" :source-ref "birds")
+    (define-rule kb "nh" "birds-fly-default" :direction :forward :importance 5
+                 :body (j "[{'subject':'?x','predicate':'is-bird','object':{'literal':true}},
+                            {'not':[{'subject':'?x','predicate':'is-penguin','object':{'literal':true}}]}]")
+                 :head (j "{'subject':'?x','predicate':'can-fly','object':{'literal':true}}")
+                 :agent-id "author")
+    (fiveam:is (= 1 (getf (ask kb "nh" (list :subject "tweety" :predicate "can-fly")) :total)))
+    ;; Assert exception is-penguin -> can-fly disappears!
+    (let* ((exc-told (tell kb "nh" (list (list :subject "tweety" :predicate "is-penguin" :object '(:literal t :boolean)))
+                           :agent-id "cat" :source-ref "zoo"))
+           (exc-fid (first (getf exc-told :fact-ids))))
+      (fiveam:is (zerop (getf (ask kb "nh" (list :subject "tweety" :predicate "can-fly")) :total)))
+      ;; Untell exception -> can-fly comes back AND explain() records exc-fid in out_antecedents!
+      (untell kb "nh" exc-fid :reason "actually a canary" :agent-id "cat")
+      (let* ((fly-res (ask kb "nh" (list :subject "tweety" :predicate "can-fly")))
+             (fly-fact (first (getf fly-res :facts)))
+             (fly-exp (explain kb "nh" (fact-id fly-fact)))
+             (outs (gethash "out_antecedents" (getf fly-exp :tree))))
+        (fiveam:is (= 1 (getf fly-res :total)))
+        (fiveam:is (= 1 (length outs)))
+        (fiveam:is (string= exc-fid (gethash "fact_id" (aref outs 0))))))
+    ;; 5. list_rules + undefine_rule + LTMS nogoods in get_gaps & explain
+    (let ((listed (list-rules kb "nh" :direction :forward)))
+      (fiveam:is (null (result-schema-errors "list_rules" listed)))
+      (fiveam:is (= 3 (getf listed :total))))
+    (let ((del (undefine-rule kb "nh" "fwd-counters-monster" :agent-id "author")))
+      (fiveam:is (null (result-schema-errors "undefine_rule" del)))
+      (fiveam:is (string= "fwd-counters-monster" (getf del :deleted)))
+      (fiveam:is (zerop (getf (ask kb "nh" (list :subject "red-dsm" :predicate "counters-monster")) :total))))
+    ;; Trigger single-valued conflict on red-dsm cost and verify LTMS nogood surfaces in get_gaps & explain!
+    (let* ((c-told (tell kb "nh" (list (list :subject "red-dsm" :predicate "cost" :object '(:literal 999 :integer)))
+                         :agent-id "cat" :source-ref "alt-guide"))
+           (c-fid (first (getf c-told :fact-ids)))
+           (gaps (get-gaps kb "nh" :kinds '("single-valued-contradiction")))
+           (detail (finding-detail (first (getf gaps :findings))))
+           (exp (explain kb "nh" c-fid)))
+      (fiveam:is (= 2 (length (gethash "culprit_fact_ids" detail))))
+      (fiveam:is (search "Nogood" (gethash "nogood_summary" detail)))
+      (fiveam:is (null (result-schema-errors "explain" exp)))
+      (fiveam:is (= 1 (length (getf exp :nogoods)))))))

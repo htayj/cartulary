@@ -25,8 +25,10 @@
   (apply #'unjustify kb (find-cluster kb cluster) justification-id arguments))
 
 (defmethod ask ((kb knowledge-base) (cluster string) pattern
-                &rest arguments &key include-inferred include-subtypes include-retracted limit)
-  (declare (ignore include-inferred include-subtypes include-retracted limit))
+                &rest arguments &key include-inferred include-subtypes include-retracted limit
+                                     clauses include-imports include-proofs do-backward-rules)
+  (declare (ignore include-inferred include-subtypes include-retracted limit
+                   clauses include-imports include-proofs do-backward-rules))
   (apply #'ask kb (find-cluster kb cluster) pattern arguments))
 
 (defmethod list-all ((kb knowledge-base) (cluster string) type-slug &rest arguments &key include-subtypes only-incomplete)
@@ -312,6 +314,7 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
       (dolist (update (cartulary.jtms:status-updates jtms :retracted-at now))
         (let ((id (getf update :fact-id)))
           (when (and (eq (getf update :status) :active)
+                     (wm-persisted-fact-p wm id)
                      (not (nth-value 1 (gethash id restored-status)))
                      (not (member id retracted-fact-ids :test #'string=))
                      (not (member id disputed :test #'string=)))
@@ -417,11 +420,14 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
          (fact (or (wm-fact wm fact-id)
                    (error 'fact-not-found :id fact-id
                                           :message (format nil "Fact ~A is not in ~A." fact-id (cluster-id cluster))))))
+    (when (wm-derived-fact-p wm fact-id)
+      (invalid "fact_id" "Fact ~A is derived by a forward rule; retract one of its premise antecedents instead." fact-id))
     (when (eq (fact-status fact) :retracted)
       (invalid "fact_id" "Fact ~A is already retracted." fact-id))
     (let* ((now (now-timestamp))
            (cascaded (sort (copy-list (cartulary.jtms:retract-node jtms fact-id)) #'string<))
-           (updates (cartulary.jtms:status-updates jtms :retracted-at now))
+           (updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id)))
+                                   (cartulary.jtms:status-updates jtms :retracted-at now)))
            (out-ids (loop for update in updates
                           when (member (getf update :status) '(:retracted :blocked))
                             collect (getf update :fact-id)))
@@ -482,13 +488,14 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
     (when untell-specs
       (dolist (spec untell-specs)
         (cartulary.jtms:retract-node jtms (untell-spec-fact-id spec)))
-      (setf retract-updates (cartulary.jtms:status-updates jtms :retracted-at now)
-            out-ids (loop for update in retract-updates
-                          when (member (getf update :status) '(:retracted :blocked))
-                            collect (getf update :fact-id))
-            cascaded (sort (set-difference (copy-list out-ids) direct-retracted :test #'string=) #'string<))
-      (dolist (update retract-updates)
-        (apply #'changeset-update changeset :fact-status update)))
+      (let ((all-updates (cartulary.jtms:status-updates jtms :retracted-at now)))
+        (setf retract-updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id))) all-updates)
+              out-ids (loop for update in all-updates
+                            when (member (getf update :status) '(:retracted :blocked))
+                              collect (getf update :fact-id))
+              cascaded (sort (set-difference (copy-list out-ids) direct-retracted :test #'string=) #'string<))
+        (dolist (update retract-updates)
+          (apply #'changeset-update changeset :fact-status update))))
     (multiple-value-bind (created defined) (plan-entities changeset state specs assertions agent-id now)
       (let* ((updated (sort (remove-if (lambda (qid) (member qid created :test #'string=))
                                        (mapcar #'entity-qid defined))
@@ -578,8 +585,9 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
                            (gethash "disabled_at" copy) now)
                      copy)))
       (cartulary.jtms:disable-justification jtms justification-id)
-      (let* ((updates (cartulary.jtms:status-updates jtms :retracted-at now))
-             (out-ids (sort (loop for update in updates
+      (let* ((all-updates (cartulary.jtms:status-updates jtms :retracted-at now))
+             (updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id))) all-updates))
+             (out-ids (sort (loop for update in all-updates
                                   when (member (getf update :status) '(:retracted :blocked))
                                     collect (getf update :fact-id))
                             #'string<))
@@ -707,44 +715,175 @@ and against each other."
                       (push (make-inferred-inverse-fact source inv-pred) inferred))))))
             inferred))))))
 
+(defun collect-backward-pattern-facts (wm cluster-id subject predicate object subject-type
+                                       &key (include-subtypes t) (include-imports nil))
+  "Synthesize derived FACT records from enabled :backward rules matching a single-triple ASK pattern.
+Returns (values facts proof-table)."
+  (when (zerop (hash-table-count (wm-backward-rules-by-predicate wm)))
+    (return-from collect-backward-pattern-facts (values nil nil)))
+  (let* ((ctx (make-query-context wm
+                                  :include-inferred t
+                                  :include-subtypes include-subtypes
+                                  :include-imports include-imports
+                                  :do-backward-rules t
+                                  :collect-proofs t))
+         (subj-term (or subject '(:var "?_s")))
+         (pred-term (or predicate '(:var "?_p")))
+         (obj-term (cond ((null object) '(:var "?_o"))
+                         ((entity-object-p object) (list :entity-const (object-qid object)))
+                         ((absent-object-p object) (list :absent-const))
+                         (t (list :literal-const (object-literal-value object)))))
+         (seen (make-hash-table :test 'equal))
+         (facts '())
+         (proofs (make-hash-table :test 'equal)))
+    (eval-backward-rules
+     ctx subj-term pred-term obj-term subject-type '() '()
+     (lambda (new-env new-proof derived-triple)
+       (declare (ignore new-env))
+       (destructuring-bind (hs hp ho-ref) derived-triple
+         (let* ((okey (object-ref-key ho-ref))
+                (tkey (list hs hp okey)))
+           (unless (or (gethash tkey seen)
+                       (some (lambda (f) (string= okey (fact-object-key f)))
+                             (wm-facts-about wm hs hp)))
+             (setf (gethash tkey seen) t)
+             (let* ((rule-name (if (and new-proof (eq (first (first new-proof)) :backward-rule))
+                                   (second (first new-proof))
+                                   "backward-rule"))
+                    (fid (make-uuid-v5 (format nil "backward:~A:~A:~A:~A" cluster-id hs hp okey)))
+                    (fact (make-instance 'fact
+                                         :id fid
+                                         :cluster-id cluster-id
+                                         :subject hs
+                                         :predicate hp
+                                         :object ho-ref
+                                         :status :active
+                                         :asserted-by (format nil "rule:~A" rule-name)
+                                         :source-ref (format nil "rule:~A" rule-name)
+                                         :confidence 1)))
+               (push fact facts)
+               (setf (gethash fid proofs) (proof->json new-proof))))))))
+    (values facts proofs)))
+
 (defmethod ask ((kb knowledge-base) (cluster cluster) pattern
-                &key (include-inferred t) (include-subtypes t) include-retracted limit)
+                &key (include-inferred t) (include-subtypes t) include-retracted limit
+                     clauses include-imports include-proofs (do-backward-rules t))
   (when limit
     (unless (and (integerp limit) (plusp limit))
       (invalid "limit" "~S is not a positive integer." limit)))
+  ;; Multi-triple ?var query path when CLAUSES is supplied to ask
+  (when clauses
+    (let* ((cluster-id (cluster-id cluster))
+           (compiled (parse-clause-list clauses cluster-id))
+           (goal (if (= 1 (length compiled)) (first compiled) (list :and compiled)))
+           (select-vars (collect-clause-vars goal)))
+      (with-read-state (state kb cluster)
+        (let* ((wm (state-wm state))
+               (ctx (make-query-context wm
+                                        :include-inferred include-inferred
+                                        :include-subtypes include-subtypes
+                                        :include-imports include-imports
+                                        :include-retracted include-retracted
+                                        :do-backward-rules do-backward-rules
+                                        :collect-proofs t))
+               (seen-rows (make-hash-table :test 'equal))
+               (rows '())
+               (fact-table (make-hash-table :test 'equal)))
+          (eval-clause ctx goal '() '()
+                       (lambda (env proof)
+                         (let* ((projected (project-env-json env select-vars))
+                                (key (json-string projected)))
+                           (proof-collect-facts proof fact-table)
+                           (unless (gethash key seen-rows)
+                             (setf (gethash key seen-rows) t)
+                             (push (list env key proof projected) rows)))))
+          (let* ((sorted (sort rows (lambda (a b) (string< (second a) (second b)))))
+                 (total (length sorted))
+                 (sliced (if (and limit (< limit total)) (subseq sorted 0 limit) sorted))
+                 (bindings (mapcar (lambda (r)
+                                     (let ((obj (fourth r)))
+                                       (when include-proofs
+                                         (setf (gethash "_proof" obj) (proof->json (third r))))
+                                       obj))
+                                   sliced))
+                 (facts (sort (alexandria:hash-table-values fact-table)
+                              (lambda (a b)
+                                (or (string< (fact-subject a) (fact-subject b))
+                                    (and (string= (fact-subject a) (fact-subject b))
+                                         (string< (fact-id a) (fact-id b))))))))
+            (return-from ask
+              (list :facts facts
+                    :bindings bindings
+                    :total total)))))))
+  ;; Classic single-triple ask path (100% backwards-compatible, now supporting backward rules, imports, proofs)
   (with-read-state (state kb cluster)
-    (let ((wm (state-wm state))
-          (pattern (parse-pattern pattern (cluster-id cluster))))
+    (let* ((wm (state-wm state))
+           (wms (if include-imports (cons wm (wm-imported-indexes wm)) (list wm)))
+           (pattern (parse-pattern pattern (cluster-id cluster))))
       (destructuring-bind (&key subject predicate object subject-type) pattern
         (let* ((types (and subject-type
-                           (if include-subtypes (wm-type-descendants wm subject-type) (list subject-type))))
+                           (if include-subtypes
+                               (remove-duplicates
+                                (loop for w in wms append (wm-type-descendants w subject-type))
+                                :test #'string=)
+                               (list subject-type))))
                (object-key (and object (object-ref-key object)))
-               (facts '()))
-          (flet ((matches-p (fact)
-                   (and (or (null subject) (string= subject (fact-subject fact)))
-                        (or (null predicate) (string= predicate (fact-predicate fact)))
-                        (or (null object-key) (string= object-key (fact-object-key fact)))
-                        (or (null types)
-                            (let ((entity (wm-entity wm (fact-subject fact))))
-                              (and entity (member (entity-type-slug entity) types :test #'equal))))
-                        (or include-inferred (not (inferred-fact-p wm fact))))))
-            (dolist (fact (live-pattern-candidates wm subject predicate object))
-              (when (matches-p fact)
-                (push fact facts)))
-            (when include-inferred
-              (dolist (fact (collect-inferred-inverse-facts wm subject predicate object types))
-                (push fact facts)))
-            (dolist (fact (wm-non-live-facts wm))
-              (when (and (or include-retracted (not (eq (fact-status fact) :retracted)))
-                         (matches-p fact))
-                (push fact facts))))
+               (facts '())
+               (seen-ids (make-hash-table :test 'equal))
+               (proofs (when include-proofs (make-hash-table :test 'equal))))
+          (flet ((entity-in-wms (qid)
+                   (or (wm-entity wm qid)
+                       (loop for w in (rest wms) for e = (gethash qid (wm-entities w)) when e return e)))
+                 (note-fact (fact)
+                   (unless (gethash (fact-id fact) seen-ids)
+                     (setf (gethash (fact-id fact) seen-ids) t)
+                     (push fact facts))))
+            (flet ((matches-p (w fact)
+                     (and (or (null subject) (string= subject (fact-subject fact)))
+                          (or (null predicate) (string= predicate (fact-predicate fact)))
+                          (or (null object-key) (string= object-key (fact-object-key fact)))
+                          (or (null types)
+                              (let ((entity (entity-in-wms (fact-subject fact))))
+                                (and entity (member (entity-type-slug entity) types :test #'equal))))
+                          (or include-inferred (not (inferred-fact-p w fact))))))
+              (dolist (w wms)
+                (dolist (fact (live-pattern-candidates w subject predicate object))
+                  (when (matches-p w fact)
+                    (note-fact fact)
+                    (when proofs
+                      (setf (gethash (fact-id fact) proofs)
+                            (proof->json (list (list :fact fact)))))))
+                (when include-inferred
+                  (dolist (fact (collect-inferred-inverse-facts w subject predicate object types))
+                    (note-fact fact)
+                    (when proofs
+                      (setf (gethash (fact-id fact) proofs)
+                            (json-object "fact_ids" (vector (fact-id fact))
+                                         "steps" (vector (json-object "kind" "inverse"
+                                                                      "fact_id" (fact-id fact)
+                                                                      "rule" "inverse-predicate")))))))
+                (dolist (fact (wm-non-live-facts w))
+                  (when (and (or include-retracted (not (eq (fact-status fact) :retracted)))
+                             (matches-p w fact))
+                    (note-fact fact)))))
+            (when (and include-inferred do-backward-rules)
+              (multiple-value-bind (bw-facts bw-proofs)
+                  (collect-backward-pattern-facts wm (cluster-id cluster) subject predicate object subject-type
+                                                  :include-subtypes include-subtypes
+                                                  :include-imports include-imports)
+                (dolist (bf bw-facts)
+                  (note-fact bf)
+                  (when (and proofs bw-proofs)
+                    (setf (gethash (fact-id bf) proofs) (gethash (fact-id bf) bw-proofs)))))))
           (let* ((sorted (sort facts (lambda (a b)
                                        (or (string< (fact-subject a) (fact-subject b))
                                            (and (string= (fact-subject a) (fact-subject b))
                                                 (string< (fact-id a) (fact-id b)))))))
-                 (total (length sorted)))
-            (list :facts (if (and limit (< limit total)) (subseq sorted 0 limit) sorted)
-                  :total total)))))))
+                 (total (length sorted))
+                 (sliced (if (and limit (< limit total)) (subseq sorted 0 limit) sorted)))
+            (if include-proofs
+                (list :facts sliced :total total :proofs proofs)
+                (list :facts sliced :total total))))))))
 
 ;;; list-all
 
@@ -786,10 +925,17 @@ and against each other."
 (defmethod explain ((kb knowledge-base) (cluster cluster) fact-id)
   (with-read-state (state kb cluster)
     (let* ((wm (state-wm state))
+           (jtms (state-jtms state))
            (fid (check-uuid fact-id :field "fact_id"))
            (fact (wm-fact wm fid)))
       (if fact
-          (list :fact fact :tree (cartulary.jtms:explain-tree (state-jtms state) fid))
+          (let ((nogoods (fact-nogoods wm jtms fid)))
+            (if nogoods
+                (list :fact fact
+                      :tree (cartulary.jtms:explain-tree jtms fid)
+                      :nogoods nogoods)
+                (list :fact fact
+                      :tree (cartulary.jtms:explain-tree jtms fid))))
           (multiple-value-bind (inv-fact source-fact) (find-inferred-inverse-fact wm fid)
             (unless inv-fact
               (error 'fact-not-found :id fid
@@ -798,11 +944,13 @@ and against each other."
                   :tree (json-object
                          "fact_id" (fact-id inv-fact)
                          "status" (vocab-string (fact-status inv-fact))
+                         "label" "in"
                          "support" "rule"
                          "mnemonic" "inverse-predicate"
                          "rule" "inverse-predicate"
                          "source" (or (fact-source-ref inv-fact) 'null)
-                         "antecedents" (vector (cartulary.jtms:explain-tree (state-jtms state) (fact-id source-fact)))
+                         "antecedents" (vector (cartulary.jtms:explain-tree jtms (fact-id source-fact)))
+                         "out_antecedents" (vector)
                          "alternatives" (vector))))))))
 
 ;;; get-gaps / get-frontier

@@ -268,3 +268,117 @@
         (fiveam:is (null went-out))
         (fiveam:is (in-p reloaded 1))
         (fiveam:is (in-p reloaded 2))))))
+
+;;; Wave B3: Non-monotonic OUT-list JTMS & Clausal LTMS tests
+
+(fiveam:test non-monotonic-out-list-default-retraction-and-reactivation
+  ;; Default rule: tweety can-fly (3) <- is-bird (1), NOT is-penguin (2).
+  (let* ((f-bird (jfact 1 :source-ref "field-guide"))
+         (f-peng (jfact 2 :source-ref "zoo-note"))
+         (f-fly  (jfact 3))
+         (j-bird (make-instance 'justification :id (fid 9101) :fact-id (fid 1) :support :source))
+         ;; Exception f-peng initially disabled / OUT
+         (j-peng (make-instance 'justification :id (fid 9102) :fact-id (fid 2) :support :source
+                                               :detail (json-object "disabled" t)))
+         (j-fly  (make-instance 'justification :id (fid 9103) :fact-id (fid 3) :support :rule
+                                               :rule-name "default-birds-fly"
+                                               :antecedents (list (fid 1))
+                                               :out-antecedents (list (fid 2))))
+         (tms (jbuild (list f-bird f-peng f-fly) (list j-bird j-peng j-fly))))
+    ;; Initially: bird is IN, penguin is OUT -> default can-fly is IN!
+    (fiveam:is-true (cartulary.jtms:jtms-has-out-antecedents-p tms))
+    (fiveam:is (in-p tms 1))
+    (fiveam:is (not (in-p tms 2)))
+    (fiveam:is (in-p tms 3))
+    ;; explain-tree surfaces out_antecedents and matches tool schema!
+    (let* ((tree (cartulary.jtms:explain-tree tms (fid 3)))
+           (outs (gethash "out_antecedents" tree)))
+      (fiveam:is (string= "in" (gethash "label" tree)))
+      (fiveam:is (= 1 (length outs)))
+      (fiveam:is (string= (fid 2) (gethash "fact_id" (aref outs 0))))
+      (fiveam:is (string= "out" (gethash "label" (aref outs 0))))
+      (let ((output (json-object "fact" (wire-form f-fly) "tree" tree)))
+        (fiveam:is (null (instance-errors output (gw::tool-output-schema (gw::find-tool "explain")))))))
+    ;; Now assert exception (is-penguin becomes IN) -> default can-fly drops OUT!
+    (let ((j-peng-live (make-instance 'justification :id (fid 9104) :fact-id (fid 2) :support :source)))
+      (cartulary.jtms:add-justification-record tms j-peng-live)
+      (multiple-value-bind (went-in went-out) (cartulary.jtms:relabel tms)
+        (fiveam:is (equal (list (fid 2)) went-in))
+        (fiveam:is (equal (list (fid 3)) went-out))
+        (fiveam:is (in-p tms 2))
+        (fiveam:is (not (in-p tms 3))))
+      ;; Unjustify the exception -> default can-fly automatically RE-ACTIVATES (OUT -> IN)!
+      (multiple-value-bind (fact-id went-out went-in) (cartulary.jtms:disable-justification tms (fid 9104))
+        (fiveam:is (string= (fid 2) fact-id))
+        (fiveam:is (equal (list (fid 2)) went-out))
+        (fiveam:is (equal (list (fid 3)) went-in))
+        (fiveam:is (not (in-p tms 2)))
+        (fiveam:is (in-p tms 3))))
+    ;; Re-add exception and retract-node it -> default can-fly comes back IN again!
+    (cartulary.jtms:add-justification tms (fid 2) '() :support :source)
+    (cartulary.jtms:relabel tms)
+    (fiveam:is (not (in-p tms 3)))
+    (cartulary.jtms:retract-node tms (fid 2))
+    (fiveam:is (in-p tms 3))))
+
+(fiveam:test well-founded-odd-negative-cycles-yield-unknown
+  ;; 1-cycle: A <- NOT A; 3-cycle: B <- NOT C, C <- NOT D, D <- NOT B; Stratified: E <- NOT F (F is OUT)
+  (let* ((facts (loop for n from 1 to 6 collect (jfact n)))
+         (justs (list (make-instance 'justification :id (fid 9201) :fact-id (fid 1) :support :rule
+                                                    :out-antecedents (list (fid 1)))
+                      (make-instance 'justification :id (fid 9202) :fact-id (fid 2) :support :rule
+                                                    :out-antecedents (list (fid 3)))
+                      (make-instance 'justification :id (fid 9203) :fact-id (fid 3) :support :rule
+                                                    :out-antecedents (list (fid 4)))
+                      (make-instance 'justification :id (fid 9204) :fact-id (fid 4) :support :rule
+                                                    :out-antecedents (list (fid 2)))
+                      (make-instance 'justification :id (fid 9205) :fact-id (fid 5) :support :rule
+                                                    :out-antecedents (list (fid 6)))
+                      (make-instance 'justification :id (fid 9206) :fact-id (fid 6) :support :source
+                                                    :detail (json-object "disabled" t))))
+         (tms (jbuild facts justs)))
+    (dolist (n '(1 2 3 4))
+      (fiveam:is (not (in-p tms n)))
+      (fiveam:is-true (cartulary.jtms:node-unknown-p tms (fid n)))
+      (fiveam:is (string= "unknown" (gethash "label" (cartulary.jtms:explain-tree tms (fid n))))))
+    (fiveam:is (equal (mapcar #'fid '(1 2 3 4)) (cartulary.jtms:unknown-node-ids tms)))
+    (fiveam:is (in-p tms 5) "stratified negation outside the odd cycle stays :in")
+    (fiveam:is (not (in-p tms 6)))
+    (fiveam:is (not (cartulary.jtms:node-unknown-p tms (fid 6))))))
+
+(fiveam:test clausal-ltms-unit-propagation-one-of-and-nogoods
+  ;; 1. Unit propagation & one-of choice clause
+  (let ((ltms (cartulary.ltms:make-ltms)))
+    (cartulary.ltms:add-one-of ltms '("color-red" "color-green" "color-blue") :mnemonic "node-color")
+    (cartulary.ltms:assert-false ltms "color-red" :premise t)
+    (cartulary.ltms:assert-false ltms "color-blue" :premise t)
+    (multiple-value-bind (contradictions nogoods) (cartulary.ltms:propagate ltms)
+      (fiveam:is (null contradictions))
+      (fiveam:is (null nogoods))
+      (fiveam:is (eq :false (cartulary.ltms:node-truth ltms "color-red")))
+      (fiveam:is (eq :false (cartulary.ltms:node-truth ltms "color-blue")))
+      (fiveam:is (eq :true (cartulary.ltms:node-truth ltms "color-green"))
+                 "unit propagation forces the last remaining one-of choice to :true")))
+  ;; 2. Multi-hop derivation leading to contradiction -> nogood & root culprit premises!
+  (let ((ltms (cartulary.ltms:make-ltms)))
+    (cartulary.ltms:assert-true ltms "p1" :premise t)
+    (cartulary.ltms:assert-true ltms "p2" :premise t)
+    (cartulary.ltms:assert-true ltms "p3" :premise t)
+    (cartulary.ltms:add-implication ltms '("p1") "d1" :rule-name "r-a")
+    (cartulary.ltms:add-implication ltms '("p2") "d2" :rule-name "r-b")
+    (cartulary.ltms:add-at-most-one ltms '("d1" "d2") :mnemonic "single-valued:x:year")
+    (multiple-value-bind (contradictions nogoods) (cartulary.ltms:propagate ltms)
+      (fiveam:is (= 1 (length contradictions)))
+      (fiveam:is (= 1 (length nogoods)))
+      (fiveam:is (equal '("p1" "p2") (cartulary.ltms:contradiction-culprits (first contradictions)))
+                 "culprits trace back through derived d1/d2 to root premises p1 and p2, excluding unrelated p3")
+      (fiveam:is-true (cartulary.ltms:ltms-clause-nogood-p (first nogoods)))
+      (fiveam:is (search "p1" (cartulary.ltms:contradiction-summary (first contradictions))))))
+  ;; 3. Direct truth conflict marks node :contradictory
+  (let ((ltms (cartulary.ltms:make-ltms)))
+    (cartulary.ltms:assert-true ltms "x" :premise t)
+    (cartulary.ltms:assert-false ltms "x" :premise t)
+    (multiple-value-bind (contradictions nogoods) (cartulary.ltms:propagate ltms)
+      (declare (ignore nogoods))
+      (fiveam:is (= 1 (length contradictions)))
+      (fiveam:is (eq :contradictory (cartulary.ltms:node-truth ltms "x"))))))

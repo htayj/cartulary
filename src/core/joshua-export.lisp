@@ -119,6 +119,128 @@
       (t
        (joshua-lisp-string (json-string val) encoding)))))
 
+(defun joshua-var-token-p (value)
+  (and (stringp value) (>= (length value) 2) (char= (char value 0) #\?)))
+
+(defun joshua-rule-term (value cid encoding)
+  (cond
+    ((or (null value) (equal value "_")) "?_")
+    ((joshua-var-token-p value)
+     (concatenate 'string "?" (joshua-sanitize-symbol (subseq value 1) "v")))
+    ((hash-table-p value)
+     (cond ((nth-value 1 (gethash "entity" value))
+            (joshua-entity-symbol (gethash "entity" value) cid))
+           ((nth-value 1 (gethash "literal" value))
+            (let ((val (gethash "literal" value))
+                  (dt (alexandria:when-let ((d (gethash "datatype" value)))
+                        (ignore-errors (parse-vocab 'literal-datatype d)))))
+              (joshua-format-literal-object (list :literal val dt) encoding)))
+           ((eq t (gethash "absent" value)) "ABSENT")
+           (t (joshua-lisp-string (json-string value) encoding))))
+    ((stringp value)
+     (if (or (valid-qid-p value) (valid-slug-p value))
+         (joshua-entity-symbol value cid)
+         (joshua-lisp-string value encoding)))
+    ((integerp value) (format nil "~D" value))
+    ((realp value) (statice-single-float-literal value))
+    ((eq value t) "T")
+    (t (joshua-lisp-string (json-string value) encoding))))
+
+(defun joshua-collect-rule-predicates (node table)
+  "Register predicate slugs mentioned in rule AST NODE into TABLE."
+  (cond
+    ((or (vectorp node) (listp node))
+     (unless (stringp node)
+       (map nil (lambda (item) (joshua-collect-rule-predicates item table)) node)))
+    ((hash-table-p node)
+     (let ((pred (gethash "predicate" node)))
+       (when (and (stringp pred) (not (joshua-var-token-p pred)) (not (string= pred "_"))
+                  (valid-slug-p pred))
+         (setf (gethash pred table) t)))
+     (dolist (k '("and" "or" "not" "optional"))
+       (alexandria:when-let ((sub (gethash k node)))
+         (joshua-collect-rule-predicates sub table))))))
+
+(defun joshua-format-rule-clause (clause cid encoding)
+  "Render a declarative Cartulary rule clause AST as a Joshua bracketed predication form."
+  (cond
+    ((or (and (vectorp clause) (not (stringp clause))) (consp clause))
+     (let ((items (map 'list (lambda (c) (joshua-format-rule-clause c cid encoding)) clause)))
+       (if (= 1 (length items))
+           (first items)
+           (format nil "[and ~{~A~^ ~}]" items))))
+    ((hash-table-p clause)
+     (cond
+       ((nth-value 1 (gethash "and" clause))
+        (let ((items (map 'list (lambda (c) (joshua-format-rule-clause c cid encoding))
+                          (gethash "and" clause))))
+          (if (= 1 (length items)) (first items) (format nil "[and ~{~A~^ ~}]" items))))
+       ((nth-value 1 (gethash "or" clause))
+        (format nil "[or ~{~A~^ ~}]"
+                (map 'list (lambda (c) (joshua-format-rule-clause c cid encoding))
+                     (gethash "or" clause))))
+       ((nth-value 1 (gethash "not" clause))
+        (format nil "[not ~A]" (joshua-format-rule-clause (gethash "not" clause) cid encoding)))
+       ((nth-value 1 (gethash "optional" clause))
+        (format nil "[optional ~A]" (joshua-format-rule-clause (gethash "optional" clause) cid encoding)))
+       ((nth-value 1 (gethash "type" clause))
+        (let ((spec (gethash "type" clause)))
+          (format nil "[nh-entity ~A ~A ?_]"
+                  (joshua-rule-term (and (hash-table-p spec) (gethash "var" spec)) cid encoding)
+                  (joshua-sanitize-symbol (and (hash-table-p spec) (gethash "type" spec)) "general"))))
+       ((nth-value 1 (gethash "meta_kind" clause))
+        (let ((spec (gethash "meta_kind" clause)))
+          (format nil "[nh-entity ~A ~A ?_]"
+                  (joshua-rule-term (and (hash-table-p spec) (gethash "var" spec)) cid encoding)
+                  (joshua-sanitize-symbol (and (hash-table-p spec) (gethash "meta_kind" spec)) "general"))))
+       ((nth-value 1 (gethash "absent" clause))
+        (let ((spec (gethash "absent" clause)))
+          (format nil "[absent-fact ~A ~A]"
+                  (joshua-rule-term (and (hash-table-p spec) (gethash "subject" spec)) cid encoding)
+                  (joshua-sanitize-symbol (and (hash-table-p spec) (gethash "predicate" spec)) "pred"))))
+       ((nth-value 1 (gethash "filter" clause))
+        (let* ((spec (gethash "filter" clause))
+               (var (joshua-rule-term (and (hash-table-p spec) (gethash "var" spec)) cid encoding))
+               (op (or (and (hash-table-p spec) (gethash "op" spec)) "="))
+               (val (and (hash-table-p spec) (gethash "value" spec))))
+          (format nil "(~A ~A ~A)" (joshua-sanitize-symbol op "filter") var
+                  (joshua-rule-term val cid encoding))))
+       (t
+        (let ((subj (joshua-rule-term (gethash "subject" clause) cid encoding))
+              (pred-raw (gethash "predicate" clause))
+              (obj (joshua-rule-term (gethash "object" clause) cid encoding)))
+          (format nil "[~A ~A ~A]"
+                  (if (joshua-var-token-p pred-raw)
+                      (joshua-rule-term pred-raw cid encoding)
+                      (joshua-sanitize-symbol pred-raw "pred"))
+                  subj obj)))))
+    (t (joshua-rule-term clause cid encoding))))
+
+(defun write-joshua-rules (rules cid encoding stream)
+  (let ((sorted (stable-sort (copy-list (remove-if-not #'rule-enabled-p rules))
+                             (lambda (a b)
+                               (or (> (rule-importance a) (rule-importance b))
+                                   (and (= (rule-importance a) (rule-importance b))
+                                        (string< (rule-name a) (rule-name b))))))))
+    (dolist (rule sorted)
+      (when (rule-description rule)
+        (format stream ";;; ~A~%" (encode-export-string (rule-description rule) encoding :strip-controls t)))
+      (let* ((rname (joshua-sanitize-symbol (rule-name rule) "rule"))
+             (dir (vocab-string (rule-direction rule)))
+             (imp (rule-importance rule))
+             (body-form (joshua-format-rule-clause (rule-body rule) cid encoding))
+             (head (rule-head rule))
+             (head-form (if (and (or (vectorp head) (consp head)) (not (stringp head)))
+                            (let ((forms (map 'list (lambda (h) (joshua-format-rule-clause h cid encoding)) head)))
+                              (if (= 1 (length forms))
+                                  (first forms)
+                                  (format nil "[and ~{~A~^ ~}]" forms)))
+                            (joshua-format-rule-clause head cid encoding))))
+        (if (zerop imp)
+            (format stream "(defrule ~A (:~A)~%  IF ~A~%  THEN ~A)~%~%" rname dir body-form head-form)
+            (format stream "(defrule ~A (:~A :importance ~A)~%  IF ~A~%  THEN ~A)~%~%"
+                    rname dir imp body-form head-form))))))
+
 (defun write-joshua-per-predicate (prepared meta stream tms)
   (let* ((encoding (getf meta :encoding))
          (retracted-ids (getf meta :retracted-ids))
@@ -140,6 +262,7 @@
                                           (or (string< (fact-predicate a) (fact-predicate b))
                                               (and (string= (fact-predicate a) (fact-predicate b))
                                                    (string< (fact-id a) (fact-id b))))))))))
+         (rules (snapshot-rules prepared))
          (non-absent-preds (make-hash-table :test 'equal))
          (has-absent nil))
     (dolist (e entities) (setf (gethash (entity-qid e) entities-by-qid) e))
@@ -149,9 +272,13 @@
       (if (absent-object-p (fact-object f))
           (setf has-absent t)
           (setf (gethash (fact-predicate f) non-absent-preds) t)))
-    ;; Also include declared predicate-defs so schemas are complete even on sparse snapshots
+    ;; Also include declared predicate-defs and rule predicates so schemas are complete
     (dolist (pd (snapshot-predicate-defs prepared))
       (setf (gethash (predicate-def-slug pd) non-absent-preds) t))
+    (dolist (r rules)
+      (when (rule-enabled-p r)
+        (joshua-collect-rule-predicates (rule-body r) non-absent-preds)
+        (joshua-collect-rule-predicates (rule-head r) non-absent-preds)))
     (let ((pred-slugs (sort (alexandria:hash-table-keys non-absent-preds) #'string<)))
       (format stream ";;; -*- Mode: Joshua; Syntax: Joshua; Package: (~A :use (joshua scl)); Base: 10; Lowercase: Yes -*-~%"
               pkg-sym)
@@ -179,6 +306,9 @@
             (joshua-infer-predicate-signature slug (gethash slug pdefs-by-slug) facts entities-by-qid)
           (format stream "(define-predicate ~A (~A ~A)~%  (no-variables-in-data-mixin ~A))~%~%"
                   (joshua-sanitize-symbol slug "pred") dom rng model)))
+      ;; Declarative cluster rules
+      (when rules
+        (write-joshua-rules rules cid encoding stream))
       ;; Assertion function
       (format stream "(defun assert-cartulary-graph (&key (clear-database t))~%")
       (format stream "  (when clear-database~%    (clear t nil))~%")

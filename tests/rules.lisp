@@ -567,3 +567,38 @@
     (fiveam:is (eq :advisory (finding-severity (first undecl))))
     (fiveam:is (string= "ad-hoc-rel" (gethash "predicate" (finding-detail (first undecl)))))
     (fiveam:is (= 1 (gethash "fact_count" (finding-detail (first undecl)))))))
+
+(fiveam:test ltms-cluster-contradiction-analyzer-extracts-culprits
+  ;; Single-valued conflict where one conflicting fact is derived via :support :rule from premise p-root
+  (let* ((preds (list (rpredicate "release-year" :single)))
+         (p-root (rfact "pdp-11" "series" "pdp"))
+         (f-1970 (rfact "pdp-11" "release-year" 1970 :status :disputed))
+         (f-1971 (rfact "pdp-11" "release-year" 1971 :status :disputed))
+         (f-abs  (make-instance 'fact :id (make-uuid-v7) :cluster-id *rc*
+                                      :subject (rq "pdp-11") :predicate "uses-bus"
+                                      :object (make-absent-object)))
+         (f-bus  (rfact "pdp-11" "uses-bus" "unibus"))
+         (j-root (make-instance 'justification :id (make-uuid-v7) :fact-id (fact-id p-root) :support :source))
+         (j-1970 (make-instance 'justification :id (make-uuid-v7) :fact-id (fact-id f-1970)
+                                               :support :rule :rule-name "infer-year"
+                                               :antecedents (list (fact-id p-root))))
+         (j-1971 (make-instance 'justification :id (make-uuid-v7) :fact-id (fact-id f-1971) :support :source))
+         (snap (make-cluster-snapshot :cluster (make-cluster-instance :layer-kind :general :id *rc* :version 1)
+                                      :entities (list (rentity "pdp-11") (rentity "unibus"))
+                                      :facts (list p-root f-1970 f-1971 f-abs f-bus)
+                                      :justifications (list j-root j-1970 j-1971)
+                                      :predicate-defs preds))
+         (wm (engine::build-wm-index snap))
+         (jtms (cartulary.jtms:jtms-from-snapshot snap))
+         (nogoods (engine:analyze-cluster-contradictions wm jtms)))
+    (fiveam:is (= 2 (length nogoods)))
+    (let ((sv-ng (find "single-valued-contradiction" nogoods :key (lambda (o) (gethash "kind" o)) :test #'string=))
+          (ab-ng (find "absence-contradiction" nogoods :key (lambda (o) (gethash "kind" o)) :test #'string=)))
+      (fiveam:is-true sv-ng)
+      (fiveam:is-true ab-ng)
+      ;; Single-valued culprits trace f-1970 back to its root premise p-root alongside f-1971!
+      (fiveam:is (equal (sort (list (fact-id p-root) (fact-id f-1971)) #'string<)
+                        (coerce (gethash "culprit_fact_ids" sv-ng) 'list)))
+      (fiveam:is (search "retract at least one" (gethash "nogood_summary" sv-ng)))
+      (fiveam:is (equal (sort (list (fact-id f-abs) (fact-id f-bus)) #'string<)
+                        (coerce (gethash "culprit_fact_ids" ab-ng) 'list))))))

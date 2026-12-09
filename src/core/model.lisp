@@ -250,6 +250,7 @@
   (support (:keyword support-type) :required t)
   (rule-name :string)
   (antecedents (:list :string))
+  (out-antecedents (:list :string) :wire-key "out_antecedents")
   (detail :json)
   (created-at :timestamp))
 
@@ -280,6 +281,18 @@
   (unique-p :boolean :wire-key "unique")
   (read-only-p :boolean :wire-key "read_only")
   (default-value :json :wire-key "default_value"))
+
+(define-record rule () (:wire-name "rule" :key (cluster-id name))
+  (cluster-id :cluster-id :wire-key "cluster" :required t)
+  (name :slug :required t)
+  (direction (:keyword rule-direction) :initform :backward :required t)
+  (importance :number :initform 0 :required t)
+  (body :json :required t)
+  (head :json :required t)
+  (enabled-p :boolean :initform t :wire-key "enabled")
+  (description :string)
+  (created-by :string)
+  (created-at :timestamp))
 
 ;;; Layer 1 records
 

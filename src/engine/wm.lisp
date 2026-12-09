@@ -44,6 +44,10 @@
   (active-derivations '() :type list)
   (derivations-by-source (make-hash-table :test 'equal))
   (derivations-by-lineage (make-hash-table :test 'equal))
+  (rules (make-hash-table :test 'equal))
+  (backward-rules-by-predicate (make-hash-table :test 'equal))
+  (forward-rules '() :type list)
+  (derived-fact-ids (make-hash-table :test 'equal))
   (derived (make-hash-table :test 'equal)))
 
 (defgeneric wm-of (state)
@@ -71,6 +75,63 @@
 (defun fact-object-key (fact)
   "Equality key for a fact's object."
   (object-ref-key (fact-object fact)))
+
+(defun rule-sort-before-p (a b)
+  (or (> (rule-importance a) (rule-importance b))
+      (and (= (rule-importance a) (rule-importance b))
+           (string< (rule-name a) (rule-name b)))))
+
+(defun extract-head-predicates (head)
+  "Extract concrete predicate slugs (or :wildcard) from a rule HEAD JSON/plist pattern or sequence."
+  (let ((patterns (cond ((hash-table-p head) (list head))
+                        ((and (vectorp head) (not (stringp head))) (coerce head 'list))
+                        ((and (consp head) (keywordp (first head))) (list head))
+                        ((consp head) head)
+                        (t nil)))
+        (preds '()))
+    (dolist (pat patterns (remove-duplicates (nreverse preds) :test #'equal))
+      (let ((p (cond ((hash-table-p pat) (gethash "predicate" pat))
+                     ((listp pat) (getf pat :predicate))
+                     (t nil))))
+        (cond ((and (stringp p) (plusp (length p)) (not (char= (char p 0) #\?)) (not (string= p "_")))
+               (push p preds))
+              (t (push :wildcard preds)))))))
+
+(defun wm-index-live-fact (wm fact &key derived)
+  "Insert live FACT into WM's fact indexes (used for materialized forward-rule facts)."
+  (setf (gethash (fact-id fact) (wm-facts wm)) fact)
+  (when derived
+    (setf (gethash (fact-id fact) (wm-derived-fact-ids wm)) t))
+  (push fact (wm-live-facts wm))
+  (push fact (gethash (cons (fact-subject fact) (fact-predicate fact))
+                      (wm-facts-by-subject-predicate wm)))
+  (push fact (gethash (fact-subject fact) (wm-facts-by-subject wm)))
+  (push fact (gethash (fact-predicate fact) (wm-facts-by-predicate wm)))
+  (alexandria:when-let ((qid (object-qid (fact-object fact))))
+    (push fact (gethash qid (wm-facts-by-object wm))))
+  fact)
+
+(defun wm-index-justification (wm justification)
+  (setf (gethash (justification-id justification) (wm-justifications-by-id wm)) justification)
+  (push justification (gethash (justification-fact-id justification) (wm-justifications-by-fact wm)))
+  justification)
+
+(defun wm-rule (wm name)
+  (gethash name (wm-rules wm)))
+
+(defun wm-backward-rules-for (wm predicate)
+  "Enabled :backward rules matching PREDICATE (including wildcard-head rules), ordered by importance."
+  (let ((specific (gethash predicate (wm-backward-rules-by-predicate wm)))
+        (wild (gethash :wildcard (wm-backward-rules-by-predicate wm))))
+    (cond ((null wild) specific)
+          ((null specific) wild)
+          (t (stable-sort (remove-duplicates (append specific wild) :test #'eq) #'rule-sort-before-p)))))
+
+(defun wm-derived-fact-p (wm fact-id)
+  (and (gethash fact-id (wm-derived-fact-ids wm)) t))
+
+(defun wm-persisted-fact-p (wm fact-id)
+  (and (wm-fact wm fact-id) (not (wm-derived-fact-p wm fact-id))))
 
 (defun build-wm-index (snapshot &key imports)
   "Index SNAPSHOT in one pass. IMPORTS: snapshots of imported clusters, indexed alongside."
@@ -141,6 +202,22 @@
         (push derivation (wm-active-derivations wm))
         (dolist (source (derivation-source-qids derivation))
           (push derivation (gethash source (wm-derivations-by-source wm))))))
+    (when (snapshot-rules snapshot)
+      (let ((forward '()))
+        (dolist (rule (snapshot-rules snapshot))
+          (setf (gethash (rule-name rule) (wm-rules wm)) rule)
+          (when (rule-enabled-p rule)
+            (ecase (rule-direction rule)
+              (:forward (push rule forward))
+              (:backward
+               (dolist (pred (extract-head-predicates (rule-head rule)))
+                 (push rule (gethash pred (wm-backward-rules-by-predicate wm))))))))
+        (when forward
+          (setf (wm-forward-rules wm) (stable-sort forward #'rule-sort-before-p)))
+        (maphash (lambda (pred rules)
+                   (setf (gethash pred (wm-backward-rules-by-predicate wm))
+                         (stable-sort rules #'rule-sort-before-p)))
+                 (wm-backward-rules-by-predicate wm))))
     wm))
 
 ;;; Entity & fact queries

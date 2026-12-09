@@ -25,7 +25,8 @@
   :depends-on ("cartulary/core")
   :pathname "src/jtms/"
   :serial t
-  :components ((:file "jtms")))
+  :components ((:file "jtms")
+               (:file "ltms")))
 
 (defsystem "cartulary/memory"
   :depends-on ("cartulary/core")
@@ -76,6 +77,8 @@
                              (:file "rules-baseline")
                              (:file "kb")
                              (:file "cluster-state")
+                             (:file "query")
+                             (:file "rules-declarative")
                              (:file "guards")
                              (:file "inference")
                              (:file "findings")))

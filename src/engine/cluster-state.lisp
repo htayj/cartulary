@@ -4,7 +4,10 @@
   (export '(cluster-state state-snapshot state-cluster state-cluster-id state-version state-wm state-jtms
             state-term-index state-findings exact-matches cluster-gate-premises
             with-cluster-transaction commit-to-state check-revision-mutable check-expected-version
-            cluster-superseded-by object-ref-key)))
+            cluster-superseded-by object-ref-key *forward-rule-materializer*)))
+
+(defvar *forward-rule-materializer* nil
+  "Hook bound by rules-declarative.lisp: (fn wm jtms) -> count of materialized forward facts.")
 
 ;;; Cluster state: everything derived from one snapshot. Rebuilt on load and after
 ;;; every commit; never persisted.
@@ -64,12 +67,16 @@
 (defun build-cluster-state (kb snapshot)
   (let* ((cluster (snapshot-cluster snapshot))
          (imports (import-snapshots kb cluster))
+         (wm (build-wm-index snapshot :imports imports))
+         (jtms (cartulary.jtms:jtms-from-snapshot
+                snapshot :gate-premises (cluster-gate-premises kb cluster imports)))
          (state (make-instance 'cluster-state
                                :snapshot snapshot
-                               :wm (build-wm-index snapshot :imports imports)
-                               :jtms (cartulary.jtms:jtms-from-snapshot
-                                      snapshot :gate-premises (cluster-gate-premises kb cluster imports))
+                               :wm wm
+                               :jtms jtms
                                :term-index (build-term-index snapshot))))
+    (when (and (wm-forward-rules wm) *forward-rule-materializer*)
+      (funcall *forward-rule-materializer* wm jtms))
     (setf (state-findings state) (derive-cluster-findings kb cluster state))
     state))
 
@@ -190,7 +197,11 @@ any other non-local exit drops the cached state so a half-applied JTMS is never 
                     (setf (synthesis-profile-active-p
                            (editable 'cartulary.core::profiles #'synthesis-profile-id (arg :profile-id)))
                           (and (arg :active) t)))
-                   (:cluster-gate (setf (cluster-gate-status cluster) (arg :gate-status)))))))
+                   (:cluster-gate (setf (cluster-gate-status cluster) (arg :gate-status)))
+                   (:rule-delete
+                    (setf (slot-value snapshot 'cartulary.core::rules)
+                          (remove (arg :name) (slot-value snapshot 'cartulary.core::rules)
+                                  :key #'rule-name :test #'string=)))))))
     snapshot))
 
 (defun commit-to-state (kb state changeset)

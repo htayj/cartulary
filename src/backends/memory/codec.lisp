@@ -33,6 +33,7 @@
     (schema-card (schema-card-cluster-id record))
     (predicate-def (predicate-def-cluster-id record))
     (cq-resolution (cq-resolution-cluster-id record))
+    (rule (rule-cluster-id record))
     (t nil)))
 
 (defun record-table-name (record)
