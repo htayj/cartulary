@@ -4,25 +4,39 @@ Cartulary is a Common Lisp (SBCL) shared ontology, truth-maintenance (JTMS), and
 
 * Capabilities
 
-- *General Knowledge Base (=?mode=general=):* Typed entities with subtype inheritance, first-class reified facts with provenance and confidence, persistent JTMS justification/retraction cascading (=tell=, =untell=, =explain=), explicit dispute tracking (=dispute_fact=, =resolve_dispute=), exhaustive pattern queries (=ask=, =list_all=), and lexical entity deduplication.
+- *General Knowledge Base (=?mode=general=):* Typed entities with subtype inheritance, first-class reified facts with provenance and confidence, persistent JTMS justification/retraction cascading (=tell=, =untell=, =explain=), explicit dispute tracking (=dispute_fact=, =resolve_dispute=), exhaustive pattern queries (=ask=, =list_all=) with bidirectional inverse inference, and lexical entity deduplication.
 - *Exhaustive Source Cataloging (=?mode=catalog=):* Four-pillar cataloging (=concept=, =operation=, =invariant=, =relation=) grounded in mechanically seeded source anchors, frontier-stub tracking, competency-question subgraph verification, and a 4×0 readiness gate.
+- *Ontology Completeness Enforcement:* Explicit ={"absent": true}= (=verified-none=) facts separating verified absence from unchecked gaps, opt-in symbol enumeration manifests (=seed_source_anchors= / =mark_anchor_out_of_scope=), blocking contradiction detection (=absence-contradiction=, =single-valued-contradiction=), and the live Completeness Scorecard in =Gaps & Gate=.
+- *Bidirectional Inverse Inference:* Schema-declared =inverse= and =bidirectional= predicates are resolved automatically in =ask()=, surfaced as =Inferred inverses= in =Inspector= and =Cards=, and folded into bidirectional pills in =Compass=.
 - *Non-Lossy Multi-Source Synthesis (=?mode=synthesize=, =?mode=design=):* Cross-source homonym alignment, structured derivation operators (=borrow=, =adapt=, =merge=, =rename=, =bridge-new=, =subsumed=, =defer=, =drop=), formal source-entity conservation, invariant-conflict detection with connected-component =suggest_merge=, immutable revisions (=reweight_synthesis_profile=), deterministic =diff_synthesis=, and Layer-3 design traceability.
-- *Dual Wire Protocol & Review UI:* Serves 22 tools over both MCP Streamable HTTP (=/mcp?mode=...=) and REST/JSON-RPC (=/api/tools/...=, =/api/rpc=), plus a zero-CDN, strict-CSP modular Web UI at =GET /ui= (12 display/edit views + 5 review views, split-pane mode, Neutral & Symbolics Genera themes) and deterministic exports at =GET /api/clusters/<id>/export?format=trig|jsonl=.
+- *Dual Wire Protocol & Review UI:* Serves 22 tools over both MCP Streamable HTTP (=/mcp?mode=...=) and REST/JSON-RPC (=/api/tools/...=, =/api/rpc=), plus a zero-CDN, strict-CSP modular Web UI at =GET /ui= (18 views: 13 display/edit + 5 review, split-pane mode, global =/= / =Ctrl-K= Quick-Jump command palette, and three themes: Neutral, Symbolics Genera, and Symbolics Genera (Inverted) with subtle Genera Color System accents) and deterministic exports at =GET /api/clusters/<id>/export?format=trig|jsonl=.
 - *Storage:* PostgreSQL 18 (with atomic MVCC CAS + =pg_advisory_xact_lock= multi-replica serialization), plus in-memory and Oxigraph RDF 1.2 backends behind the same CLOS protocol.
 
 * Web UI (=/ui=)
 
-Cartulary ships a self-contained, zero-CDN Web UI compiled directly into the SBCL FASL from =src/gateway/ui/=. It combines Symbolics Genera interaction idioms (typed presentations, pointer-documentation line, Statice-style =Begin Edits / End Edits / Abort Edits= transaction queue, optional 1px monochrome Genera theme, and side-by-side =#split/<viewA>/<viewB>= mode) with multiple complementary ways to explore and edit ontologies. Views can be toggled live via the *Views* menu or restricted at startup with =CARTULARY_UI_VIEWS= (and live-reloaded in development via =CARTULARY_UI_DIR=).
+Cartulary ships a self-contained, zero-CDN Web UI compiled directly into the SBCL FASL from =src/gateway/ui/= (18 views: 13 display/edit + 5 review). It combines Symbolics Genera interaction idioms (typed presentations, pointer-documentation line, Statice-style =Begin Edits / End Edits / Abort Edits= transaction queue, side-by-side =#split/<viewA>/<viewB>= mode, and a global =/= / =Ctrl-K= Quick-Jump command palette for fuzzy jumping across entity names, slugs, aliases, and types) with three themes: Neutral, Symbolics Genera, and Symbolics Genera (Inverted) — preserving crisp 1px monochrome architecture with subtle Genera Color System semantic accents. Views can be toggled live via the *Views* menu or restricted at startup with =CARTULARY_UI_VIEWS= (and live-reloaded in development via =CARTULARY_UI_DIR=).
+
+** Faceted Query View (=Query=)
+
+Multi-clause faceted search across schema types and predicates (including inverse predicates), with numeric (=>==, =<==), equality/substring, and unary (=is present=, =is absent (verified none)=, =is missing=) operators, concrete example presets, shareable URL hash deep links (=Copy link=), TSV/JSON export, and one-click =Show in Graph= subset handoff (opening up to 300 matching entities directly in =Graph=).
+
+[[file:docs/screenshots/ui-query.png]]
+
+** Completeness Scorecard & Gap Audit (=Gaps & Gate=)
+
+Live audit dashboard combining opt-in symbol enumeration manifest coverage (cataloged, out-of-scope, and uncataloged symbols), per-type schema facet completion bars distinguishing asserted values, explicit ={"absent": true}= (=verified-none=) facts, taxonomy roots, and unchecked gaps, plus blocking contradiction diagnostics (=absence-contradiction=, =single-valued-contradiction=) and the 4×0 catalog gate.
+
+[[file:docs/screenshots/ui-completeness.png]]
 
 ** Labeled Semantic Graph (=Graph=)
 
-Zero-CDN SVG force layout (velocity-Verlet + Barnes-Hut approximation) with reified =:relation= edge contraction (collapsing relators into direct labeled arrows such as =Application frame ◆—contains (1:N)→ Pane=), ontological line styles & markers (=▷ is-a=, =◆ contains=, =━ owns=, =→ relates=, =╌ process=, =┄ constraint=), hover/focus verb pills, ego-graph filtering (1-hop / 2-hop), drag-to-pin, and interactive edge assertion.
+Zero-CDN SVG force layout (velocity-Verlet + Barnes-Hut approximation) with reified =:relation= edge contraction (collapsing relators into direct labeled arrows such as =Application frame ◆—contains (1:N)→ Pane=), ontological line styles & markers (=▷ is-a=, =◆ contains=, =━ owns=, =→ relates=, =╌ process=, =┄ constraint=), hover/focus verb pills, schema Type filtering, large-graph backbone/ego auto-focus, =Query= subset handoff banner, ego-graph filtering (1-hop / 2-hop), drag-to-pin, and interactive edge assertion.
 
 [[file:docs/screenshots/ui-graph.png]]
 
 ** Relation Compass & Path Finder (=Compass=)
 
-Focused 4-zone local relation diagram centered on any entity (Supertypes/Owners above, Contained Parts/Subtypes below, Operations/Incoming left, Associations/Governing Invariants right) with non-overlapping directional verb + cardinality pills, clickable re-centering trail, and a visual =A → B= shortest-path finder.
+Focused 4-zone local relation diagram centered on any entity (Supertypes/Owners above, Contained Parts/Subtypes below, Operations/Incoming left, Associations/Governing Invariants right) with non-overlapping directional verb + cardinality pills, bidirectional inverse-pair folding, clickable re-centering trail, and a visual =A → B= shortest-path finder.
 
 [[file:docs/screenshots/ui-compass.png]]
 
@@ -40,13 +54,13 @@ CLIM =format-graph-from-roots= layered DAG with Taxonomy, Derivation lineage, an
 
 ** HyperCard Entity Cards & Side-by-Side Compare (=Cards=)
 
-Human-readable pillar prose cards with clickable entity links, backlinks, inline Quick-Assert, and a 4-slot pinned comparison strip.
+Human-readable pillar prose cards with compact attribute grids, =none (verified)= chips, =Inferred inverses= panels, clickable entity links, backlinks, inline Quick-Assert, and a 4-slot pinned comparison strip.
 
 [[file:docs/screenshots/ui-cards.png]]
 
-** Symbolics Genera Theme & Split View (=Inspector= + =Wiki=)
+** Symbolics Genera Themes & Split View (=Inspector= + =Wiki=)
 
-Three-pane Genera Inspector (history, slots with Statice-style =… N more= elision, Modify mode) paired side-by-side with the Concordia-style narrative Wiki and superscript anchor citations in the monochrome Genera theme.
+Three-pane Genera Inspector (history, slots with Statice-style =… N more= elision, =Inferred inverses=, Modify mode) paired side-by-side with the Concordia-style narrative Wiki and superscript anchor citations across the Neutral, Symbolics Genera, and Symbolics Genera (Inverted) themes with subtle Genera Color System accents.
 
 [[file:docs/screenshots/ui-genera-split.png]]
 
@@ -58,7 +72,7 @@ Keyboard-navigable Smalltalk/Statice Miller columns (=Cluster → Meta-kind/Type
 
 ** Facet Completeness, Verb-Glyph Adjacency & Mermaid Export (=Matrix=)
 
-Three-mode matrix covering pillar/schema facet completeness (with click-to-fill and multi-cell Bulk Tell), semantic verb-glyph adjacency (=▷=, =◆=, =━=, =→=, =✎=, =§= with full-sentence hover tooltips), pinned-entity comparison, TSV copy, and one-click *Copy Mermaid* diagram export.
+Three-mode matrix covering pillar/schema facet completeness (with click-to-fill and multi-cell Bulk Tell), semantic verb-glyph adjacency (=▷=, =◆=, =━=, =→=, =✎=, =§= with full-sentence hover tooltips), pinned-entity comparison, schema Type filtering with large-cluster default guards, TSV copy, and one-click *Copy Mermaid* diagram export.
 
 [[file:docs/screenshots/ui-matrix.png]]
 
