@@ -3,6 +3,8 @@
 .attr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:4px 8px}
 .attr-block.dense .attr-grid{grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:3px 6px}
 .attr-cell{display:flex;justify-content:space-between;align-items:baseline;gap:6px;padding:2px 7px;border:1px solid var(--line);border-radius:var(--radius);background:var(--bg);font-size:12px;min-width:0}
+.attr-cell.is-wide{grid-column:span 2}
+@media (max-width: 540px){.attr-cell.is-wide{grid-column:auto}}
 .attr-k{color:var(--mut);font-family:var(--mono);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;max-width:58%}
 .attr-v{font-family:var(--mono);font-size:12px;text-align:right;overflow-wrap:anywhere;min-width:0}
 .attr-bools{display:flex;flex-wrap:wrap;gap:4px}

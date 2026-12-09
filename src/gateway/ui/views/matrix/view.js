@@ -2,10 +2,62 @@
 var d = Cart.dom, h = d.h, P = Cart.present, S = Cart.store, F = Cart.forms;
 
 var PAGE = 250;
+var LARGE_MATRIX_THRESHOLD = 120;
+var LARGE_MATRIX_CAP = 80;
+var ADJ_GUARD_CAP = 40;
 var PALETTE = 8;
 var MAX_COMPARE = 8;
 var MODES = [['completeness', 'Facet completeness'], ['adjacency', 'Adjacency'], ['compare', 'Compare pinned']];
 var live = {instance: null};
+
+function typeCounts(m, opts) {
+  opts = opts || {};
+  var counts = new Map();
+  var total = 0;
+  if (m && m.entities) {
+    m.entities.forEach(function (e) {
+      if (e.is_stub) return;
+      if (opts.meta && e.meta_kind !== opts.meta) return;
+      total++;
+      if (!e.type) return;
+      var seen = {};
+      var lineage = m.typeAncestors ? m.typeAncestors(e.type) : [e.type];
+      lineage.forEach(function (t) {
+        if (!t || seen[t]) return;
+        seen[t] = 1;
+        counts.set(t, (counts.get(t) || 0) + 1);
+      });
+    });
+  }
+  var types = Array.from(counts.keys()).sort(function (a, b) {
+    var da = counts.get(a), db = counts.get(b);
+    return (da - db) || (a < b ? -1 : a > b ? 1 : 0);
+  }).map(function (t) { return {type: t, count: counts.get(t)}; });
+  return {total: total, types: types};
+}
+
+function matchesSearch(m, e, query) {
+  var needle = String(query || '').trim().toLowerCase();
+  if (!needle) return true;
+  if (e.qid && e.qid.toLowerCase().indexOf(needle) >= 0) return true;
+  if (e.slug && e.slug.toLowerCase().indexOf(needle) >= 0) return true;
+  if (e.canonical_name && e.canonical_name.toLowerCase().indexOf(needle) >= 0) return true;
+  if (e.type && e.type.toLowerCase().indexOf(needle) >= 0) return true;
+  if (Array.isArray(e.aliases) && e.aliases.some(function (a) { return String(a).toLowerCase().indexOf(needle) >= 0; })) return true;
+  return false;
+}
+
+function applyLargeMatrixGuard(items, opts) {
+  opts = opts || {};
+  var threshold = opts.threshold || LARGE_MATRIX_THRESHOLD;
+  var cap = opts.cap || LARGE_MATRIX_CAP;
+  var total = items.length;
+  if (opts.showAll || opts.typeFilter || opts.searchFilter || opts.pinnedFilter || total <= threshold) {
+    return {items: items, guarded: false, total: total, shown: total};
+  }
+  var kept = items.slice(0, cap);
+  return {items: kept, guarded: true, total: total, shown: kept.length};
+}
 
 function pickKey(p) { return p.qid + '\u0000' + p.predicate; }
 
@@ -120,6 +172,12 @@ Cart.registerView({
     var adjSel = null;
     var focusQid = null;
     var tsvRows = [];
+    var cSearch = '';
+    var cPinned = false;
+    var cShowAll = false;
+    var aSearch = '';
+    var aPinned = false;
+    var aShowAll = false;
 
     var modeBar = h('div', {'class': 'xmodes', role: 'tablist', 'aria-label': 'Matrix mode'});
     var filtersEl = h('div', {'class': 'xfilters'});
@@ -137,10 +195,12 @@ Cart.registerView({
       m.entities.forEach(function (e) { if (!e.is_stub) metas[e.meta_kind] = 1; });
       return [['', 'all meta kinds']].concat(Object.keys(metas).sort().map(function (k) { return [k, k]; }));
     }
-    function typeOptions() {
-      return [['', 'all types']].concat(F.slots.typeTree(m).map(function (t) { return [t.type, new Array(t.depth + 1).join('  ') + t.type]; }));
+    function typeOptions(meta) {
+      var tc = typeCounts(m, {meta: meta || ''});
+      return [['', 'All types']].concat(tc.types.map(function (t) { return [t.type, t.type + ' (' + t.count + ')']; }));
     }
     function defaultMeta() {
+      if (m.layer !== 'source-catalog') return '';
       var opts = metaOptions().map(function (o) { return o[0]; });
       for (var i = 0; i < S.PILLARS.length; i++) if (opts.indexOf(S.PILLARS[i]) >= 0) return S.PILLARS[i];
       return '';
@@ -153,35 +213,80 @@ Cart.registerView({
       }), ' ', tsvBtn, ' ', mermaidBtn);
     }
 
-    var cm = {meta: null, type: null, incomplete: null, sort: null};
+    var cm = {meta: null, type: null, search: null, pinned: null, incomplete: null, sort: null};
     function completenessFilters() {
-      if (saved.cmeta === undefined) saved.cmeta = defaultMeta();
-      cm.meta = d.select(metaOptions(), saved.cmeta, {'aria-label': 'Meta kind'});
-      cm.type = d.select(typeOptions(), saved.ctype || '', {'aria-label': 'Type'});
+      var metaOpts = metaOptions();
+      if (saved.cmeta === undefined || !metaOpts.some(function (o) { return o[0] === saved.cmeta; })) saved.cmeta = defaultMeta();
+      var typeOpts = typeOptions(saved.cmeta);
+      var curType = saved.ctype && typeOpts.some(function (o) { return o[0] === saved.ctype; }) ? saved.ctype : '';
+      cm.meta = d.select(metaOpts, saved.cmeta, {'aria-label': 'Meta kind'});
+      cm.meta.value = saved.cmeta;
+      cm.type = d.select(typeOpts, curType, {'aria-label': 'Type'});
+      cm.type.value = curType;
+      cm.search = h('input', {type: 'search', size: 15, value: cSearch, placeholder: 'filter entities…', 'aria-label': 'Filter entities'});
+      cm.pinned = h('input', {type: 'checkbox', checked: cPinned, 'aria-label': 'Only pinned'});
       cm.incomplete = h('input', {type: 'checkbox', checked: !!saved.cinc, 'aria-label': 'Only incomplete'});
       cm.sort = d.select([['name', 'by name'], ['missing', 'most missing']], saved.csort || 'missing', {'aria-label': 'Sort rows'});
-      [cm.meta, cm.type, cm.incomplete, cm.sort].forEach(function (c) {
+      cm.sort.value = saved.csort || 'missing';
+      [cm.meta, cm.type, cm.pinned, cm.incomplete, cm.sort].forEach(function (c) {
         c.addEventListener('change', function () {
           saved.cmeta = cm.meta.value; saved.ctype = cm.type.value; saved.cinc = cm.incomplete.checked; saved.csort = cm.sort.value;
-          save(); limit = PAGE; renderBody();
+          cPinned = cm.pinned.checked;
+          cShowAll = false;
+          save(); limit = PAGE;
+          if (c === cm.meta) completenessFilters();
+          renderBody();
         });
       });
-      d.replace(filtersEl, cm.meta, ' ', cm.type, ' ', d.field('only incomplete', cm.incomplete), ' ', cm.sort,
+      var runCompSearch = d.debounce(function () { cSearch = cm.search.value; cShowAll = false; limit = PAGE; renderBody(); }, 150);
+      cm.search.addEventListener('input', runCompSearch);
+      cm.search.addEventListener('change', function () { cSearch = cm.search.value; cShowAll = false; limit = PAGE; renderBody(); });
+      d.replace(filtersEl, cm.meta, ' ', cm.type, ' ', cm.search, ' ', d.field('only pinned', cm.pinned), ' ',
+        d.field('only incomplete', cm.incomplete), ' ', cm.sort,
         h('span', {'class': 'mut xlegend'}, ' n filled · ↺ via alternative · ⚠ disputed · ✕ missing · – not required · ✎ queued · L-click ✕ fill · Shift/M-click ✕ add to bulk'));
     }
 
     function completenessRows() {
-      var list = [];
+      var metaVal = cm.meta ? cm.meta.value : '';
+      var typeVal = cm.type ? cm.type.value : '';
+      var searchVal = cSearch.trim();
+      var pinnedOnly = !!cPinned;
+      var incOnly = !!(cm.incomplete && cm.incomplete.checked);
+      var sortVal = (cm.sort && cm.sort.value) || 'missing';
+      var candidates = [];
       m.entities.forEach(function (e) {
         if (e.is_stub) return;
-        if (cm.meta.value && e.meta_kind !== cm.meta.value) return;
-        if (cm.type.value && !(e.type && m.typeAncestors(e.type).indexOf(cm.type.value) >= 0)) return;
-        list.push({qid: e.qid, comp: F.slots.completeness(m, e.qid)});
+        if (metaVal && e.meta_kind !== metaVal) return;
+        if (typeVal && !(e.type && m.typeAncestors(e.type).indexOf(typeVal) >= 0)) return;
+        if (searchVal && !matchesSearch(m, e, searchVal)) return;
+        if (pinnedOnly && !ctx.selection.has(e.qid)) return;
+        candidates.push(e);
       });
-      if (cm.incomplete.checked) list = list.filter(function (r) { return r.comp.missing > 0; });
-      if (cm.sort.value === 'missing') list.sort(function (a, b) { return (b.comp.missing - a.comp.missing) || (a.qid < b.qid ? -1 : 1); });
-      else list.sort(function (a, b) { return m.label(a.qid).toLowerCase() < m.label(b.qid).toLowerCase() ? -1 : 1; });
-      return list;
+      var hasFilter = !!(typeVal || searchVal || pinnedOnly);
+      if (!incOnly && !cShowAll && !hasFilter && candidates.length > LARGE_MATRIX_THRESHOLD) {
+        candidates.sort(function (a, b) {
+          var la = m.label(a.qid).toLowerCase(), lb = m.label(b.qid).toLowerCase();
+          return la < lb ? -1 : la > lb ? 1 : (a.qid < b.qid ? -1 : 1);
+        });
+        var sliced = candidates.slice(0, LARGE_MATRIX_CAP);
+        var fastRows = sliced.map(function (e) { return {qid: e.qid, comp: F.slots.completeness(m, e.qid)}; });
+        if (sortVal === 'missing') fastRows.sort(function (a, b) { return (b.comp.missing - a.comp.missing) || (a.qid < b.qid ? -1 : 1); });
+        return {rows: fastRows, hasFilter: hasFilter, guard: {guarded: true, shown: fastRows.length, total: candidates.length}};
+      }
+      var list = candidates.map(function (e) { return {qid: e.qid, comp: F.slots.completeness(m, e.qid)}; });
+      if (incOnly) list = list.filter(function (r) { return r.comp.missing > 0; });
+      if (sortVal === 'missing') list.sort(function (a, b) { return (b.comp.missing - a.comp.missing) || (a.qid < b.qid ? -1 : 1); });
+      else list.sort(function (a, b) {
+        var la = m.label(a.qid).toLowerCase(), lb = m.label(b.qid).toLowerCase();
+        return la < lb ? -1 : la > lb ? 1 : (a.qid < b.qid ? -1 : 1);
+      });
+      var guarded = applyLargeMatrixGuard(list, {
+        showAll: cShowAll,
+        typeFilter: typeVal,
+        searchFilter: searchVal,
+        pinnedFilter: pinnedOnly
+      });
+      return {rows: guarded.items, hasFilter: hasFilter, guard: {guarded: guarded.guarded, shown: guarded.shown, total: guarded.total}};
     }
 
     function isPicked(qid, facet) {
@@ -243,7 +348,9 @@ Cart.registerView({
     }
 
     function renderCompleteness() {
-      var rows = completenessRows();
+      var res = completenessRows();
+      var rows = res.rows;
+      var guard = res.guard;
       var qids = rows.map(function (r) { return r.qid; });
       var cols = facetColumns(m, qids);
       picks = picks.filter(function (p) { return !!pickFor(p.qid, p.facet); });
@@ -262,9 +369,27 @@ Cart.registerView({
         tsvRows.push(line);
       });
       if (!rows.length) return h('p', {'class': 'mut'}, 'No entities match.');
+      var banner = null;
+      if (guard.guarded) {
+        banner = h('div', {'class': 'xguard', role: 'status', 'aria-live': 'polite'},
+          h('span', null, 'Showing ' + guard.shown + ' of ' + guard.total + ' entities — filter by Type or click '),
+          d.button('Show all ' + guard.total, function () {
+            cShowAll = true;
+            limit = Math.max(PAGE, guard.total);
+            renderBody();
+          }, {'class': 'act xguard-btn'}));
+      } else if (cShowAll && !res.hasFilter && rows.length > LARGE_MATRIX_THRESHOLD) {
+        banner = h('div', {'class': 'xguard', role: 'status', 'aria-live': 'polite'},
+          h('span', null, 'Showing all ' + rows.length + ' entities '),
+          d.button('Limit to ' + LARGE_MATRIX_CAP, function () {
+            cShowAll = false;
+            limit = PAGE;
+            renderBody();
+          }, {'class': 'act xguard-btn'}));
+      }
       var shown = rows.slice(0, limit);
       var table = h('table', {'class': 'grid xmatrix'},
-        h('thead', null, h('tr', null, h('th', {'class': 'xrh'}, 'entity (' + rows.length + ')'), cols.map(function (c) {
+        h('thead', null, h('tr', null, h('th', {'class': 'xrh'}, 'entity (' + (guard.guarded ? shown.length + ' of ' + guard.total : rows.length) + ')'), cols.map(function (c) {
           return h('th', {'class': 'xch ' + c.source, title: c.alternatives.join(' | ') + ' (' + c.source + ')'},
             h('button', {type: 'button', 'class': 'xcol', title: 'Select every missing ' + c.facet + ' cell for bulk tell',
               onclick: function () { toggleColumn(c.facet, qids); }}, h('span', null, c.facet)));
@@ -282,7 +407,7 @@ Cart.registerView({
         h('tfoot', null, h('tr', null, h('th', {'class': 'xrh'}, 'missing'), missingByCol.map(function (n) {
           return h('td', {'class': 'xc total' + (n ? ' some' : '')}, String(n));
         }))));
-      return [table, rows.length > shown.length ? h('button', {type: 'button', 'class': 'more', onclick: function () { limit += PAGE; renderBody(); }},
+      return [banner, table, rows.length > shown.length ? h('button', {type: 'button', 'class': 'more', onclick: function () { limit += PAGE; renderBody(); }},
         '**MORE** (' + (rows.length - shown.length) + ')') : null];
     }
 
@@ -355,21 +480,40 @@ Cart.registerView({
       if (focusFirst && lines[0]) lines[0].editor.focus();
     }
 
-    var am = {meta: null, pred: null, limit: null, rel: null};
+    var am = {meta: null, type: null, pred: null, search: null, pinned: null, limit: null, rel: null};
     function adjacencyFilters() {
       var preds = {};
       m.facts.forEach(function (f) { if (S.isLive(f) && S.objectQid(f)) preds[f.predicate] = 1; });
-      am.meta = d.select(metaOptions(), saved.ameta || '', {'aria-label': 'Meta kind'});
+      var metaOpts = metaOptions();
+      var curMeta = saved.ameta && metaOpts.some(function (o) { return o[0] === saved.ameta; }) ? saved.ameta : '';
+      var typeOpts = typeOptions(curMeta);
+      var curType = saved.atype && typeOpts.some(function (o) { return o[0] === saved.atype; }) ? saved.atype : '';
+      am.meta = d.select(metaOpts, curMeta, {'aria-label': 'Meta kind'});
+      am.meta.value = curMeta;
+      am.type = d.select(typeOpts, curType, {'aria-label': 'Type'});
+      am.type.value = curType;
       am.pred = d.select([['', 'all predicates']].concat(Object.keys(preds).sort().map(function (p) { return [p, p]; })), saved.apred || '', {'aria-label': 'Predicate'});
-      am.limit = d.select([['30', '30'], ['60', '60'], ['120', '120']], saved.alimit || '60', {'aria-label': 'Entity limit'});
+      am.pred.value = saved.apred || '';
+      am.search = h('input', {type: 'search', size: 14, value: aSearch, placeholder: 'filter entities…', 'aria-label': 'Filter entities'});
+      am.pinned = h('input', {type: 'checkbox', checked: aPinned, 'aria-label': 'Only pinned'});
+      am.limit = d.select([['30', '30'], ['40', '40'], ['60', '60'], ['120', '120']], saved.alimit || '60', {'aria-label': 'Entity limit'});
+      am.limit.value = saved.alimit || '60';
       am.rel = h('input', {type: 'checkbox', checked: saved.arel !== false, 'aria-label': 'Project semantic relations'});
-      [am.meta, am.pred, am.limit, am.rel].forEach(function (c) {
+      [am.meta, am.type, am.pred, am.pinned, am.limit, am.rel].forEach(function (c) {
         c.addEventListener('change', function () {
-          saved.ameta = am.meta.value; saved.apred = am.pred.value; saved.alimit = am.limit.value; saved.arel = am.rel.checked;
-          save(); adjSel = null; renderBody();
+          saved.ameta = am.meta.value; saved.atype = am.type.value; saved.apred = am.pred.value; saved.alimit = am.limit.value; saved.arel = am.rel.checked;
+          aPinned = am.pinned.checked;
+          aShowAll = false;
+          save(); adjSel = null;
+          if (c === am.meta) adjacencyFilters();
+          renderBody();
         });
       });
-      d.replace(filtersEl, am.meta, ' ', am.pred, ' ', d.field('max', am.limit), ' ', d.field('semantic relations (verb glyphs)', am.rel),
+      var runAdjSearch = d.debounce(function () { aSearch = am.search.value; aShowAll = false; adjSel = null; renderBody(); }, 150);
+      am.search.addEventListener('input', runAdjSearch);
+      am.search.addEventListener('change', function () { aSearch = am.search.value; aShowAll = false; adjSel = null; renderBody(); });
+      d.replace(filtersEl, am.meta, ' ', am.type, ' ', am.pred, ' ', am.search, ' ', d.field('only pinned', am.pinned), ' ',
+        d.field('max', am.limit), ' ', d.field('semantic relations (verb glyphs)', am.rel),
         h('span', {'class': 'mut xlegend'}, ' rows are subjects, columns objects; ordered by supertype depth · ',
           GLYPH_LEGEND.map(function (g, i) { return [i ? ' ' : '', h('span', {'class': 'xg'}, g[0]), ' ' + g[1]]; })));
     }
@@ -377,7 +521,10 @@ Cart.registerView({
     function adjOpts() {
       return {
         meta: am.meta ? am.meta.value : (saved.ameta || ''),
+        type: am.type ? am.type.value : (saved.atype || ''),
         pred: am.pred ? am.pred.value : (saved.apred || ''),
+        search: aSearch.trim(),
+        pinned: !!aPinned,
         limit: am.limit ? am.limit.value : (saved.alimit || '60'),
         rel: am.rel ? am.rel.checked : saved.arel !== false
       };
@@ -386,11 +533,16 @@ Cart.registerView({
     function adjacencyData() {
       var o = adjOpts();
       var inSet = {};
+      var matchedCount = 0;
       m.entities.forEach(function (e) {
         if (e.is_stub) return;
         if (o.meta && e.meta_kind !== o.meta) return;
+        if (o.type && !(e.type && m.typeAncestors(e.type).indexOf(o.type) >= 0)) return;
+        if (o.search && !matchesSearch(m, e, o.search)) return;
+        if (o.pinned && !ctx.selection.has(e.qid)) return;
         if (o.rel && e.meta_kind === 'relation' && !o.meta) return;
         inSet[e.qid] = 1;
+        matchedCount++;
       });
       var links = {};
       var degree = {};
@@ -423,15 +575,20 @@ Cart.registerView({
         });
       }
       var memo = {};
+      var hasFilter = !!(o.type || o.search || o.pinned);
       var max = parseInt(o.limit, 10) || 60;
       var ents = Object.keys(inSet).filter(function (q) { return degree[q]; });
+      var totalLinked = ents.length;
+      var largeGuard = !aShowAll && !hasFilter && (matchedCount > LARGE_MATRIX_THRESHOLD || totalLinked > LARGE_MATRIX_THRESHOLD);
+      var cap = aShowAll ? totalLinked : (largeGuard ? Math.min(max, ADJ_GUARD_CAP) : max);
       ents.sort(function (a, b) { return (degree[b] || 0) - (degree[a] || 0); });
-      var truncated = ents.length > max;
-      ents = ents.slice(0, max).sort(function (a, b) {
+      var truncated = ents.length > cap;
+      ents = ents.slice(0, cap).sort(function (a, b) {
         return (layerDepth(m, a, memo) - layerDepth(m, b, memo)) || (m.label(a).toLowerCase() < m.label(b).toLowerCase() ? -1 : 1);
       });
       preds.sort();
-      return {ents: ents, links: links, preds: preds, truncated: truncated, total: Object.keys(degree).length};
+      return {ents: ents, links: links, preds: preds, truncated: truncated, guarded: largeGuard && truncated,
+        total: totalLinked, matchedTotal: matchedCount};
     }
 
     function renderAdjacency() {
@@ -443,6 +600,20 @@ Cart.registerView({
         })));
       });
       if (!data.ents.length) return h('p', {'class': 'mut'}, 'No entity-to-entity links among these entities.');
+      var banner = null;
+      if (data.guarded) {
+        banner = h('div', {'class': 'xguard', role: 'status', 'aria-live': 'polite'},
+          h('span', null, 'Showing ' + data.ents.length + ' of ' + data.total + ' linked entities (' + data.ents.length + ' columns) — filter by Type or click '),
+          d.button('Show all ' + data.total, function () { aShowAll = true; renderBody(); }, {'class': 'act xguard-btn'}));
+      } else if (data.truncated) {
+        banner = h('div', {'class': 'xguard', role: 'status', 'aria-live': 'polite'},
+          h('span', null, 'Showing ' + data.ents.length + ' of ' + data.total + ' linked entities — click '),
+          d.button('Show all ' + data.total, function () { aShowAll = true; renderBody(); }, {'class': 'act xguard-btn'}));
+      } else if (aShowAll && data.total > ADJ_GUARD_CAP) {
+        banner = h('div', {'class': 'xguard', role: 'status', 'aria-live': 'polite'},
+          h('span', null, 'Showing all ' + data.total + ' linked entities '),
+          d.button('Cap to ' + ADJ_GUARD_CAP, function () { aShowAll = false; renderBody(); }, {'class': 'act xguard-btn'}));
+      }
       var legend = h('div', {'class': 'xpal'}, data.preds.map(function (p) {
         return h('span', {'class': 'xkey'}, h('span', {'class': 'xsw pc' + hashIndex(data.preds, p)}, p.charAt(0).toUpperCase()), ' ', P(p, 'predicate'));
       }));
@@ -471,7 +642,7 @@ Cart.registerView({
                 marks.length > 3 ? h('span', {'class': 'mut'}, '+' + (marks.length - 3)) : null));
           }));
         })));
-      return [legend, h('div', {'class': 'xscroll'}, table)];
+      return [banner, legend, h('div', {'class': 'xscroll'}, table)];
     }
 
     function renderSide() {
@@ -630,11 +801,19 @@ Cart.registerView({
     if (ctx.focus) focus(ctx.focus.obj, ctx.focus.type);
     return {
       focus: focus,
-      refresh: function (nm) { m = nm; render(); },
+      refresh: function (nm) { m = nm; cShowAll = false; aShowAll = false; limit = PAGE; render(); },
       unmount: function () { F.widgets.releaseWithin(el); live.instance = null; }
     };
   }
 });
+
+Cart.matrixView = {
+  LARGE_MATRIX_THRESHOLD: LARGE_MATRIX_THRESHOLD,
+  LARGE_MATRIX_CAP: LARGE_MATRIX_CAP,
+  ADJ_GUARD_CAP: ADJ_GUARD_CAP,
+  typeCounts: typeCounts,
+  applyLargeMatrixGuard: applyLargeMatrixGuard
+};
 
 Cart.translator({name: 'Fill in matrix', from: 'missing-facet', gesture: 'left', view: 'matrix', priority: 4,
   test: function (o, ctx) { return ctx.view === 'matrix' && !!live.instance && live.instance.mode() === 'completeness'; },

@@ -1805,3 +1805,331 @@ console.log(JSON.stringify({
         (fiveam:is-true (gethash "cardsHasPlus8" iv))
         (fiveam:is-true (gethash "cardsHasOpenQuery" iv))
         (fiveam:is-true (gethash "noBadText" iv)))))
+
+(defparameter *ui-cycle6-harness* "
+const fs = require('fs'), vm = require('vm');
+const [dir] = process.argv.slice(1);
+
+class FakeNode {
+  constructor() { this.childNodes = []; this.parentNode = null; }
+  get firstChild() { return this.childNodes[0] || null; }
+  appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
+  removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) { this.childNodes.splice(i, 1); c.parentNode = null; } return c; }
+  get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
+}
+class FakeText extends FakeNode {
+  constructor(s) { super(); this._t = String(s); }
+  get textContent() { return this._t; }
+}
+class FakeEl extends FakeNode {
+  constructor(tag) {
+    super();
+    this.tagName = String(tag).toUpperCase();
+    this.attrs = {};
+    this.style = {};
+    this.dataset = {};
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this._listeners = {};
+    this.classList = {
+      add: (...cs) => { const set = new Set((this.attrs['class'] || '').split(/\\s+/).filter(Boolean)); cs.forEach(c => set.add(c)); this.attrs['class'] = Array.from(set).join(' '); },
+      remove: (...cs) => { const set = new Set((this.attrs['class'] || '').split(/\\s+/).filter(Boolean)); cs.forEach(c => set.delete(c)); this.attrs['class'] = Array.from(set).join(' '); },
+      toggle: (c, on) => { const has = this.classList.contains(c); const next = on === undefined ? !has : !!on; if (next) this.classList.add(c); else this.classList.remove(c); return next; },
+      contains: c => (this.attrs['class'] || '').split(/\\s+/).includes(c)
+    };
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+  removeEventListener() {}
+  fire(ev) { (this._listeners[ev] || []).forEach(fn => fn({currentTarget: this, target: this, preventDefault: () => {}, stopPropagation: () => {}})); }
+  click() { this.fire('click'); }
+  getBoundingClientRect() { return {width: 800, height: 600, left: 0, top: 0}; }
+  focus() {}
+  scrollIntoView() {}
+  contains(node) { let cur = node; while (cur) { if (cur === this) return true; cur = cur.parentNode; } return false; }
+  get className() { return this.attrs['class'] || ''; }
+  set className(v) { this.attrs['class'] = String(v); }
+  walk(fn) { fn(this); this.childNodes.forEach(c => { if (c.walk) c.walk(fn); }); }
+  findAll(pred) { const out = []; this.walk(el => { if (pred(el)) out.push(el); }); return out; }
+  querySelectorAll(sel) {
+    if (sel.startsWith('.')) { const cls = sel.slice(1); return this.findAll(el => el.classList.contains(cls)); }
+    return this.findAll(el => el.tagName === sel.toUpperCase());
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+globalThis.Node = FakeNode;
+globalThis.document = {
+  createElement: tag => new FakeEl(tag),
+  createElementNS: (_ns, tag) => new FakeEl(tag),
+  createTextNode: s => new FakeText(s),
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  body: new FakeEl('body'),
+  documentElement: new FakeEl('html'),
+  contains: () => true
+};
+globalThis.window = globalThis;
+globalThis.location = {hash: '', origin: 'http://localhost:7070', pathname: '/ui', search: ''};
+globalThis.history = {
+  pushState: (_s, _t, u) => { globalThis.location.hash = u; },
+  replaceState: (_s, _t, u) => { globalThis.location.hash = u; }
+};
+globalThis.requestAnimationFrame = () => {};
+globalThis.cancelAnimationFrame = () => {};
+
+for (const f of [
+  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js', 'core/40-cmd.js', 'core/50-shell.js',
+  'lib/layout/attrs.js', 'lib/forms/schema-slots.js', 'lib/forms/widgets.js',
+  'views/matrix/view.js'
+]) {
+  vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
+}
+
+// 1. attrs.js wide cell detection
+const C = 'nh';
+let fid = 0;
+const ent = (slug, name, type, extra) => Object.assign({
+  qid: C + '#' + slug, slug, canonical_name: name, meta_kind: 'concept', type, is_stub: false
+}, extra || {});
+const fact = (s, p, o) => ({
+  id: 'f' + (++fid), subject: C + '#' + s, predicate: p, status: 'active',
+  source_ref: 'nethack-5.0.0:include/objclass.h',
+  object: o === null ? {absent: true} : (typeof o === 'string' && o.startsWith('#') ? {entity: C + o} : {literal: o})
+});
+
+const attrModel = new Cart.store.Model({
+  cluster: {id: C, version: 1},
+  records: {
+    entity: [ent('mat-flesh', 'Flesh', 'material')],
+    fact: [
+      fact('mat-flesh', 'source-symbol', 'objclass.h:material:mat-flesh'),
+      fact('mat-flesh', 'ac-base', 12),
+      fact('mat-flesh', 'short-code', '12'),
+      fact('mat-flesh', 'long-note', 'a plain text scalar over thirty chars'),
+      fact('mat-flesh', 'corpse-effect', null)
+    ]
+  }
+}, {layer_kind: 'general'});
+
+const attrClassified = Cart.attrs.classify(Cart.attrs.literalFactsOf(attrModel, C + '#mat-flesh'));
+const attrEl = Cart.attrs.render(attrClassified, {m: attrModel});
+const cellByPred = pred => attrEl.findAll(el => el.classList.contains('attr-cell') && el.getAttribute('data-pred') === pred)[0] || null;
+
+// 2. Synthetic >120-entity model for Matrix Type selector & large-cluster guard
+const bigEnts = [];
+const bigFacts = [];
+for (let i = 0; i < 8; i++) {
+  bigEnts.push(ent('branch-' + String(i).padStart(2, '0'), 'Branch ' + i, 'dungeon-branch'));
+  bigFacts.push(fact('branch-' + String(i).padStart(2, '0'), 'depth-min', i + 1));
+  if (i > 0) bigFacts.push(fact('branch-' + String(i).padStart(2, '0'), 'supertype', '#branch-' + String(i - 1).padStart(2, '0')));
+}
+for (let i = 0; i < 12; i++) {
+  bigEnts.push(ent('role-' + String(i).padStart(2, '0'), 'Role ' + i, 'role'));
+  bigFacts.push(fact('role-' + String(i).padStart(2, '0'), 'alignment', i % 2 === 0 ? 'lawful' : 'neutral'));
+  bigFacts.push(fact('role-' + String(i).padStart(2, '0'), 'quest-branch', '#branch-' + String(i % 8).padStart(2, '0')));
+}
+for (let i = 0; i < 130; i++) {
+  bigEnts.push(ent('mon-' + String(i).padStart(3, '0'), 'Monster ' + i, 'monster'));
+  if (i % 3 === 0) bigFacts.push(fact('mon-' + String(i).padStart(3, '0'), 'corpse-effect', 'none'));
+  bigFacts.push(fact('mon-' + String(i).padStart(3, '0'), 'spawns-in', '#branch-' + String(i % 8).padStart(2, '0')));
+  if (i > 0) bigFacts.push(fact('mon-' + String(i).padStart(3, '0'), 'hunts', '#mon-' + String(i - 1).padStart(3, '0')));
+}
+for (let i = 0; i < 5; i++) {
+  bigEnts.push(ent('stub-' + i, 'Stub ' + i, 'monster', {is_stub: true}));
+}
+const bigSchema = [
+  {type: 'dungeon-branch', meta_kind: 'concept', expected_predicates: ['depth-min']},
+  {type: 'role', meta_kind: 'concept', expected_predicates: ['alignment']},
+  {type: 'monster', meta_kind: 'concept', expected_predicates: ['corpse-effect']}
+];
+const bigModel = new Cart.store.Model({
+  cluster: {id: C, version: 5},
+  records: {entity: bigEnts, fact: bigFacts, 'schema-card': bigSchema}
+}, {layer_kind: 'general'});
+
+const M = Cart.matrixView;
+const tc = M.typeCounts(bigModel);
+const gDefault = M.applyLargeMatrixGuard(Array.from({length: 150}, (_, i) => i), {});
+const gFiltered = M.applyLargeMatrixGuard(Array.from({length: 150}, (_, i) => i), {typeFilter: 'monster'});
+const gSmall = M.applyLargeMatrixGuard(Array.from({length: 120}, (_, i) => i), {});
+
+// Mount Matrix view on bigModel
+const matrixEl = new FakeEl('div');
+const matrixView = Cart.shell.views().find(v => v.id === 'matrix');
+const selSet = new Set();
+const mounted = matrixView.mount(matrixEl, {
+  cluster: C, info: {id: C, layer_kind: 'general', version: 5}, model: bigModel, mode: 'general',
+  selection: selSet, store: Cart.store, isEnabled: () => true, onSelection: () => {},
+  navigate: () => {}, setFocus: () => {}, select: (q, on) => { if (on) selSet.add(q); else selSet.delete(q); }, refresh: () => {}
+});
+
+const getTypeSelect = () => matrixEl.findAll(el => el.tagName === 'SELECT' && el.getAttribute('aria-label') === 'Type')[0] || null;
+const getBodyRows = () => {
+  const tbody = matrixEl.querySelector('tbody');
+  return tbody ? tbody.querySelectorAll('tr') : [];
+};
+const typeSelInit = getTypeSelect();
+const typeOptsInit = typeSelInit ? typeSelInit.querySelectorAll('option').map(o => o.textContent) : [];
+const initRowCount = getBodyRows().length;
+const initGuardBanner = matrixEl.querySelector('.xguard') ? matrixEl.querySelector('.xguard').textContent : '';
+const initShowAllBtn = matrixEl.querySelector('.xguard-btn');
+const initShowAllLabel = initShowAllBtn ? initShowAllBtn.textContent : '';
+
+// Filter by Type = 'role'
+typeSelInit.value = 'role';
+typeSelInit.fire('change');
+const roleRowCount = getBodyRows().length;
+const roleHasGuard = !!matrixEl.querySelector('.xguard');
+
+// Reset Type = '' and click Show all 150
+typeSelInit.value = '';
+typeSelInit.fire('change');
+const backToGuardCount = getBodyRows().length;
+const showAllBtn2 = matrixEl.querySelector('.xguard-btn');
+if (showAllBtn2) showAllBtn2.click();
+const expandedRowCount = getBodyRows().length;
+
+// Filter by search 'branch-00'
+const searchInput = matrixEl.findAll(el => el.tagName === 'INPUT' && el.getAttribute('aria-label') === 'Filter entities')[0];
+searchInput.value = 'branch-00';
+searchInput.fire('change');
+const searchRowCount = getBodyRows().length;
+searchInput.value = '';
+searchInput.fire('change');
+
+// Switch to Adjacency mode
+const adjTab = matrixEl.querySelectorAll('.xmode').find(b => b.textContent === 'Adjacency');
+adjTab.click();
+const adjTypeSel = getTypeSelect();
+const adjTypeOpts = adjTypeSel ? adjTypeSel.querySelectorAll('option').map(o => o.textContent) : [];
+const adjInitCols = matrixEl.querySelectorAll('.xvert').length;
+const adjInitGuard = matrixEl.querySelector('.xguard') ? matrixEl.querySelector('.xguard').textContent : '';
+
+// Filter Adjacency by Type = 'dungeon-branch'
+adjTypeSel.value = 'dungeon-branch';
+adjTypeSel.fire('change');
+const adjBranchCols = matrixEl.querySelectorAll('.xvert').length;
+const adjBranchHasGuard = !!matrixEl.querySelector('.xguard');
+
+// Reset Adjacency Type = '' and click Show all
+adjTypeSel.value = '';
+adjTypeSel.fire('change');
+const adjShowAllBtn = matrixEl.querySelector('.xguard-btn');
+if (adjShowAllBtn) adjShowAllBtn.click();
+const adjExpandedCols = matrixEl.querySelectorAll('.xvert').length;
+
+if (mounted && mounted.unmount) mounted.unmount();
+
+// Small cluster sanity check (20 entities -> no guard)
+const smallModel = new Cart.store.Model({
+  cluster: {id: 'sm', version: 1},
+  records: {entity: bigEnts.slice(0, 20), fact: bigFacts.filter(f => !f.subject.includes('#mon-')), 'schema-card': bigSchema}
+}, {layer_kind: 'general'});
+const smallEl = new FakeEl('div');
+const smallMounted = matrixView.mount(smallEl, {
+  cluster: 'sm', info: {id: 'sm', layer_kind: 'general', version: 1}, model: smallModel, mode: 'general',
+  selection: new Set(), store: Cart.store, isEnabled: () => true, onSelection: () => {},
+  navigate: () => {}, setFocus: () => {}, select: () => {}, refresh: () => {}
+});
+// Ensure completeness mode for small check
+const compTab = smallEl.querySelectorAll('.xmode').find(b => b.textContent === 'Facet completeness');
+if (compTab) compTab.click();
+const smallTbody = smallEl.querySelector('tbody');
+const smallRows = smallTbody ? smallTbody.querySelectorAll('tr').length : 0;
+const smallHasGuard = !!smallEl.querySelector('.xguard');
+if (smallMounted && smallMounted.unmount) smallMounted.unmount();
+
+console.log(JSON.stringify({
+  attrs: {
+    wideSourceSymbolFn: Cart.attrs.isWideScalar('objclass.h:material:mat-flesh'),
+    wideShortNumFn: Cart.attrs.isWideScalar('12'),
+    wideLongPlainFn: Cart.attrs.isWideScalar('a plain text scalar over thirty chars'),
+    cellSourceSymbolWide: !!(cellByPred('source-symbol') && cellByPred('source-symbol').classList.contains('is-wide')),
+    cellAcBaseWide: !!(cellByPred('ac-base') && cellByPred('ac-base').classList.contains('is-wide')),
+    cellShortCodeWide: !!(cellByPred('short-code') && cellByPred('short-code').classList.contains('is-wide')),
+    cellLongNoteWide: !!(cellByPred('long-note') && cellByPred('long-note').classList.contains('is-wide')),
+    cellAbsentWide: !!(cellByPred('corpse-effect') && cellByPred('corpse-effect').classList.contains('is-wide')),
+    cellAbsentClass: !!(cellByPred('corpse-effect') && cellByPred('corpse-effect').classList.contains('is-absent'))
+  },
+  matrix: {
+    typeCountsTotal: tc.total,
+    typeCountsList: tc.types,
+    guardDefaultGuarded: gDefault.guarded,
+    guardDefaultShown: gDefault.shown,
+    guardFilteredGuarded: gFiltered.guarded,
+    guardSmallGuarded: gSmall.guarded,
+    typeOptsInit,
+    initRowCount,
+    initGuardBanner,
+    initShowAllLabel,
+    roleRowCount,
+    roleHasGuard,
+    backToGuardCount,
+    expandedRowCount,
+    searchRowCount,
+    adjTypeOpts,
+    adjInitCols,
+    adjInitGuard,
+    adjBranchCols,
+    adjBranchHasGuard,
+    adjExpandedCols,
+    smallRows,
+    smallHasGuard
+  }
+}));
+")
+
+(fiveam:test ui-cycle6-attrs-wide-and-matrix-scale
+  (let ((attrs-css (uiop:read-file-string (merge-pathnames "lib/layout/attrs.css" (ui-source-root)) :external-format :utf-8)))
+    (fiveam:is-true (ppcre:scan "\\.attr-cell\\.is-wide\\{[^}]*grid-column:\\s*span\\s+2" attrs-css)
+                    ".attr-cell.is-wide must span 2 grid columns")
+    (fiveam:is-true (ppcre:scan "@media\\s*\\(max-width:\\s*540px\\)\\s*\\{\\s*\\.attr-cell\\.is-wide\\{[^}]*grid-column:\\s*auto" attrs-css)
+                    ".attr-cell.is-wide must collapse to auto under 540px"))
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; Cycle 6 UI helpers not checked")
+      (let* ((root (namestring (ui-source-root)))
+             (res (parse-json (uiop:run-program (list "node" "-e" *ui-cycle6-harness* root)
+                                                :output :string :error-output :string)))
+             (at (gethash "attrs" res))
+             (mx (gethash "matrix" res)))
+        ;; 1. attrs.js .is-wide
+        (fiveam:is-true (gethash "wideSourceSymbolFn" at))
+        (fiveam:is (null (gethash "wideShortNumFn" at)))
+        (fiveam:is-true (gethash "wideLongPlainFn" at))
+        (fiveam:is-true (gethash "cellSourceSymbolWide" at) "long monospace identifier gets .is-wide")
+        (fiveam:is (null (gethash "cellAcBaseWide" at)) "numeric scalar 12 does not get .is-wide")
+        (fiveam:is (null (gethash "cellShortCodeWide" at)) "short scalar '12' does not get .is-wide")
+        (fiveam:is-true (gethash "cellLongNoteWide" at) "plain string >30 chars gets .is-wide")
+        (fiveam:is (null (gethash "cellAbsentWide" at)) "verified-none chip does not get .is-wide")
+        (fiveam:is-true (gethash "cellAbsentClass" at))
+        ;; 2. Matrix Type selector & large-cluster guard
+        (fiveam:is (= 150 (gethash "typeCountsTotal" mx)) "stubs excluded from typeCounts total")
+        (fiveam:is-true (gethash "guardDefaultGuarded" mx))
+        (fiveam:is (= 80 (gethash "guardDefaultShown" mx)))
+        (fiveam:is (null (gethash "guardFilteredGuarded" mx)))
+        (fiveam:is (null (gethash "guardSmallGuarded" mx)))
+        (fiveam:is (equal '("All types" "dungeon-branch (8)" "role (12)" "monster (130)")
+                          (coerce (gethash "typeOptsInit" mx) 'list)))
+        (fiveam:is (= 80 (gethash "initRowCount" mx)) "large-cluster guard defaults to 80 rows")
+        (fiveam:is (search "Showing 80 of 150 entities" (gethash "initGuardBanner" mx)))
+        (fiveam:is (equal "Show all 150" (gethash "initShowAllLabel" mx)))
+        (fiveam:is (= 12 (gethash "roleRowCount" mx)) "Type filter shows all 12 roles")
+        (fiveam:is (null (gethash "roleHasGuard" mx)) "Type filter clears large-matrix guard")
+        (fiveam:is (= 80 (gethash "backToGuardCount" mx)) "clearing Type filter restores 80-row guard")
+        (fiveam:is (= 150 (gethash "expandedRowCount" mx)) "clicking Show all 150 renders all 150 rows")
+        (fiveam:is (= 1 (gethash "searchRowCount" mx)) "search filter narrows rows cleanly")
+        ;; Adjacency mode Type selector & column cap
+        (fiveam:is (equal '("All types" "dungeon-branch (8)" "role (12)" "monster (130)")
+                          (coerce (gethash "adjTypeOpts" mx) 'list)))
+        (fiveam:is (= 40 (gethash "adjInitCols" mx)) "Adjacency caps columns cleanly on >120 unfiltered entities")
+        (fiveam:is (search "Showing 40 of 150 linked entities" (gethash "adjInitGuard" mx)))
+        (fiveam:is (= 8 (gethash "adjBranchCols" mx)) "Adjacency Type filter shows all 8 dungeon-branch columns")
+        (fiveam:is (null (gethash "adjBranchHasGuard" mx)))
+        (fiveam:is (= 150 (gethash "adjExpandedCols" mx)) "clicking Show all in Adjacency expands columns")
+        ;; Small cluster unchanged
+        (fiveam:is (= 20 (gethash "smallRows" mx)))
+        (fiveam:is (null (gethash "smallHasGuard" mx))))))

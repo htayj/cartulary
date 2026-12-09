@@ -50,6 +50,13 @@ function formatScalar(v) {
   return JSON.stringify(v);
 }
 
+function isWideScalar(v) {
+  var text = formatScalar(v);
+  if (text.length > 30) return true;
+  if (text.length > 24 && /[:/_-]/.test(text)) return true;
+  return false;
+}
+
 function literalFactsOf(m, qid) {
   return (m.factsAbout(qid) || []).filter(function (f) {
     return S.objectQid(f) === null && f.predicate !== 'anchored-in';
@@ -152,7 +159,8 @@ function render(classified, opts) {
     parts.push(h('div', {'class': 'attr-grid'}, classified.scalars.map(function (item) {
       var def = opts.showCardinality && m ? m.predicateDef(item.predicate) : null;
       var isAbs = !!item.absent || S.isAbsentFact(item.fact);
-      return h('div', {'class': 'attr-cell' + (isAbs ? ' is-absent' : ''), 'data-pred': item.predicate},
+      var wide = !isAbs && isWideScalar(item.value);
+      return h('div', {'class': 'attr-cell' + (isAbs ? ' is-absent' : '') + (wide ? ' is-wide' : ''), 'data-pred': item.predicate},
         h('span', {'class': 'attr-k'}, P(item.predicate, 'predicate'), def && def.cardinality === 'single' ? h('span', {'class': 'mut'}, ' ¹') : null),
         h('span', {'class': 'attr-v'}, renderVal(item.fact, isAbs ? 'absent' : 'scalar')));
     })));
@@ -185,6 +193,7 @@ function render(classified, opts) {
 Cart.attrs = {
   SHORT_MAX: SHORT_MAX, PROSE_PREDS: PROSE_PREDS,
   boolValue: boolValue, isProsePredicate: isProsePredicate, isShortScalarLiteral: isShortScalarLiteral,
+  isWideScalar: isWideScalar,
   absentTitle: absentTitle, absentChip: absentChip,
   formatScalar: formatScalar, literalFactsOf: literalFactsOf, classify: classify, render: render
 };
