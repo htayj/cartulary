@@ -1,30 +1,32 @@
-html[data-theme=genera]{--bg:#fff;--fg:#000;--mut:#555;--line:#000;--card:#fff;--acc:#000;--ok:#000;--warn:#000;--bad:#000;--code:#fff;--hl:#fff;--sel:#000;
+html[data-theme=genera]{--g-bg:#fff;--g-fg:#000;--g-mut:#555;--g-sub:#ccc;--g-tint:#eee;color-scheme:light}
+html[data-theme=genera-inverted]{--g-bg:#000;--g-fg:#fff;--g-mut:#aaa;--g-sub:#333;--g-tint:#1a1a1a;color-scheme:dark}
+html[data-theme^=genera]{--bg:var(--g-bg);--fg:var(--g-fg);--mut:var(--g-mut);--line:var(--g-fg);--card:var(--g-bg);--acc:var(--g-fg);--ok:var(--g-fg);--warn:var(--g-fg);--bad:var(--g-fg);--code:var(--g-bg);--hl:var(--g-bg);--sel:var(--g-fg);
   --radius:0;--shadow:none;--sans:var(--mono);--serif:var(--mono);
-  --meta-concept:#000;--meta-relation:#000;--meta-invariant:#000;--meta-operation:#000;--meta-stub:#555;--meta-general:#000;color-scheme:light}
-html[data-theme=genera] body{font:13px/1.4 var(--mono)}
-html[data-theme=genera] header.top,html[data-theme=genera] nav.tabs,html[data-theme=genera] .editbar{border-bottom:1px solid #000}
-html[data-theme=genera] nav.tabs button{color:#000;border-bottom:0;padding:4px 10px}
-html[data-theme=genera] nav.tabs button[aria-selected=true]{background:#000;color:#fff}
-html[data-theme=genera] .pres,html[data-theme=genera] .pres-entity,html[data-theme=genera] .pres-cluster{color:#000;text-decoration:none;border-bottom:0}
-html[data-theme=genera] .pres:hover,html[data-theme=genera] .pres:focus{background:none;box-shadow:none;outline:1px solid #000;outline-offset:0}
-html[data-theme=genera] .pres-stub{font-style:italic;border-bottom:1px dotted #000}
-html[data-theme=genera] .pdoc{background:#000;color:#fff;border-top:1px solid #000}
-html[data-theme=genera] .status{border-top:1px solid #000;color:#000}
-html[data-theme=genera] .cmenu,html[data-theme=genera] .popover,html[data-theme=genera] .dialog,html[data-theme=genera] .toast{border:1px solid #000;box-shadow:3px 3px 0 0 #000;border-radius:0}
-html[data-theme=genera] .cmenu-item:hover,html[data-theme=genera] .cmenu-item:focus{background:#000;color:#fff}
-html[data-theme=genera] .toast{border-left-width:1px}
-html[data-theme=genera] input,html[data-theme=genera] select,html[data-theme=genera] textarea,html[data-theme=genera] button.act,html[data-theme=genera] button.more{border:1px solid #000;border-radius:0;background:#fff;color:#000}
-html[data-theme=genera] button.act.primary{background:#000;color:#fff}
-html[data-theme=genera] .pill,html[data-theme=genera] .meta{border-radius:0;color:#000;border-color:#000}
-html[data-theme=genera] .card,html[data-theme=genera] table,html[data-theme=genera] .pane-wrap{border:1px solid #000;border-radius:0}
-html[data-theme=genera] th{color:#000;border-bottom:1px solid #000}
-html[data-theme=genera] td{border-bottom:1px solid #ccc}
-html[data-theme=genera] pre{border:1px solid #000;border-radius:0}
-html[data-theme=genera] .err{border-radius:0;color:#000;border:1px solid #000;font-weight:bold}
-html[data-theme=genera] body.accepting .pres.acceptable{background:#fff;box-shadow:none;outline:2px solid #000}
-html[data-theme=genera] .pending{outline:1px dashed #000}
-html[data-theme=genera] .disputed{font-weight:bold;color:#000}
-html[data-theme=genera] .av-end .primary::after{content:''}
-html[data-theme=genera] .ragged{border-right:1px dashed #000}
-html[data-theme=genera] details>summary{color:#000}
-html[data-theme=genera] a{color:#000}
+  --meta-concept:var(--g-fg);--meta-relation:var(--g-fg);--meta-invariant:var(--g-fg);--meta-operation:var(--g-fg);--meta-stub:var(--g-mut);--meta-general:var(--g-fg)}
+html[data-theme^=genera] body{font:13px/1.4 var(--mono)}
+html[data-theme^=genera] header.top,html[data-theme^=genera] nav.tabs,html[data-theme^=genera] .editbar{border-bottom:1px solid var(--g-fg)}
+html[data-theme^=genera] nav.tabs button{color:var(--g-fg);border-bottom:0;padding:4px 10px}
+html[data-theme^=genera] nav.tabs button[aria-selected=true]{background:var(--g-fg);color:var(--g-bg)}
+html[data-theme^=genera] .pres,html[data-theme^=genera] .pres-entity,html[data-theme^=genera] .pres-cluster{color:var(--g-fg);text-decoration:none;border-bottom:0}
+html[data-theme^=genera] .pres:hover,html[data-theme^=genera] .pres:focus{background:none;box-shadow:none;outline:1px solid var(--g-fg);outline-offset:0}
+html[data-theme^=genera] .pres-stub{font-style:italic;border-bottom:1px dotted var(--g-fg)}
+html[data-theme^=genera] .pdoc{background:var(--g-fg);color:var(--g-bg);border-top:1px solid var(--g-fg)}
+html[data-theme^=genera] .status{border-top:1px solid var(--g-fg);color:var(--g-fg)}
+html[data-theme^=genera] .cmenu,html[data-theme^=genera] .popover,html[data-theme^=genera] .dialog,html[data-theme^=genera] .toast{border:1px solid var(--g-fg);box-shadow:3px 3px 0 0 var(--g-fg);border-radius:0}
+html[data-theme^=genera] .cmenu-item:hover,html[data-theme^=genera] .cmenu-item:focus{background:var(--g-fg);color:var(--g-bg)}
+html[data-theme^=genera] .toast{border-left-width:1px}
+html[data-theme^=genera] input,html[data-theme^=genera] select,html[data-theme^=genera] textarea,html[data-theme^=genera] button.act,html[data-theme^=genera] button.more{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg);color:var(--g-fg)}
+html[data-theme^=genera] button.act.primary{background:var(--g-fg);color:var(--g-bg)}
+html[data-theme^=genera] .pill,html[data-theme^=genera] .meta{border-radius:0;color:var(--g-fg);border-color:var(--g-fg)}
+html[data-theme^=genera] .card,html[data-theme^=genera] table,html[data-theme^=genera] .pane-wrap{border:1px solid var(--g-fg);border-radius:0}
+html[data-theme^=genera] th{color:var(--g-fg);border-bottom:1px solid var(--g-fg)}
+html[data-theme^=genera] td{border-bottom:1px solid var(--g-sub)}
+html[data-theme^=genera] pre{border:1px solid var(--g-fg);border-radius:0}
+html[data-theme^=genera] .err{border-radius:0;color:var(--g-fg);border:1px solid var(--g-fg);font-weight:bold}
+html[data-theme^=genera] body.accepting .pres.acceptable{background:var(--g-bg);box-shadow:none;outline:2px solid var(--g-fg)}
+html[data-theme^=genera] .pending{outline:1px dashed var(--g-fg)}
+html[data-theme^=genera] .disputed{font-weight:bold;color:var(--g-fg)}
+html[data-theme^=genera] .av-end .primary::after{content:''}
+html[data-theme^=genera] .ragged{border-right:1px dashed var(--g-fg)}
+html[data-theme^=genera] details>summary{color:var(--g-fg)}
+html[data-theme^=genera] a{color:var(--g-fg)}

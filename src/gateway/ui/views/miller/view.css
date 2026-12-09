@@ -42,12 +42,12 @@
 [data-view="miller"] .mqt{margin-top:10px;padding-top:6px;border-top:1px dotted var(--line);display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:12px}
 [data-view="miller"] .mqt select{max-width:170px}
 [data-view="miller"] .mqt-anchors{flex-basis:100%}
-html[data-theme=genera] [data-view="miller"] .mgrid{border:1px solid #000;border-radius:0}
-html[data-theme=genera] [data-view="miller"] .mcol-h{background:#fff;color:#000;border-bottom:1px solid #000}
-html[data-theme=genera] [data-view="miller"] .mcol-active .mcol-h{background:#000;color:#fff;box-shadow:none}
-html[data-theme=genera] [data-view="miller"] .mhandle{background:#000;opacity:1}
-html[data-theme=genera] [data-view="miller"] .mrow.active{background:#000;color:#fff;border-left-color:#000}
-html[data-theme=genera] [data-view="miller"] .mrow.active .pres,html[data-theme=genera] [data-view="miller"] .mrow.active .mut,html[data-theme=genera] [data-view="miller"] .mrow.active .meta{color:#fff;border-color:#fff}
-html[data-theme=genera] [data-view="miller"] .mrow:hover{background:none;outline:1px solid #000;outline-offset:-1px}
-html[data-theme=genera] [data-view="miller"] .comp-complete,html[data-theme=genera] [data-view="miller"] .comp-partial,html[data-theme=genera] [data-view="miller"] .comp-empty,html[data-theme=genera] [data-view="miller"] .comp-stub{color:inherit}
-html[data-theme=genera] [data-view="miller"] .mrow.pending{outline:1px dashed #000}
+html[data-theme^=genera] [data-view="miller"] .mgrid{border:1px solid var(--g-fg);border-radius:0}
+html[data-theme^=genera] [data-view="miller"] .mcol-h{background:var(--g-bg);color:var(--g-fg);border-bottom:1px solid var(--g-fg)}
+html[data-theme^=genera] [data-view="miller"] .mcol-active .mcol-h{background:var(--g-fg);color:var(--g-bg);box-shadow:none}
+html[data-theme^=genera] [data-view="miller"] .mhandle{background:var(--g-fg);opacity:1}
+html[data-theme^=genera] [data-view="miller"] .mrow.active{background:var(--g-fg);color:var(--g-bg);border-left-color:var(--g-fg)}
+html[data-theme^=genera] [data-view="miller"] .mrow.active .pres,html[data-theme^=genera] [data-view="miller"] .mrow.active .mut,html[data-theme^=genera] [data-view="miller"] .mrow.active .meta{color:var(--g-bg);border-color:var(--g-bg)}
+html[data-theme^=genera] [data-view="miller"] .mrow:hover{background:none;outline:1px solid var(--g-fg);outline-offset:-1px}
+html[data-theme^=genera] [data-view="miller"] .comp-complete,html[data-theme^=genera] [data-view="miller"] .comp-partial,html[data-theme^=genera] [data-view="miller"] .comp-empty,html[data-theme^=genera] [data-view="miller"] .comp-stub{color:inherit}
+html[data-theme^=genera] [data-view="miller"] .mrow.pending{outline:1px dashed var(--g-fg)}

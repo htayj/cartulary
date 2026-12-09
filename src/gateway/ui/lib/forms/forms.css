@@ -21,9 +21,9 @@
 .cf-diff .cf-plus{color:var(--ok)}
 .cf-diff .cf-minus{color:var(--bad)}
 .cf-input[hidden]{display:none}
-html[data-theme=genera] .cf-drop{border:1px solid #000;border-radius:0;box-shadow:3px 3px 0 0 #000}
-html[data-theme=genera] .cf-opt:hover,html[data-theme=genera] .cf-opt.active{background:#000;color:#fff}
-html[data-theme=genera] .cf-chip,html[data-theme=genera] .cf-anchor-picker{border:1px solid #000;border-radius:0}
-html[data-theme=genera] .cf-diff .cf-plus,html[data-theme=genera] .cf-diff .cf-minus{color:#000}
-html[data-theme=genera] .cf-diff .cf-minus{text-decoration:line-through}
-html[data-theme=genera] .cf-picker.cf-accepting .cf-input{outline:2px dashed #000}
+html[data-theme^=genera] .cf-drop{border:1px solid var(--g-fg);border-radius:0;box-shadow:3px 3px 0 0 var(--g-fg)}
+html[data-theme^=genera] .cf-opt:hover,html[data-theme^=genera] .cf-opt.active{background:var(--g-fg);color:var(--g-bg)}
+html[data-theme^=genera] .cf-chip,html[data-theme^=genera] .cf-anchor-picker{border:1px solid var(--g-fg);border-radius:0}
+html[data-theme^=genera] .cf-diff .cf-plus,html[data-theme^=genera] .cf-diff .cf-minus{color:var(--g-fg)}
+html[data-theme^=genera] .cf-diff .cf-minus{text-decoration:line-through}
+html[data-theme^=genera] .cf-picker.cf-accepting .cf-input{outline:2px dashed var(--g-fg)}

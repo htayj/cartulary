@@ -1,6 +1,6 @@
 #cart{--rk-taxonomy:#1f5f8b;--rk-contains:#6a3d9a;--rk-owns:#5d4037;--rk-assoc:#6b6b64;--rk-process:#2e7d32;--rk-constraint:#b15928}
 @media (prefers-color-scheme:dark){#cart{--rk-taxonomy:#7cb7e0;--rk-contains:#b9a0e0;--rk-owns:#c8a27a;--rk-assoc:#a4a39a;--rk-process:#7fcf84;--rk-constraint:#f0a070}}
-html[data-theme=genera] #cart{--rk-taxonomy:#000;--rk-contains:#000;--rk-owns:#000;--rk-assoc:#000;--rk-process:#000;--rk-constraint:#000}
+html[data-theme^=genera] #cart{--rk-taxonomy:var(--g-fg);--rk-contains:var(--g-fg);--rk-owns:var(--g-fg);--rk-assoc:var(--g-fg);--rk-process:var(--g-fg);--rk-constraint:var(--g-fg)}
 .sem-edge{fill:none;stroke:var(--rk-assoc);stroke-width:1.3}
 .sem-edge.rk-taxonomy{stroke:var(--rk-taxonomy)}
 .sem-edge.rk-contains{stroke:var(--rk-contains);stroke-width:1.6}
@@ -30,9 +30,9 @@ html[data-theme=genera] #cart{--rk-taxonomy:#000;--rk-contains:#000;--rk-owns:#0
 .sem-legend button{font:inherit;font-size:12px;display:inline-flex;align-items:center;gap:3px;padding:0 7px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 .sem-legend button.off{opacity:.4;text-decoration:line-through}
 .sem-legend .sem-g{font-family:var(--mono);font-weight:700}
-html[data-theme=genera] .sem-pill rect{fill:#fff;stroke:#000;rx:0;ry:0}
-html[data-theme=genera] .sem-pill text{fill:#000}
-html[data-theme=genera] .sem-marker .sem-mk-hollow{fill:#fff;stroke:#000}
-html[data-theme=genera] .sem-legend button{border:1px solid #000;border-radius:0;background:#fff;color:#000}
-html[data-theme=genera] .sem-legend button[aria-pressed=true]{background:#000;color:#fff}
-html[data-theme=genera] .sem-legend button[aria-pressed=true] .sem-edge{stroke:#fff}
+html[data-theme^=genera] .sem-pill rect{fill:var(--g-bg);stroke:var(--g-fg);rx:0;ry:0}
+html[data-theme^=genera] .sem-pill text{fill:var(--g-fg)}
+html[data-theme^=genera] .sem-marker .sem-mk-hollow{fill:var(--g-bg);stroke:var(--g-fg)}
+html[data-theme^=genera] .sem-legend button{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg);color:var(--g-fg)}
+html[data-theme^=genera] .sem-legend button[aria-pressed=true]{background:var(--g-fg);color:var(--g-bg)}
+html[data-theme^=genera] .sem-legend button[aria-pressed=true] .sem-edge{stroke:var(--g-bg)}

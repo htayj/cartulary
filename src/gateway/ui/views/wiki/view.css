@@ -32,10 +32,10 @@
 [data-view="wiki"] .bib li.current{background:var(--hl)}
 [data-view="wiki"] .linkish{background:none;border:0;color:var(--acc);cursor:pointer;font:inherit;padding:0}
 [data-view="wiki"] .wcq h4{margin:8px 0 2px;font-family:var(--sans);font-size:14px}
-html[data-theme=genera] [data-view="wiki"] .wviewer{font-family:var(--mono);font-size:13px}
-html[data-theme=genera] [data-view="wiki"] .wchapter h2{border-bottom:1px solid #000}
-html[data-theme=genera] [data-view="wiki"] .wpane{border:1px solid #000;border-radius:0}
-html[data-theme=genera] [data-view="wiki"] .warticle.current{background:none;outline:1px dashed #000}
-html[data-theme=genera] [data-view="wiki"] .bm,html[data-theme=genera] [data-view="wiki"] .cite .pres,html[data-theme=genera] [data-view="wiki"] .linkish,html[data-theme=genera] [data-view="wiki"] .wnote{color:#000}
-html[data-theme=genera] [data-view="wiki"] .bib li.current{background:#000;color:#fff}
-html[data-theme=genera] [data-view="wiki"] .wrel .rp-glyph{color:#000}
+html[data-theme^=genera] [data-view="wiki"] .wviewer{font-family:var(--mono);font-size:13px}
+html[data-theme^=genera] [data-view="wiki"] .wchapter h2{border-bottom:1px solid var(--g-fg)}
+html[data-theme^=genera] [data-view="wiki"] .wpane{border:1px solid var(--g-fg);border-radius:0}
+html[data-theme^=genera] [data-view="wiki"] .warticle.current{background:none;outline:1px dashed var(--g-fg)}
+html[data-theme^=genera] [data-view="wiki"] .bm,html[data-theme^=genera] [data-view="wiki"] .cite .pres,html[data-theme^=genera] [data-view="wiki"] .linkish,html[data-theme^=genera] [data-view="wiki"] .wnote{color:var(--g-fg)}
+html[data-theme^=genera] [data-view="wiki"] .bib li.current{background:var(--g-fg);color:var(--g-bg)}
+html[data-theme^=genera] [data-view="wiki"] .wrel .rp-glyph{color:var(--g-fg)}

@@ -86,24 +86,24 @@
 [data-view="alignment"] .aw-out{font-family:var(--mono);min-width:3em}
 [data-view="alignment"] .fsec{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:8px 0 2px}
 [data-view="alignment"] .adeltas{font-size:13px}
-html[data-theme=genera] [data-view="alignment"] .atab{border:1px solid #000;color:#000;border-radius:0}
-html[data-theme=genera] [data-view="alignment"] .atab[aria-selected=true]{background:#000;color:#fff;box-shadow:none}
-html[data-theme=genera] [data-view="alignment"] .acanvas,html[data-theme=genera] [data-view="alignment"] .aflow{border:1px solid #000;border-radius:0}
-html[data-theme=genera] [data-view="alignment"] .ribbon .line,html[data-theme=genera] [data-view="alignment"] .flink .line{stroke:#000}
-html[data-theme=genera] [data-view="alignment"] .ribbon .hatch{stroke:#000;opacity:1;stroke-width:6;stroke-dasharray:1 2}
-html[data-theme=genera] [data-view="alignment"] .ribbon.rel-partial-analog .line{stroke-dasharray:6 2}
-html[data-theme=genera] [data-view="alignment"] .ribbon.selected .line{stroke:#000;stroke-width:3.5}
-html[data-theme=genera] [data-view="alignment"] .arrowhead{fill:#000}
-html[data-theme=genera] [data-view="alignment"] .adrag{stroke:#000}
-html[data-theme=genera] [data-view="alignment"] .ahandle{color:#000}
-html[data-theme=genera] [data-view="alignment"] .arow.picked{background:#000;color:#fff;box-shadow:none}
-html[data-theme=genera] [data-view="alignment"] .arow.picked .pres{color:#fff}
-html[data-theme=genera] [data-view="alignment"] .apending{background:#fff;border:1px solid #000}
-html[data-theme=genera] [data-view="alignment"] .aop,html[data-theme=genera] [data-view="alignment"] .awbar{border-color:#000;color:#000;border-radius:0}
-html[data-theme=genera] [data-view="alignment"] .awbar{background:#000}
-html[data-theme=genera] [data-view="alignment"] .frow.unaccounted,html[data-theme=genera] [data-view="alignment"] .aunrow{color:#000;text-decoration:underline}
-html[data-theme=genera] [data-view="alignment"] .aunacc{border-left:4px double #000}
-html[data-theme=genera] [data-view="alignment"] .dlink,html[data-theme=genera] [data-view="alignment"] .aedge{stroke:#000}
-html[data-theme=genera] [data-view="alignment"] .agraph{background:#fff;outline:1px solid #000}
-html[data-theme=genera] [data-view="alignment"] .anode circle{stroke:#000;fill:#fff}
-html[data-theme=genera] [data-view="alignment"] .anode text{fill:#000}
+html[data-theme^=genera] [data-view="alignment"] .atab{border:1px solid var(--g-fg);color:var(--g-fg);border-radius:0}
+html[data-theme^=genera] [data-view="alignment"] .atab[aria-selected=true]{background:var(--g-fg);color:var(--g-bg);box-shadow:none}
+html[data-theme^=genera] [data-view="alignment"] .acanvas,html[data-theme^=genera] [data-view="alignment"] .aflow{border:1px solid var(--g-fg);border-radius:0}
+html[data-theme^=genera] [data-view="alignment"] .ribbon .line,html[data-theme^=genera] [data-view="alignment"] .flink .line{stroke:var(--g-fg)}
+html[data-theme^=genera] [data-view="alignment"] .ribbon .hatch{stroke:var(--g-fg);opacity:1;stroke-width:6;stroke-dasharray:1 2}
+html[data-theme^=genera] [data-view="alignment"] .ribbon.rel-partial-analog .line{stroke-dasharray:6 2}
+html[data-theme^=genera] [data-view="alignment"] .ribbon.selected .line{stroke:var(--g-fg);stroke-width:3.5}
+html[data-theme^=genera] [data-view="alignment"] .arrowhead{fill:var(--g-fg)}
+html[data-theme^=genera] [data-view="alignment"] .adrag{stroke:var(--g-fg)}
+html[data-theme^=genera] [data-view="alignment"] .ahandle{color:var(--g-fg)}
+html[data-theme^=genera] [data-view="alignment"] .arow.picked{background:var(--g-fg);color:var(--g-bg);box-shadow:none}
+html[data-theme^=genera] [data-view="alignment"] .arow.picked .pres{color:var(--g-bg)}
+html[data-theme^=genera] [data-view="alignment"] .apending{background:var(--g-bg);border:1px solid var(--g-fg)}
+html[data-theme^=genera] [data-view="alignment"] .aop,html[data-theme^=genera] [data-view="alignment"] .awbar{border-color:var(--g-fg);color:var(--g-fg);border-radius:0}
+html[data-theme^=genera] [data-view="alignment"] .awbar{background:var(--g-fg)}
+html[data-theme^=genera] [data-view="alignment"] .frow.unaccounted,html[data-theme^=genera] [data-view="alignment"] .aunrow{color:var(--g-fg);text-decoration:underline}
+html[data-theme^=genera] [data-view="alignment"] .aunacc{border-left:4px double var(--g-fg)}
+html[data-theme^=genera] [data-view="alignment"] .dlink,html[data-theme^=genera] [data-view="alignment"] .aedge{stroke:var(--g-fg)}
+html[data-theme^=genera] [data-view="alignment"] .agraph{background:var(--g-bg);outline:1px solid var(--g-fg)}
+html[data-theme^=genera] [data-view="alignment"] .anode circle{stroke:var(--g-fg);fill:var(--g-bg)}
+html[data-theme^=genera] [data-view="alignment"] .anode text{fill:var(--g-fg)}

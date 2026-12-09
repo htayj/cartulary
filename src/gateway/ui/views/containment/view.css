@@ -55,13 +55,13 @@
 [data-view="containment"] .ct-rels li{break-inside:avoid;margin:1px 0}
 [data-view="containment"] .ct-rk{font-family:var(--mono);font-weight:700}
 [data-view="containment"] .ct-verb{font-family:var(--mono);font-size:12px}
-html[data-theme=genera] [data-view="containment"] .ctsvg,html[data-theme=genera] [data-view="containment"] .ct-strip{border:1px solid #000;border-radius:0;background:#fff}
-html[data-theme=genera] [data-view="containment"] .ct-banner{border:1px solid #000;border-left-width:4px;border-radius:0;background:#fff;color:#000}
-html[data-theme=genera] [data-view="containment"] .ct-rect,html[data-theme=genera] [data-view="containment"] .ct-cont>.ct-rect{fill:#fff;stroke:#000;rx:0;ry:0}
-html[data-theme=genera] [data-view="containment"] .ct-hbar,html[data-theme=genera] [data-view="containment"] .ct-band{fill:#000;rx:0;ry:0}
-html[data-theme=genera] [data-view="containment"] .ct-syn .ct-head .ct-hbar{fill:#555}
-html[data-theme=genera] [data-view="containment"] .ct-hname{fill:#fff;font-family:var(--mono)}
-html[data-theme=genera] [data-view="containment"] .ct-count{fill:#fff;rx:0;ry:0}
-html[data-theme=genera] [data-view="containment"] .ct-name,html[data-theme=genera] [data-view="containment"] .ct-meta,html[data-theme=genera] [data-view="containment"] .ct-ctext{fill:#000;font-family:var(--mono)}
-html[data-theme=genera] [data-view="containment"] .ct-box.sel>.ct-rect,html[data-theme=genera] [data-view="containment"] .ct-box.hov>.ct-rect,html[data-theme=genera] [data-view="containment"] .ct-box.hit>.ct-rect,html[data-theme=genera] [data-view="containment"] .ct-box.near>.ct-rect,html[data-theme=genera] [data-view="containment"] .ct-box.hov-near>.ct-rect{stroke:#000;stroke-width:3}
-html[data-theme=genera] [data-view="containment"] .ct-box.near>.ct-rect,html[data-theme=genera] [data-view="containment"] .ct-box.hov-near>.ct-rect{stroke-dasharray:4 2}
+html[data-theme^=genera] [data-view="containment"] .ctsvg,html[data-theme^=genera] [data-view="containment"] .ct-strip{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg)}
+html[data-theme^=genera] [data-view="containment"] .ct-banner{border:1px solid var(--g-fg);border-left-width:4px;border-radius:0;background:var(--g-bg);color:var(--g-fg)}
+html[data-theme^=genera] [data-view="containment"] .ct-rect,html[data-theme^=genera] [data-view="containment"] .ct-cont>.ct-rect{fill:var(--g-bg);stroke:var(--g-fg);rx:0;ry:0}
+html[data-theme^=genera] [data-view="containment"] .ct-hbar,html[data-theme^=genera] [data-view="containment"] .ct-band{fill:var(--g-fg);rx:0;ry:0}
+html[data-theme^=genera] [data-view="containment"] .ct-syn .ct-head .ct-hbar{fill:var(--g-mut)}
+html[data-theme^=genera] [data-view="containment"] .ct-hname{fill:var(--g-bg);font-family:var(--mono)}
+html[data-theme^=genera] [data-view="containment"] .ct-count{fill:var(--g-bg);rx:0;ry:0}
+html[data-theme^=genera] [data-view="containment"] .ct-name,html[data-theme^=genera] [data-view="containment"] .ct-meta,html[data-theme^=genera] [data-view="containment"] .ct-ctext{fill:var(--g-fg);font-family:var(--mono)}
+html[data-theme^=genera] [data-view="containment"] .ct-box.sel>.ct-rect,html[data-theme^=genera] [data-view="containment"] .ct-box.hov>.ct-rect,html[data-theme^=genera] [data-view="containment"] .ct-box.hit>.ct-rect,html[data-theme^=genera] [data-view="containment"] .ct-box.near>.ct-rect,html[data-theme^=genera] [data-view="containment"] .ct-box.hov-near>.ct-rect{stroke:var(--g-fg);stroke-width:3}
+html[data-theme^=genera] [data-view="containment"] .ct-box.near>.ct-rect,html[data-theme^=genera] [data-view="containment"] .ct-box.hov-near>.ct-rect{stroke-dasharray:4 2}

@@ -49,18 +49,18 @@
 [data-view="hierarchy"] .he.retracting{opacity:.35}
 [data-view="hierarchy"] .arrowhead{fill:var(--mut)}
 [data-view="hierarchy"] .helabel{font:10px var(--mono);fill:var(--mut);paint-order:stroke;stroke:var(--card);stroke-width:3px;pointer-events:none}
-html[data-theme=genera] [data-view="hierarchy"] .hsvg,html[data-theme=genera] [data-view="hierarchy"] .hdetail{border:1px solid #000;border-radius:0;background:#fff}
-html[data-theme=genera] [data-view="hierarchy"] .hrect{fill:#fff;stroke:#000;stroke-width:1}
-html[data-theme=genera] [data-view="hierarchy"] .hbox.op .hrect,html[data-theme=genera] [data-view="hierarchy"] .m-type .hrect{fill:#eee;stroke:#000}
-html[data-theme=genera] [data-view="hierarchy"] .hn.selected .hrect{fill:#000;stroke:#000}
-html[data-theme=genera] [data-view="hierarchy"] .hn.selected .hlabel{fill:#fff}
-html[data-theme=genera] [data-view="hierarchy"] .hn.focus .hrect{stroke-width:3}
-html[data-theme=genera] [data-view="hierarchy"] .hbox:hover .hrect,html[data-theme=genera] [data-view="hierarchy"] .hbox:focus .hrect{fill:#fff;stroke-width:2.5}
-html[data-theme=genera] [data-view="hierarchy"] .hlabel,html[data-theme=genera] [data-view="hierarchy"] .hbadge{fill:#000;font-family:var(--mono)}
-html[data-theme=genera] [data-view="hierarchy"] .he,html[data-theme=genera] [data-view="hierarchy"] .he.align,html[data-theme=genera] [data-view="hierarchy"] .he.back,html[data-theme=genera] [data-view="hierarchy"] .he.pending{stroke:#000}
-html[data-theme=genera] [data-view="hierarchy"] .arrowhead{fill:#000}
-html[data-theme=genera] [data-view="hierarchy"] .htoggle circle{stroke:#000}
-html[data-theme=genera] [data-view="hierarchy"] .htoggle text{fill:#000}
-html[data-theme=genera] [data-view="hierarchy"] .hplus circle{fill:#000}
-html[data-theme=genera] [data-view="hierarchy"] .hplus text{fill:#fff}
-html[data-theme=genera] [data-view="hierarchy"] .helabel{fill:#000;stroke:#fff}
+html[data-theme^=genera] [data-view="hierarchy"] .hsvg,html[data-theme^=genera] [data-view="hierarchy"] .hdetail{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg)}
+html[data-theme^=genera] [data-view="hierarchy"] .hrect{fill:var(--g-bg);stroke:var(--g-fg);stroke-width:1}
+html[data-theme^=genera] [data-view="hierarchy"] .hbox.op .hrect,html[data-theme^=genera] [data-view="hierarchy"] .m-type .hrect{fill:var(--g-tint);stroke:var(--g-fg)}
+html[data-theme^=genera] [data-view="hierarchy"] .hn.selected .hrect{fill:var(--g-fg);stroke:var(--g-fg)}
+html[data-theme^=genera] [data-view="hierarchy"] .hn.selected .hlabel{fill:var(--g-bg)}
+html[data-theme^=genera] [data-view="hierarchy"] .hn.focus .hrect{stroke-width:3}
+html[data-theme^=genera] [data-view="hierarchy"] .hbox:hover .hrect,html[data-theme^=genera] [data-view="hierarchy"] .hbox:focus .hrect{fill:var(--g-bg);stroke-width:2.5}
+html[data-theme^=genera] [data-view="hierarchy"] .hlabel,html[data-theme^=genera] [data-view="hierarchy"] .hbadge{fill:var(--g-fg);font-family:var(--mono)}
+html[data-theme^=genera] [data-view="hierarchy"] .he,html[data-theme^=genera] [data-view="hierarchy"] .he.align,html[data-theme^=genera] [data-view="hierarchy"] .he.back,html[data-theme^=genera] [data-view="hierarchy"] .he.pending{stroke:var(--g-fg)}
+html[data-theme^=genera] [data-view="hierarchy"] .arrowhead{fill:var(--g-fg)}
+html[data-theme^=genera] [data-view="hierarchy"] .htoggle circle{stroke:var(--g-fg)}
+html[data-theme^=genera] [data-view="hierarchy"] .htoggle text{fill:var(--g-fg)}
+html[data-theme^=genera] [data-view="hierarchy"] .hplus circle{fill:var(--g-fg)}
+html[data-theme^=genera] [data-view="hierarchy"] .hplus text{fill:var(--g-bg)}
+html[data-theme^=genera] [data-view="hierarchy"] .helabel{fill:var(--g-fg);stroke:var(--g-bg)}

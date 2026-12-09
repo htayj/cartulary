@@ -29,7 +29,7 @@
 [data-view="inspector"].modify-mode .val{opacity:.6}
 [data-view="inspector"].modify-mode .val.modifiable{opacity:1;outline:1px dotted var(--warn)}
 [data-view="inspector"].modify-mode .val.modifiable .fact-handle{color:var(--warn);font-weight:700}
-html[data-theme=genera] [data-view="inspector"] .ipane-h{background:#000;color:#fff}
-html[data-theme=genera] [data-view="inspector"] .ipane-h .pres,html[data-theme=genera] [data-view="inspector"] .ipane-h .mut{color:#fff}
-html[data-theme=genera] [data-view="inspector"] .irel .rp-glyph{color:#000}
-html[data-theme=genera] [data-view="inspector"] .ipane,html[data-theme=genera] [data-view="inspector"] .iside{border:1px solid #000;border-radius:0}
+html[data-theme^=genera] [data-view="inspector"] .ipane-h{background:var(--g-fg);color:var(--g-bg)}
+html[data-theme^=genera] [data-view="inspector"] .ipane-h .pres,html[data-theme^=genera] [data-view="inspector"] .ipane-h .mut{color:var(--g-bg)}
+html[data-theme^=genera] [data-view="inspector"] .irel .rp-glyph{color:var(--g-fg)}
+html[data-theme^=genera] [data-view="inspector"] .ipane,html[data-theme^=genera] [data-view="inspector"] .iside{border:1px solid var(--g-fg);border-radius:0}

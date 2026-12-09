@@ -355,7 +355,7 @@ function splitMenu(anchor) {
 }
 
 function setTheme(t) {
-  var theme = t === 'genera' ? 'genera' : 'neutral';
+  var theme = (t === 'genera' || t === 'genera-inverted') ? t : 'neutral';
   d.store('cart.theme', theme);
   document.documentElement.setAttribute('data-theme', theme);
   if (els.root) els.root.setAttribute('data-theme', theme);
@@ -389,7 +389,7 @@ function renderHeader() {
     h('div', {'class': 'ctl-group'},
       d.button('Views ▾', function (ev) { viewsMenu(ev.currentTarget); }, {'aria-haspopup': 'dialog'}),
       d.button(state.split ? 'Unsplit' : 'Split ▾', function (ev) { splitMenu(ev.currentTarget); }, {'aria-haspopup': 'dialog'}),
-      d.field('Theme', d.select([['neutral', 'Neutral'], ['genera', 'Genera']], d.store('cart.theme') || 'neutral', {
+      d.field('Theme', d.select([['neutral', 'Neutral'], ['genera', 'Genera'], ['genera-inverted', 'Genera (Inverted)']], d.store('cart.theme') || 'neutral', {
         onchange: function (ev) { setTheme(ev.target.value); }}))));
 }
 
