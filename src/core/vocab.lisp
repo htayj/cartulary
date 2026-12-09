@@ -84,7 +84,31 @@
   :general :catalog :synthesize :design)
 
 (define-vocabulary export-format +export-formats+
-  :jsonl :trig)
+  :jsonl :trig :statice :joshua)
+
+(define-vocabulary export-status +export-statuses+
+  :all :active)
+
+(define-vocabulary export-encoding +export-encodings+
+  :utf8 :ascii-lossy :ascii-json-escape)
+
+(define-vocabulary export-anchor-mode +export-anchor-modes+
+  :inline :batches :omit)
+
+(define-vocabulary export-justifications-mode +export-justifications-modes+
+  :true :false :auto)
+
+(define-vocabulary statice-profile +statice-profiles+
+  :reified-466 :domain-466)
+
+(define-vocabulary joshua-mode +joshua-modes+
+  :per-predicate :typed-generic)
+
+(define-vocabulary joshua-tms +joshua-tms-models+
+  :ltms :default)
+
+(define-vocabulary import-if-exists +import-if-exists-policies+
+  :error :replace)
 
 (define-vocabulary match-kind +match-kinds+
   :exact :alias :trigram :embedding)

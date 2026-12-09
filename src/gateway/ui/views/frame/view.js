@@ -35,19 +35,36 @@ function slotEditor(o) {
     render();
     if (firstEditor) firstEditor.focus();
   }
-  function kindsFor(i) { return i.valueKind === 'entity' ? ['entity'] : ['literal', 'json']; }
-  function label() {
-    var alts = slot.alternatives.length > 1 ? h('span', {'class': 'falts', role: 'radiogroup', 'aria-label': slot.facet + ' alternatives'},
-      slot.alternatives.map(function (p, i) {
-        return [i ? h('span', {'class': 'mut'}, ' | ') : null, h('button', {type: 'button', role: 'radio', 'aria-checked': String(p === state.chosen),
-          'class': 'falt' + (p === state.chosen ? ' chosen' : ''), disabled: !!o.readOnly, onclick: function () { choose(p); }}, p)];
-      })) : P(slot.alternatives[0], 'predicate', {label: phrase(slot.alternatives[0])});
-    var i = info(state.chosen);
-    return h('div', {'class': 'flabel'}, alts, slot.required ? h('span', {'class': 'freq', title: 'required (' + slot.source + ')'}, ' *') : null,
-      h('div', {'class': 'fhint mut'}, i.cardinality + ' · ' + i.valueKind + (i.defined ? '' : i.pillar ? ' · pillar' : ' · undefined predicate')));
+  function kindsFor(i) {
+    if (i.valueKind === 'entity') return ['entity'];
+    if (i.literalDatatype === 'json') return ['json'];
+    if (i.allowedValues || i.literalDatatype === 'boolean' || i.literalDatatype === 'integer' || i.literalDatatype === 'decimal' || i.literalDatatype === 'date') return ['literal'];
+    return ['literal', 'json'];
   }
-  function readOnlyValues(values) {
-    return values.length ? values.map(function (v, k) { return [k ? ', ' : '', chipLabel(v)]; }) : h('span', {'class': 'mut'}, '—');
+  function isSlotReadOnly(p, i) {
+    if (o.readOnly) return true;
+    return !o.isNew && !!i.readOnly && !!(slot.values && slot.values[p] && slot.values[p].length > 0);
+  }
+  function label() {
+    var i = info(state.chosen);
+    var ro = isSlotReadOnly(state.chosen, i);
+    var alts = slot.alternatives.length > 1 ? h('span', {'class': 'falts', role: 'radiogroup', 'aria-label': slot.facet + ' alternatives'},
+      slot.alternatives.map(function (p, idx) {
+        return [idx ? h('span', {'class': 'mut'}, ' | ') : null, h('button', {type: 'button', role: 'radio', 'aria-checked': String(p === state.chosen),
+          'class': 'falt' + (p === state.chosen ? ' chosen' : ''), disabled: ro, onclick: function () { choose(p); }}, p)];
+      })) : P(slot.alternatives[0], 'predicate', {label: phrase(slot.alternatives[0])});
+    var hintParts = [i.cardinality, i.valueKind + (i.literalDatatype ? ' (' + i.literalDatatype + ')' : '')];
+    if (i.rangeTypes && i.rangeTypes.length) hintParts.push('→ ' + i.rangeTypes.join('|'));
+    if (i.unique) hintParts.push('unique');
+    if (i.readOnly) hintParts.push('read-only');
+    if (i.defaultValue !== undefined) hintParts.push('default: ' + (typeof i.defaultValue === 'object' ? JSON.stringify(i.defaultValue) : String(i.defaultValue)));
+    if (!i.defined) hintParts.push(i.pillar ? 'pillar' : 'undefined predicate');
+    return h('div', {'class': 'flabel'}, alts, slot.required ? h('span', {'class': 'freq', title: 'required (' + slot.source + ')'}, ' *') : null,
+      h('div', {'class': 'fhint mut'}, hintParts.join(' · ')));
+  }
+  function readOnlyValues(values, showBadge) {
+    var body = values.length ? values.map(function (v, k) { return [k ? ', ' : '', chipLabel(v)]; }) : h('span', {'class': 'mut'}, '—');
+    return showBadge ? [body, ' ', h('span', {'class': 'freadonly-badge mut', title: 'Read-only predicate: cannot be modified once populated'}, '🔒 read-only')] : body;
   }
   function singleCell(p, i, values) {
     if (values[0] && S.isAbsent(values[0])) {
@@ -55,8 +72,10 @@ function slotEditor(o) {
         h('button', {type: 'button', 'class': 'cf-x', title: 'Clear verified absence', 'aria-label': 'Clear ' + p,
           onclick: function () { set([]); render(); }}, '×')];
     }
-    var ed = F.widgets.valueEditor({model: mdl, kind: values[0] ? F.slots.kindOf(values[0]) : i.valueKind, kinds: kindsFor(i), value: values[0] || null,
-      choices: i.choices, label: p, prompt: 'Use as ' + p + (o.subjectLabel ? ' of ' + o.subjectLabel : ''), size: 30,
+    var ed = F.widgets.valueEditor({model: mdl, kind: values[0] ? F.slots.kindOf(values[0]) : (i.literalDatatype === 'json' ? 'json' : i.valueKind),
+      kinds: kindsFor(i), value: values[0] || null,
+      choices: i.choices, allowedValues: i.allowedValues, datatype: i.literalDatatype, rangeTypes: i.rangeTypes, defaultValue: i.defaultValue,
+      label: p, prompt: 'Use as ' + p + (o.subjectLabel ? ' of ' + o.subjectLabel : ''), size: 30,
       placeholder: p === 'root' ? 'true, or a short justification' : null,
       onChange: function (w) {
         var t = w.text();
@@ -74,7 +93,9 @@ function slotEditor(o) {
       return h('span', {'class': 'cf-chip'}, chipLabel(v), ' ', h('button', {type: 'button', 'class': 'cf-x', 'aria-label': 'Remove value',
         onclick: function () { var vs = values.slice(); vs.splice(k, 1); set(vs); render(); }}, '×'));
     });
-    var add = F.widgets.valueEditor({model: mdl, kind: i.valueKind, kinds: kindsFor(i), choices: i.choices, label: 'Add ' + p, size: 22, noAccept: i.valueKind === 'entity'});
+    var add = F.widgets.valueEditor({model: mdl, kind: i.literalDatatype === 'json' ? 'json' : i.valueKind, kinds: kindsFor(i),
+      choices: i.choices, allowedValues: i.allowedValues, datatype: i.literalDatatype, rangeTypes: i.rangeTypes, defaultValue: i.defaultValue,
+      label: 'Add ' + p, size: 22, noAccept: i.valueKind === 'entity'});
     firstEditor = add;
     function addNow() {
       var obj;
@@ -100,8 +121,10 @@ function slotEditor(o) {
     var p = state.chosen;
     var i = info(p);
     var values = state.values[p] || [];
+    var slotLocked = !o.readOnly && isSlotReadOnly(p, i);
+    el.classList.toggle('is-readonly', slotLocked);
     var cell;
-    if (o.readOnly) cell = readOnlyValues(values);
+    if (o.readOnly || slotLocked) cell = readOnlyValues(values, slotLocked);
     else cell = i.cardinality === 'single' ? singleCell(p, i, values) : multiCell(p, i, values);
     var rel = slot.relations && slot.relations.length ? h('div', {'class': 'fhint mut'}, 'also satisfied by relation ',
       slot.relations.map(function (r, k) { return [k ? ', ' : '', P(r.qid, 'entity')]; })) : null;
@@ -151,12 +174,32 @@ Cart.registerView({
         Cart.cmd.queue.isOpen() ? h('strong', {'class': 'fqueue'}, ' · Begin Edits open: writes queue') : null));
     }
 
-    var ef = {qid: live.qid[m.id] || null, draft: {}, dirty: {}, extra: [], envelope: null, reason: '', slotEls: {}};
+    var ef = {qid: live.qid[m.id] || null, draft: {}, dirty: {}, extra: [], envelope: null, reason: '', slotEls: {}, meta: null, metaDirty: false};
 
     function loadEntity(qid, keepDirty) {
       ef.qid = qid;
       live.qid[m.id] = qid;
-      if (!keepDirty) { ef.dirty = {}; ef.extra = []; ef.envelope = null; }
+      if (!keepDirty) { ef.dirty = {}; ef.extra = []; ef.envelope = null; ef.meta = null; ef.metaDirty = false; }
+    }
+
+    function entityMetaSpec(e) {
+      if (!e || !ef.meta) return null;
+      var origName = e.canonical_name || '';
+      var newName = String(ef.meta.canonical_name || '').trim();
+      var origSummary = e.summary || '';
+      var newSummary = String(ef.meta.summary || '');
+      var origAliases = (e.aliases || []).slice().sort().join('\u0000');
+      var newAliases = String(ef.meta.aliases || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+      var newAliasesKey = newAliases.slice().sort().join('\u0000');
+      var origType = e.type || '';
+      var newType = String(ef.meta.type || '').trim();
+      var spec = {slug: e.slug};
+      var changed = false;
+      if (newName !== origName && newName) { spec.canonical_name = newName; changed = true; }
+      if (newSummary !== origSummary) { spec.summary = newSummary; changed = true; }
+      if (newAliasesKey !== origAliases) { spec.aliases = newAliases; changed = true; }
+      if (newType !== origType && newType) { spec.type = newType; changed = true; }
+      return changed ? spec : null;
     }
 
     function entitySlots() {
@@ -198,6 +241,14 @@ Cart.registerView({
           })));
         return;
       }
+      if (!ef.metaDirty || !ef.meta) {
+        ef.meta = {
+          canonical_name: e.canonical_name || '',
+          summary: e.summary || '',
+          aliases: (e.aliases || []).join(', '),
+          type: e.type || ''
+        };
+      }
       var slots = entitySlots();
       var allPreds = [];
       slots.forEach(function (s) { s.alternatives.forEach(function (p) { allPreds.push(p); }); });
@@ -215,8 +266,12 @@ Cart.registerView({
       var applyBtn = d.button(Cart.cmd.queue.isOpen() ? 'Queue edits' : 'End', apply, {'class': 'act primary'});
       function updateDiff() {
         var df = currentDiff();
-        d.replace(diffEl, h('div', {'class': 'fsec'}, 'Pending changes (' + (df.tells.length + df.untells.length) + ')'), F.widgets.diffList(df));
-        applyBtn.disabled = !(df.tells.length || df.untells.length);
+        var metaSpec = entityMetaSpec(e);
+        var metaFields = metaSpec ? Object.keys(metaSpec).filter(function (k) { return k !== 'slug'; }) : [];
+        var total = df.tells.length + df.untells.length + metaFields.length;
+        var metaNote = metaFields.length ? h('div', {'class': 'fmeta-diff mut'}, 'Entity metadata: ' + metaFields.join(', ')) : null;
+        d.replace(diffEl, h('div', {'class': 'fsec'}, 'Pending changes (' + total + ')'), metaNote, F.widgets.diffList(df));
+        applyBtn.disabled = !total;
         reasonRow.classList.toggle('needed', df.untells.length > 0);
       }
       function onSlot(state, preds) {
@@ -224,25 +279,47 @@ Cart.registerView({
         ef.envelope = null;
         updateDiff();
       }
+      function onMetaChange() { ef.metaDirty = true; ef.envelope = null; updateDiff(); }
+      var metaTypes = F.slots.typeTree(m);
+      var metaName = h('input', {'class': 'fmeta-name', size: 32, value: ef.meta.canonical_name, disabled: !editable, 'aria-label': 'Canonical name', placeholder: 'Canonical name',
+        oninput: function () { ef.meta.canonical_name = metaName.value; onMetaChange(); }});
+      var metaTypeOpts = [['', '(no type)']].concat(metaTypes.map(function (t) {
+        return [t.type, new Array(t.depth + 1).join('  ') + t.type + (t.card ? ' · ' + t.card.meta_kind : '')];
+      }));
+      if (ef.meta.type && !metaTypes.some(function (t) { return t.type === ef.meta.type; })) metaTypeOpts.push([ef.meta.type, ef.meta.type]);
+      var metaType = d.select(metaTypeOpts, ef.meta.type, {'class': 'fmeta-type', disabled: !editable, 'aria-label': 'Entity type',
+        onchange: function () { ef.meta.type = metaType.value; onMetaChange(); }});
+      metaType.value = ef.meta.type;
+      var metaAliases = h('input', {'class': 'fmeta-aliases', size: 32, value: ef.meta.aliases, disabled: !editable, 'aria-label': 'Aliases', placeholder: 'comma-separated',
+        oninput: function () { ef.meta.aliases = metaAliases.value; onMetaChange(); }});
+      var metaSummary = h('textarea', {'class': 'fmeta-summary', rows: 2, cols: 48, value: ef.meta.summary, disabled: !editable, 'aria-label': 'Summary',
+        oninput: function () { ef.meta.summary = metaSummary.value; onMetaChange(); }});
+      var metaBox = h('fieldset', {'class': 'fgroup fmeta'}, h('legend', null, 'Entity metadata'),
+        h('div', {'class': 'av'},
+          h('div', {'class': 'av-row'}, h('label', null, h('span', {'class': 'av-prompt'}, 'Canonical name:'), ' ', metaName)),
+          h('div', {'class': 'av-row'}, h('label', null, h('span', {'class': 'av-prompt'}, 'Type:'), ' ', metaType)),
+          h('div', {'class': 'av-row'}, h('label', null, h('span', {'class': 'av-prompt'}, 'Aliases:'), ' ', metaAliases)),
+          h('div', {'class': 'av-row'}, h('label', null, h('span', {'class': 'av-prompt'}, 'Summary:'), ' ', metaSummary))));
       function apply() {
         var df = currentDiff();
-        if (!df.tells.length && !df.untells.length) return;
+        var metaSpec = entityMetaSpec(e);
+        if (!df.tells.length && !df.untells.length && !metaSpec) return;
         if (df.untells.length && !ef.reason.trim()) { d.replace(err, 'A reason is required to retract ' + df.untells.length + ' value(s).'); reason.focus(); return; }
-        var opts = {view: 'frame', label: 'Frame: tell ' + df.tells.length + ' fact(s) on ' + m.label(ef.qid)};
+        var why = ef.reason.trim();
+        var payload = {};
+        if (typeof m.version === 'number') payload.expected_version = m.version;
+        if (df.untells.length) payload.untells = df.untells.map(function (f) { return {fact_id: f.id, reason: why}; });
+        if (metaSpec) payload.entities = [metaSpec];
+        if (df.tells.length) payload.facts = df.tells;
+        var opts = {view: 'frame', label: 'Frame: mutate ' + m.label(ef.qid)};
         if (catalog && df.tells.length) {
           if (!anchors.keys().length) { d.replace(err, 'Catalog facts must cite at least one source anchor.'); return; }
           opts.source_anchor_keys = anchors.keys();
         }
         d.replace(err, '');
         applyBtn.disabled = true;
-        var why = ef.reason.trim();
-        var chain = df.untells.reduce(function (p, f) {
-          return p.then(function () { return Cart.cmd.untell(m.id, f.id, why, {quiet: df.untells.length > 2}); });
-        }, Promise.resolve(null));
-        chain.then(function () {
-          return df.tells.length ? Cart.cmd.tell(m.id, df.tells, opts) : null;
-        }).then(function (r) {
-          ef.dirty = {}; ef.extra = []; ef.reason = '';
+        Cart.cmd.mutate(m.id, payload, opts).then(function (r) {
+          ef.dirty = {}; ef.extra = []; ef.reason = ''; ef.meta = null; ef.metaDirty = false;
           ef.envelope = r && r.queued ? h('p', {'class': 'mut'}, 'Queued. End Edits in the edit bar sends them with a version check.')
             : (r ? Cart.cmd.envelope(r, m.id) : null) || h('p', {'class': 'mut'}, 'Saved.');
           renderEntity();
@@ -275,21 +352,21 @@ Cart.registerView({
           ' ', h('span', {'class': 'fglyph comp-' + comp.cls, title: comp.label}, comp.glyph + ' ' + comp.label), h('div', {'class': 'mut fqid'}, ef.qid),
           ctx.isEnabled('miller') ? d.button('Miller', function () { ctx.navigate('miller', ef.qid, 'entity'); }) : null, ' ',
           ctx.isEnabled('inspector') ? d.button('Inspect', function () { ctx.navigate('inspector', ef.qid, 'entity'); }) : null),
-        editable ? null : h('p', {'class': 'mut fnote'}, 'Read-only: ' + m.layer + ' clusters do not take tell. Synthesis entities change through apply_derivation (Alignment view).'),
-        groups, addRow,
+        editable ? null : h('p', {'class': 'mut fnote'}, 'Read-only: ' + m.layer + ' clusters do not take mutate/tell. Synthesis entities change through apply_derivation (Alignment view).'),
+        metaBox, groups, addRow,
         editable ? h('div', {'class': 'fend'}, diffEl,
           reasonRow,
           anchors ? h('details', {'class': 'fanchors', open: !autoKeys.length},
             h('summary', null, 'Source anchors ' + (autoKeys.length ? '(' + autoKeys.join(', ') + ')' : '(required: none found on the entity)')), anchors) : null,
           err,
-          h('div', {'class': 'av-end'}, d.button('Abort', function () { ef.dirty = {}; ef.extra = []; ef.envelope = null; renderEntity(); }), ' ', applyBtn,
-            h('span', {'class': 'mut'}, ' uses these values (source_ref: ' + Cart.cmd.sourceRef('frame') + ')'))) : null,
+          h('div', {'class': 'av-end'}, d.button('Abort', function () { ef.dirty = {}; ef.extra = []; ef.meta = null; ef.metaDirty = false; ef.envelope = null; renderEntity(); }), ' ', applyBtn,
+            h('span', {'class': 'mut'}, ' atomic mutate (source_ref: ' + Cart.cmd.sourceRef('frame') + ')'))) : null,
         ef.envelope ? h('div', {'class': 'fenv card'}, h('div', {'class': 'fsec'}, 'Server envelope'), ef.envelope) : null);
       updateDiff();
       api.focusSlot = function (p) { if (ef.slotEls[p]) { ef.slotEls[p].scrollIntoView({block: 'nearest'}); ef.slotEls[p].focusEditor(); } };
     }
 
-    var nf = {meta: 'concept', type: '', values: {}, chosen: {}, extra: [], envelope: null, name: '', slug: '', aliases: '', summary: '', slugTouched: false};
+    var nf = {meta: 'concept', type: '', values: {}, touched: {}, chosen: {}, extra: [], envelope: null, name: '', slug: '', aliases: '', summary: '', slugTouched: false};
 
     function renderNew() {
       if (!F.slots.canTell(m)) {
@@ -311,12 +388,12 @@ Cart.registerView({
       summary.addEventListener('input', function () { nf.summary = summary.value; });
       var kindCtl;
       if (catalog) {
-        kindCtl = d.select(F.slots.PILLAR_KINDS, nf.meta, {'aria-label': 'Meta kind', onchange: function () { nf.meta = kindCtl.value; nf.values = {}; renderNew(); }});
+        kindCtl = d.select(F.slots.PILLAR_KINDS, nf.meta, {'aria-label': 'Meta kind', onchange: function () { nf.meta = kindCtl.value; nf.values = {}; nf.touched = {}; renderNew(); }});
       } else {
         var types = F.slots.typeTree(m);
         kindCtl = d.select([['', '(no type)']].concat(types.map(function (t) {
           return [t.type, new Array(t.depth + 1).join('  ') + t.type + (t.card ? ' · ' + t.card.meta_kind : '')];
-        })), nf.type, {'aria-label': 'Type', onchange: function () { nf.type = kindCtl.value; nf.values = {}; renderNew(); }});
+        })), nf.type, {'aria-label': 'Type', onchange: function () { nf.type = kindCtl.value; nf.values = {}; nf.touched = {}; renderNew(); }});
       }
       var slots = catalog ? F.slots.templateSlots(m, nf.meta, null) : F.slots.templateSlots(m, null, nf.type || null);
       var have = {};
@@ -327,12 +404,23 @@ Cart.registerView({
         var o = {}; o[p] = F.slots.predicateInfo(m, p);
         slots.push({facet: p, alternatives: [p], chosen: p, source: 'other', required: false, satisfied: false, relations: [], values: {}, info: o});
       });
+      slots.forEach(function (s) {
+        var p = nf.chosen[s.facet] || s.chosen;
+        var i = s.info[p] || F.slots.predicateInfo(m, p);
+        if (!nf.touched[p] && !(nf.values[p] && nf.values[p].length) && i && i.defaultValue !== undefined) {
+          var defObj = F.slots.defaultObject(m, i);
+          if (defObj) nf.values[p] = [defObj];
+        }
+      });
       var slotEls = slotGroups(slots).map(function (g) {
         return h('fieldset', {'class': 'fgroup'}, h('legend', null, g.title), g.slots.map(function (s) {
           var vals = {};
           s.alternatives.forEach(function (p) { vals[p] = nf.values[p] || []; });
-          return slotEditor({model: mdl, slot: s, values: vals, chosen: nf.chosen[s.facet] || s.chosen, subjectLabel: nf.name || 'the new entity',
-            onChange: function (state, preds) { nf.chosen[s.facet] = state.chosen; preds.forEach(function (p) { nf.values[p] = state.values[p]; }); }});
+          return slotEditor({model: mdl, slot: s, values: vals, chosen: nf.chosen[s.facet] || s.chosen, isNew: true, subjectLabel: nf.name || 'the new entity',
+            onChange: function (state, preds) {
+              nf.chosen[s.facet] = state.chosen;
+              preds.forEach(function (p) { nf.values[p] = state.values[p]; nf.touched[p] = 1; });
+            }});
         }));
       });
       var addPred = F.widgets.predicateSelect({model: mdl, label: 'Add slot', allowNew: !catalog, pillar: !catalog});
@@ -370,7 +458,7 @@ Cart.registerView({
           nf.envelope = r && r.queued ? h('p', {'class': 'mut'}, 'Queued. End Edits sends it.') : Cart.cmd.envelope(r, m.id);
           var qid = m.id + '#' + s;
           nf.lastQid = qid;
-          nf.values = {}; nf.chosen = {}; nf.extra = []; nf.name = ''; nf.slug = ''; nf.aliases = ''; nf.summary = ''; nf.slugTouched = false;
+          nf.values = {}; nf.touched = {}; nf.chosen = {}; nf.extra = []; nf.name = ''; nf.slug = ''; nf.aliases = ''; nf.summary = ''; nf.slugTouched = false;
           renderNew();
         };
         if (catalog) {
@@ -401,12 +489,13 @@ Cart.registerView({
         var subject = m.id + '#' + s;
         var facts = [];
         vals.forEach(function (v) { v.values.forEach(function (o) { facts.push({subject: subject, predicate: v.predicate, object: o}); }); });
-        if (!facts.length) { d.replace(err, 'tell needs at least one fact: fill a slot (or add one) before creating the entity.'); return; }
-        Cart.cmd.tell(m.id, facts, {view: 'frame', entities: [spec], label: 'create ' + s}).then(done, function (e) { d.replace(err, e.message); });
+        var payload = {entities: [spec], facts: facts};
+        if (typeof m.version === 'number') payload.expected_version = m.version;
+        Cart.cmd.mutate(m.id, payload, {view: 'frame', label: 'create ' + s}).then(done, function (e) { d.replace(err, e.message); });
       }
       d.replace(body,
         h('p', {'class': 'mut fnote'}, catalog ? 'catalog_entity: one pillar entity, its facets and relations, cited against source anchors.'
-          : 'Creates the entity through tell with an entities[] spec; its type drives the expected slots.'),
+          : 'Creates the entity atomically through mutate (facts are optional); its type drives the expected slots.'),
         h('div', {'class': 'av fnew'},
           h('div', {'class': 'av-row'}, h('label', null, h('span', {'class': 'av-prompt'}, catalog ? 'Meta kind:' : 'Type:'), ' ', kindCtl)),
           h('div', {'class': 'av-row'}, h('label', null, h('span', {'class': 'av-prompt'}, 'Name:'), ' ', name), ' ', d.button('Check duplicates', checkDup)),
@@ -419,7 +508,7 @@ Cart.registerView({
           d.button('Add', function () { var p = addPred.value(); if (p && !have[p]) { nf.extra.push(p); renderNew(); } })),
         anchors ? h('div', {'class': 'fanchors'}, h('div', {'class': 'fsec'}, 'Source anchors (required; uncataloged first)'), anchors) : null,
         err,
-        h('div', {'class': 'av-end'}, d.button('Abort', function () { nf.values = {}; nf.chosen = {}; nf.extra = []; nf.name = ''; nf.slug = ''; nf.aliases = ''; nf.summary = ''; nf.slugTouched = false; renderNew(); }), ' ',
+        h('div', {'class': 'av-end'}, d.button('Abort', function () { nf.values = {}; nf.touched = {}; nf.chosen = {}; nf.extra = []; nf.name = ''; nf.slug = ''; nf.aliases = ''; nf.summary = ''; nf.slugTouched = false; renderNew(); }), ' ',
           d.button(catalog ? 'Catalog entity' : 'Create entity', submit, {'class': 'act primary'}),
           h('span', {'class': 'mut'}, Cart.cmd.queue.isOpen() ? ' queued until End Edits' : ' uses these values')),
         nf.envelope ? h('div', {'class': 'fenv card'}, h('div', {'class': 'fsec'}, 'Server envelope'), nf.envelope,

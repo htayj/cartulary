@@ -9,6 +9,14 @@
 [data-view="jtms"] .jmain{min-width:0;display:flex;flex-direction:column;gap:6px}
 [data-view="jtms"] .jhead{font-family:var(--mono);font-size:13px;display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 [data-view="jtms"] .jwhy{font-size:13px}
+[data-view="jtms"] .jjusts{border:1px solid var(--line);border-radius:var(--radius);background:var(--card);padding:6px 10px;font-size:12px}
+[data-view="jtms"] .jjusts[hidden]{display:none}
+[data-view="jtms"] .jjust-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:3px 0;border-bottom:1px dotted var(--line)}
+[data-view="jtms"] .jjust-row:last-child{border-bottom:0}
+[data-view="jtms"] .jjust-row.is-disabled{opacity:.65}
+[data-view="jtms"] .jjust-row.is-disabled .jmnemonic{text-decoration:line-through;color:var(--mut)}
+[data-view="jtms"] .jpill.jjust-disabled{color:var(--mut);border-color:var(--mut);border-style:dashed;text-decoration:line-through}
+[data-view="jtms"] .jmnemonic{font-family:var(--mono);font-weight:600}
 [data-view="jtms"] .jcontrols{margin-bottom:0;font-size:12px}
 [data-view="jtms"] .jcontrols input[type=range]{width:90px;vertical-align:middle}
 [data-view="jtms"] .jstatus{font-family:var(--mono)}
@@ -50,7 +58,9 @@
 [data-view="jtms"] .jj.lost .jrect{stroke:var(--bad);stroke-dasharray:3 2}
 [data-view="jtms"] .jj.backup .jrect{stroke:var(--ok);stroke-width:3}
 [data-view="jtms"] .jj.disabled{opacity:.5}
+[data-view="jtms"] .jj.disabled .jt1{text-decoration:line-through;fill:var(--mut)}
 [data-view="jtms"] .je{fill:none;stroke:var(--mut);stroke-width:1.2;opacity:.8}
+[data-view="jtms"] .je.disabled{opacity:.35;stroke-dasharray:2 3}
 [data-view="jtms"] .je.support{stroke:var(--fg);stroke-width:1.6}
 [data-view="jtms"] .je.lost{stroke:var(--bad);stroke-dasharray:4 3}
 [data-view="jtms"] .je.backup{stroke:var(--ok);stroke-width:3.2;opacity:1}

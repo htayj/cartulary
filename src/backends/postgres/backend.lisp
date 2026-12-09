@@ -186,6 +186,57 @@ and explicit initargs override the connection settings."
           (apply-update id update))
         version))))
 
+(defmethod replace-cluster-snapshot ((backend postgres-backend) cluster-id snapshot &key (if-exists :error))
+  (check-cluster-id cluster-id)
+  (check-vocab 'import-if-exists if-exists :field "if_exists")
+  (let* ((cluster (snapshot-cluster snapshot))
+         (version (max 1 (cluster-version cluster))))
+    (unless (string= (cluster-id cluster) cluster-id)
+      (invalid "cluster" "Snapshot cluster ~A does not match target cluster ~A."
+               (cluster-id cluster) cluster-id))
+    (with-backend (backend)
+      (pg:with-transaction (:read-committed-rw)
+        (pg:query "SELECT pg_advisory_xact_lock(hashtext($1))" cluster-id :none)
+        (let ((exists (pg:query "SELECT 1 FROM clusters WHERE id = $1" cluster-id :single)))
+          (when (and exists (eq if-exists :error))
+            (invalid "cluster" "Cluster ~A already exists." cluster-id))
+          (when exists
+            (dolist (stmt '("DELETE FROM entity_vectors WHERE cluster_id = $1"
+                            "DELETE FROM derivations WHERE synth_cluster_id = $1"
+                            "DELETE FROM alignments WHERE synth_cluster_id = $1"
+                            "DELETE FROM synthesis_profiles WHERE synth_cluster_id = $1"
+                            "DELETE FROM cq_resolutions WHERE cluster_id = $1"
+                            "DELETE FROM justifications WHERE cluster_id = $1"
+                            "DELETE FROM facts WHERE cluster_id = $1"
+                            "DELETE FROM entities WHERE cluster_id = $1"
+                            "DELETE FROM schema_cards WHERE cluster_id = $1"
+                            "DELETE FROM predicates WHERE cluster_id = $1"
+                            "DELETE FROM source_anchors WHERE cluster_id = $1"))
+              (pg:execute stmt cluster-id)))
+          (let ((row (encode-row cluster cluster-id)))
+            (setf (gethash "version" row) version)
+            (insert-row 'cluster row
+                        "ON CONFLICT (id) DO UPDATE SET
+                           description = EXCLUDED.description,
+                           prefix = EXCLUDED.prefix,
+                           layer_kind = EXCLUDED.layer_kind,
+                           gate_status = EXCLUDED.gate_status,
+                           version = EXCLUDED.version,
+                           last_commit = EXCLUDED.last_commit,
+                           parent_revision_id = EXCLUDED.parent_revision_id,
+                           imported_cluster_ids = EXCLUDED.imported_cluster_ids,
+                           created_at = EXCLUDED.created_at,
+                           created_at_wire = EXCLUDED.created_at_wire"))
+          (let ((inserts '())
+                (upserts '()))
+            (loop for (class-name . slot) in +snapshot-record-slots+
+                  do (if (member class-name +upsert-record-types+)
+                         (setf upserts (append upserts (slot-value snapshot slot)))
+                         (setf inserts (append inserts (slot-value snapshot slot)))))
+            (when inserts (insert-records inserts cluster-id))
+            (dolist (record upserts) (upsert-record record cluster-id)))
+          version)))))
+
 (defmethod ensure-competency-pack ((backend postgres-backend) (pack competency-pack))
   (with-backend (backend)
     (pg:with-transaction ()

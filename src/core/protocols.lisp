@@ -35,19 +35,53 @@
 (defgeneric load-entity-vectors (backend cluster-id model)
   (:documentation "→ (values qids matrix text-hashes): MATRIX is a row-major (simple-array single-float (*)) of n×dimension; TEXT-HASHES is a sequence of the stored text-hash strings, parallel to QIDS."))
 
-(defgeneric export-cluster (backend cluster-id format stream &key include-justifications)
-  (:documentation "Write cluster CLUSTER-ID to STREAM as FORMAT (:jsonl or :trig)."))
+(defvar *export-events* nil
+  "Optional list of review EVENT records for the exported cluster, used by since-revision filtering.")
 
-(defgeneric write-snapshot (format snapshot stream &key include-justifications)
-  (:documentation "Serialize SNAPSHOT. Core provides :jsonl and :trig."))
+(defgeneric export-cluster (backend cluster-id format stream
+                            &key include-justifications status encoding
+                                 subgraph hops closed since-revision
+                                 dedup-anchors justifications profile mode tms)
+  (:documentation "Write cluster CLUSTER-ID to STREAM as FORMAT (:jsonl, :trig, :statice, or :joshua)."))
+
+(defgeneric write-snapshot (format snapshot stream
+                            &key include-justifications status encoding
+                                 subgraph hops closed since-revision
+                                 dedup-anchors justifications profile mode tms)
+  (:documentation "Serialize SNAPSHOT. Core provides :jsonl, :trig, :statice, and :joshua."))
+
+(defgeneric replace-cluster-snapshot (backend cluster-id snapshot &key if-exists)
+  (:documentation "Atomically create or replace CLUSTER-ID with SNAPSHOT.
+IF-EXISTS is :error or :replace. Returns the persisted cluster version."))
 
 (defmethod export-cluster ((backend storage-backend) cluster-id format stream
-                           &key (include-justifications t))
-  (write-snapshot (check-vocab 'export-format format :field "format")
-                  (load-cluster-snapshot backend cluster-id
-                                         :include-justifications include-justifications)
-                  stream
-                  :include-justifications include-justifications))
+                           &key (include-justifications t include-justifications-p)
+                                status encoding subgraph (hops 0) (closed t)
+                                since-revision dedup-anchors justifications
+                                profile mode tms)
+  (let* ((fmt (check-vocab 'export-format format :field "format"))
+         (load-justs (cond ((eq justifications :false) nil)
+                           ((member justifications '(:true :auto)) t)
+                           (include-justifications-p include-justifications)
+                           (t t)))
+         (*export-events* (when since-revision
+                            (list-events backend :cluster-id cluster-id))))
+    (write-snapshot fmt
+                    (load-cluster-snapshot backend cluster-id
+                                           :include-justifications load-justs)
+                    stream
+                    :include-justifications load-justs
+                    :status status
+                    :encoding encoding
+                    :subgraph subgraph
+                    :hops hops
+                    :closed closed
+                    :since-revision since-revision
+                    :dedup-anchors dedup-anchors
+                    :justifications justifications
+                    :profile profile
+                    :mode mode
+                    :tms tms)))
 
 ;;; entity-resolver (ACTION_PLAN §2.2)
 
@@ -149,6 +183,10 @@
 (defgeneric get-gaps (kb cluster &key target kinds))
 
 (defgeneric get-frontier (kb cluster))
+
+(defgeneric import-cluster (kb cluster-id snapshot &key if-exists agent-id)
+  (:documentation "Import or restore SNAPSHOT (a CLUSTER-SNAPSHOT or JSONL string/stream) into CLUSTER-ID.
+IF-EXISTS is :error or :replace."))
 
 (defgeneric derive-findings (kb cluster state)
   (:documentation "→ list of FINDING; each layer's rule pack contributes a method.")

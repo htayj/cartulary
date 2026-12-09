@@ -431,9 +431,10 @@ Cart.registerView({
         function build() {
           var info = F.slots.predicateInfo(m, line.pred());
           line.editor = F.widgets.valueEditor({model: mdl, kind: info.valueKind, choices: info.choices,
+            allowedValues: info.allowedValues, datatype: info.literalDatatype, rangeTypes: info.rangeTypes, defaultValue: info.defaultValue,
             kinds: info.valueKind === 'entity' ? ['entity'] : ['literal', 'json'], label: line.pred() + ' of ' + m.label(p.qid),
             prompt: 'Use as ' + line.pred() + ' of ' + m.label(p.qid), size: 20,
-            text: line.pred() === 'root' ? 'true' : ''});
+            text: line.pred() === 'root' ? 'true' : (info.defaultValue !== undefined ? String(info.defaultValue) : '')});
           line.editor.onEnter(submit);
           d.replace(holder, line.editor);
         }

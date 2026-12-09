@@ -522,6 +522,20 @@
   :output (s-object (req "events" (s-array (s-event)))
                     (req "next_since" (s-nullable (s-timestamp)))))
 
+(define-tool "import_cluster" (:general)
+  "Import or restore a cluster from a canonical JSONL snapshot."
+  :input (s-object (req "cluster" (s-cluster-id))
+                   (req "jsonl" (s-text))
+                   (opt "if_exists" (s-vocab 'import-if-exists :default "error")))
+  :output (s-object (req "cluster" (s-cluster-info))
+                    (req "imported_counts"
+                         (s-object (req "entities" (s-count))
+                                   (req "facts" (s-count))
+                                   (req "justifications" (s-count))
+                                   (req "schema_cards" (s-count))
+                                   (req "predicate_defs" (s-count))
+                                   (req "anchors" (s-count))))))
+
 ;;; 12–16: Layer 1 cataloging tools
 
 (define-tool "seed_source_anchors" (:general :catalog)

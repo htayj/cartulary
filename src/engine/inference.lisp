@@ -320,11 +320,13 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
       (changeset-update changeset :fact-status :fact-id id :status :disputed))
     (nreverse fact-ids)))
 
-(defun tell-event (cluster-id agent-id now fact-ids created source-ref)
-  (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id :kind :tell :actor agent-id :created-at now
-                        :payload (json-object "fact_ids" (coerce (remove-duplicates fact-ids :test #'string=) 'vector)
-                                              "created_entities" (coerce created 'vector)
-                                              "source_ref" source-ref)))
+(defun tell-event (cluster-id agent-id now fact-ids created source-ref &optional cluster-version)
+  (let ((payload (json-object "fact_ids" (coerce (remove-duplicates fact-ids :test #'string=) 'vector)
+                              "created_entities" (coerce created 'vector)
+                              "source_ref" source-ref)))
+    (when cluster-version (setf (gethash "cluster_version" payload) cluster-version))
+    (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id :kind :tell :actor agent-id :created-at now
+                          :payload payload)))
 
 (defmethod tell ((kb knowledge-base) (cluster cluster) assertions
                  &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version)
@@ -353,7 +355,8 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
               (changeset-update changeset :anchor-coverage
                                 :anchor-id (source-anchor-id anchor)
                                 :status :cataloged))))
-        (changeset-insert changeset (tell-event cluster-id agent-id now fact-ids created source-ref))
+        (changeset-insert changeset (tell-event cluster-id agent-id now fact-ids created source-ref
+                                                (1+ (state-version state))))
         (let ((new-state (commit-to-state kb state changeset)))
           (append (list :fact-ids fact-ids
                         :created-entities created
@@ -434,13 +437,15 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
                                               :actor agent-id :created-at now
                                               :payload (json-object "fact_id" fact-id
                                                                     "cascaded" (coerce cascaded 'vector)
-                                                                    "reason" reason)))
+                                                                    "reason" reason
+                                                                    "cluster_version" (1+ (state-version state)))))
       (let ((new-state (commit-to-state kb state changeset)))
         (list :retracted fact-id :cascaded cascaded :cluster-version (state-version new-state))))))
 
 ;;; mutate
 
-(defun mutate-event (cluster-id agent-id now retracted cascaded fact-ids created updated source-ref)
+(defun mutate-event (cluster-id agent-id now retracted cascaded fact-ids created updated source-ref
+                     &optional cluster-version)
   (let ((kind (cond (fact-ids :tell)
                     (retracted :untell)
                     (t :entity-defined)))
@@ -451,6 +456,7 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
                               "created_entities" (coerce created 'vector)
                               "updated_entities" (coerce updated 'vector))))
     (when source-ref (setf (gethash "source_ref" payload) source-ref))
+    (when cluster-version (setf (gethash "cluster_version" payload) cluster-version))
     (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id :kind kind
                           :actor agent-id :created-at now :payload payload)))
 
@@ -508,7 +514,8 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
                                 :status :cataloged))))
         (changeset-insert changeset
                           (mutate-event cluster-id agent-id now direct-retracted cascaded
-                                        fact-ids created updated source-ref))
+                                        fact-ids created updated source-ref
+                                        (1+ (state-version state))))
         (let* ((new-state (commit-to-state kb state changeset))
                (retracted-subjects (loop for fid in direct-retracted
                                          for f = (wm-fact wm fid)
@@ -592,7 +599,8 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
                                                                       "fact_id" fact-id
                                                                       "justification_id" justification-id
                                                                       "retracted_facts" (coerce out-ids 'vector)
-                                                                      "reason" reason)))
+                                                                      "reason" reason
+                                                                      "cluster_version" (1+ (state-version state)))))
         (let* ((new-state (commit-to-state kb state changeset))
                (new-wm (state-wm new-state))
                (updated-fact (wm-fact new-wm fact-id))

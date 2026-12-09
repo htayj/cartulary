@@ -265,6 +265,36 @@ commit is all-or-nothing under one lock."))
                  (1+ actual))
             (unless committed (txn-rollback txn))))))))
 
+(defmethod replace-cluster-snapshot ((backend memory-backend) cluster-id snapshot &key (if-exists :error))
+  (check-cluster-id cluster-id)
+  (check-vocab 'import-if-exists if-exists :field "if_exists")
+  (let ((cluster (copy-record (snapshot-cluster snapshot))))
+    (unless (string= (cluster-id cluster) cluster-id)
+      (invalid "cluster" "Snapshot cluster ~A does not match target cluster ~A."
+               (cluster-id cluster) cluster-id))
+    (when (zerop (cluster-version cluster))
+      (setf (cluster-version cluster) 1))
+    (with-backend-lock (backend)
+      (when (and (eq if-exists :error) (gethash cluster-id (backend-clusters backend)))
+        (invalid "cluster" "Cluster ~A already exists." cluster-id))
+      (let ((store (make-cluster-store :cluster cluster)))
+        (loop for (class-name . slot) in +snapshot-record-slots+
+              do (dolist (record (slot-value snapshot slot))
+                   (check-record-cluster record cluster-id)
+                   (let ((copy (copy-record record))
+                         (table (cluster-table store class-name))
+                         (key (record-sort-key record)))
+                     (when (typep copy 'source-anchor)
+                       (setf (gethash (source-anchor-id copy) (cs-anchor-ids store)) key))
+                     (setf (gethash key table) copy))))
+        (check-justification-targets store)
+        ;; Drop stale entity vectors for this cluster
+        (dolist (key (alexandria:hash-table-keys (backend-vectors backend)))
+          (when (and (consp key) (string= (first key) cluster-id))
+            (remhash key (backend-vectors backend))))
+        (setf (gethash cluster-id (backend-clusters backend)) store)
+        (cluster-version cluster)))))
+
 ;;; Competency packs
 
 (defmethod ensure-competency-pack ((backend memory-backend) pack)

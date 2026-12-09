@@ -229,6 +229,35 @@
             (error 'stale-cluster-version :expected expected :actual (if current (cluster-version current) 0))))
         version))))
 
+(defmethod replace-cluster-snapshot ((backend oxigraph-backend) cluster-id snapshot &key (if-exists :error))
+  (check-cluster-id cluster-id)
+  (check-vocab 'import-if-exists if-exists :field "if_exists")
+  (bt:with-lock-held ((writer-lock cluster-id))
+    (let* ((cluster (json->record 'cluster (wire-form (snapshot-cluster snapshot))))
+           (old (read-cluster backend cluster-id)))
+      (unless (string= (cluster-id cluster) cluster-id)
+        (invalid "cluster" "Snapshot cluster ~A does not match target cluster ~A."
+                 (cluster-id cluster) cluster-id))
+      (when (and old (eq if-exists :error))
+        (invalid "cluster" "Cluster ~A already exists." cluster-id))
+      (when (zerop (cluster-version cluster))
+        (setf (cluster-version cluster) 1))
+      (let* ((records (snapshot-records snapshot :include-justifications t))
+             (after (quad-set (cons cluster records) cluster))
+             (empty (make-hash-table :test 'equal)))
+        (dolist (r records) (check-owner r cluster-id))
+        (when old
+          (update-store backend
+                        (format nil "DROP SILENT GRAPH <~A> ; DROP SILENT GRAPH <~A> ; DROP SILENT GRAPH <~A> ; DROP SILENT GRAPH <~A> ; DELETE WHERE { GRAPH <~A> { ~A ?p ?o } }"
+                                (main-graph old) (prov-graph cluster-id) (work-graph cluster-id)
+                                (vec-graph cluster-id) +meta+ (term-text (cluster-iri cluster-id)))))
+        (update-store backend
+                      (with-output-to-string (out)
+                        (write-line "INSERT DATA {" out)
+                        (write-difference after empty out)
+                        (write-line "}" out)))
+        (cluster-version cluster)))))
+
 (defmethod ensure-competency-pack ((backend oxigraph-backend) pack)
   (let ((questions (remove-duplicates (competency-pack-questions pack)
                                      :key #'competency-question-cq-code :test #'equal)))

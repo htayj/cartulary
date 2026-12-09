@@ -12,6 +12,8 @@
 .cf-row{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 .cf-value{display:inline-flex;flex-wrap:wrap;gap:3px;align-items:center}
 .cf-json{font-family:var(--mono);font-size:12px;vertical-align:middle}
+.cf-type-hint{font-family:var(--mono);font-size:11px;padding:0 4px;border:1px solid var(--line);border-radius:3px}
+.cf-num{font-family:var(--mono)}
 .cf-choices{max-width:46px}
 .cf-multi{display:inline-flex;flex-wrap:wrap;gap:3px;align-items:center}
 .cf-chip{display:inline-flex;gap:2px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:0 2px 0 7px;font-size:12px;background:var(--card)}

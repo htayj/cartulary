@@ -130,10 +130,19 @@ function envelopeNodes(r, cluster) {
   var P = Cart.present, out = [];
   function row(label, items) { if (items && items.length) out.push(h('div', {'class': 'env-row'}, h('span', {'class': 'env-k'}, label + ' '), items)); }
   function sep(nodes) { var o = []; nodes.forEach(function (n, i) { if (i) o.push(', '); o.push(n); }); return o; }
-  if (r.fact_ids) row('asserted', [r.fact_ids.length + ' fact(s)']);
-  if (r.retracted) row('retracted', [d.shortId(r.retracted)]);
+  if (r.fact_ids && r.fact_ids.length) row('asserted', [r.fact_ids.length + ' fact(s)']);
+  if (r.retracted) {
+    var ret = Array.isArray(r.retracted) ? r.retracted : [r.retracted];
+    if (ret.length) row('retracted', [sep(ret.map(d.shortId))]);
+  }
+  if (r.retracted_facts && r.retracted_facts.length) row('retracted', [sep(r.retracted_facts.map(d.shortId))]);
+  if (r.justification_id) {
+    row('unjustified', [d.shortId(r.justification_id) + (r.fact_status ? ' → ' + r.fact_status : '') +
+      (r.remaining_justifications !== undefined ? ' (' + r.remaining_justifications + ' remaining)' : '')]);
+  }
   if (r.cascaded) row('cascaded', [r.cascaded.length ? sep(r.cascaded.map(d.shortId)) : 'none']);
   row('created', sep(list(r.created_entities).map(function (q) { return P(q, 'entity'); })));
+  row('updated', sep(list(r.updated_entities).map(function (q) { return P(q, 'entity'); })));
   if (r.entity && r.entity.qid) row('cataloged', [P(r.entity.qid, 'entity')]);
   list(r.missing_expected_facets).forEach(function (mf) {
     row('missing facets', [P(mf.entity, 'entity'), ': ', sep(list(mf.predicates).map(function (p) {
@@ -178,7 +187,26 @@ function lastWrite(text, kind) {
   if (Cart.shell && Cart.shell.noteWrite) Cart.shell.noteWrite(text, kind);
 }
 
+function isStaleVersionError(e) {
+  if (!e) return false;
+  var errObj = e.data && e.data.error ? e.data.error : null;
+  var code = errObj && errObj.code;
+  var kind = errObj && errObj.data && errObj.data.kind;
+  if (code === -32013 || kind === 'stale-cluster-version') return true;
+  return e.status === 409 && /stale|version/i.test(String(e.message || ''));
+}
+
+function staleConflictMessage(e, cluster) {
+  var errObj = e && e.data && e.data.error ? e.data.error : null;
+  var info = errObj && errObj.data ? errObj.data : null;
+  var detail = info && info.expected !== undefined && info.actual !== undefined
+    ? ' (expected v' + info.expected + ', actual v' + info.actual + ')' : '';
+  return (cluster ? cluster + ': ' : '') + 'Cluster changed concurrently' + detail +
+    '. No changes were committed; refresh and retry.';
+}
+
 function send(toolName, cluster, args, meta) {
+  meta = meta || {};
   return ensureAgent().then(function () { return modeOf(cluster, meta.mode); }).then(function (mode) {
     return A.tool(toolName, mode, args);
   }).then(function (r) {
@@ -187,8 +215,14 @@ function send(toolName, cluster, args, meta) {
     if (!meta.quiet) toast(meta.label || toolName, envelopeNodes(r, cluster), envelopeHasNews(r) ? 'warn' : 'ok', envelopeHasNews(r));
     return r;
   }, function (e) {
-    lastWrite(toolName + ' failed: ' + e.message, 'bad');
-    if (!meta.quiet) { toast(toolName + ' failed', d.fail(e), 'bad'); e.reported = true; }
+    if (isStaleVersionError(e)) {
+      var msg = staleConflictMessage(e, cluster);
+      lastWrite(toolName + ' conflict (409): ' + msg, 'bad');
+      if (!meta.quiet) { toast('Version conflict (HTTP 409)', msg, 'bad', true); e.reported = true; }
+    } else {
+      lastWrite(toolName + ' failed: ' + e.message, 'bad');
+      if (!meta.quiet) { toast(toolName + ' failed', d.fail(e), 'bad'); e.reported = true; }
+    }
     throw e;
   });
 }
@@ -219,13 +253,54 @@ function tell(cluster, facts, opts) {
   opts = opts || {};
   if (opts.source_anchor_keys === undefined) opts = Object.assign({}, opts, {source_anchor_keys: anchorKeysFor(cluster, facts)});
   var args = {cluster: cluster, facts: facts, source_ref: opts.source_ref || sourceRef(opts.view)};
-  ['entities', 'confidence', 'source_anchor_keys', 'on_conflict'].forEach(function (k) { if (opts[k] !== undefined) args[k] = opts[k]; });
-  return write('tell', cluster, args, {label: opts.label || 'tell ' + facts.length + ' fact(s)', quiet: opts.quiet});
+  ['entities', 'confidence', 'source_anchor_keys', 'on_conflict', 'expected_version'].forEach(function (k) {
+    if (opts[k] !== undefined && opts[k] !== null) args[k] = opts[k];
+  });
+  return write('tell', cluster, args, {label: opts.label || 'tell ' + facts.length + ' fact(s)', quiet: opts.quiet, queueable: opts.queueable});
 }
 
 function untell(cluster, factId, reason, opts) {
   opts = opts || {};
-  return write('untell', cluster, {cluster: cluster, fact_id: factId, reason: reason}, {label: 'untell ' + d.shortId(factId), quiet: opts.quiet});
+  var args = {cluster: cluster, fact_id: factId, reason: reason};
+  if (opts.expected_version !== undefined && opts.expected_version !== null) args.expected_version = opts.expected_version;
+  return write('untell', cluster, args, {label: opts.label || 'untell ' + d.shortId(factId), quiet: opts.quiet, queueable: opts.queueable});
+}
+
+function mutate(cluster, payload, opts) {
+  payload = payload || {};
+  opts = opts || {};
+  var args = {cluster: cluster};
+  var expected = payload.expected_version !== undefined ? payload.expected_version : opts.expected_version;
+  if (expected !== undefined && expected !== null) args.expected_version = expected;
+  if (payload.untells && payload.untells.length) args.untells = payload.untells;
+  if (payload.entities && payload.entities.length) args.entities = payload.entities;
+  if (payload.facts !== undefined) args.facts = payload.facts;
+  var facts = args.facts || [];
+  var srcRef = payload.source_ref || opts.source_ref || (facts.length ? sourceRef(opts.view) : undefined);
+  if (srcRef) args.source_ref = srcRef;
+  var anchorKeys = payload.source_anchor_keys !== undefined ? payload.source_anchor_keys
+    : (opts.source_anchor_keys !== undefined ? opts.source_anchor_keys : (facts.length ? anchorKeysFor(cluster, facts) : undefined));
+  if (anchorKeys && anchorKeys.length) args.source_anchor_keys = anchorKeys;
+  var onConflict = payload.on_conflict || opts.on_conflict;
+  if (onConflict) args.on_conflict = onConflict;
+  var parts = [];
+  if (args.untells && args.untells.length) parts.push('-' + args.untells.length);
+  if (args.entities && args.entities.length) parts.push(args.entities.length + ' ent');
+  if (facts.length) parts.push('+' + facts.length);
+  var defaultLabel = 'mutate' + (parts.length ? ' (' + parts.join(', ') + ')' : '');
+  return write('mutate', cluster, args, {label: opts.label || defaultLabel, quiet: opts.quiet, queueable: opts.queueable});
+}
+
+function unjustify(cluster, justificationId, reason, opts) {
+  opts = opts || {};
+  var args = {cluster: cluster, justification_id: justificationId, reason: reason};
+  if (opts.expected_version !== undefined && opts.expected_version !== null) args.expected_version = opts.expected_version;
+  return write('unjustify', cluster, args, {
+    mode: 'general',
+    label: opts.label || 'unjustify ' + d.shortId(justificationId),
+    quiet: opts.quiet,
+    queueable: opts.queueable
+  });
 }
 
 function simple(toolName, clusterKey, fixedMode) {
@@ -243,8 +318,8 @@ function pendingOps(cluster) {
 function pendingFacts(cluster, subject) {
   var out = [];
   pendingOps(cluster).forEach(function (op) {
-    if (op.tool !== 'tell') return;
-    op.args.facts.forEach(function (f) {
+    if (op.tool !== 'tell' && op.tool !== 'mutate') return;
+    (op.args.facts || []).forEach(function (f) {
       if (!subject || f.subject === subject) out.push({subject: f.subject, predicate: f.predicate, object: f.object, status: 'pending', pending: true, id: null});
     });
   });
@@ -253,7 +328,10 @@ function pendingFacts(cluster, subject) {
 
 function pendingRetractions(cluster) {
   var set = new Set();
-  pendingOps(cluster).forEach(function (op) { if (op.tool === 'untell') set.add(op.args.fact_id); });
+  pendingOps(cluster).forEach(function (op) {
+    if (op.tool === 'untell') set.add(op.args.fact_id);
+    if (op.tool === 'mutate') (op.args.untells || []).forEach(function (u) { if (u && u.fact_id) set.add(u.fact_id); });
+  });
   return set;
 }
 
@@ -267,13 +345,18 @@ function conflictsFor(cluster, base, fresh) {
   var seen = {};
   pendingOps(cluster).forEach(function (op) {
     var touches = [];
-    if (op.tool === 'tell') op.args.facts.forEach(function (f) { touches.push([f.subject, f.predicate, JSON.stringify(f.object)]); });
-    if (op.tool === 'untell') {
-      var f = base && base.facts.get(op.args.fact_id);
-      if (f) touches.push([f.subject, f.predicate, '(retract ' + JSON.stringify(f.object) + ')']);
-      var cur = fresh.facts.get(op.args.fact_id);
-      if (!cur || !S.isLive(cur)) rows.push({subject: f ? f.subject : '?', predicate: f ? f.predicate : '?', old: 'live', current: cur ? cur.status : 'missing', proposed: 'retract'});
+    if (op.tool === 'tell' || op.tool === 'mutate') {
+      (op.args.facts || []).forEach(function (f) { touches.push([f.subject, f.predicate, JSON.stringify(f.object)]); });
     }
+    var retractIds = [];
+    if (op.tool === 'untell') retractIds.push(op.args.fact_id);
+    if (op.tool === 'mutate') (op.args.untells || []).forEach(function (u) { if (u && u.fact_id) retractIds.push(u.fact_id); });
+    retractIds.forEach(function (fid) {
+      var f = base && base.facts.get(fid);
+      if (f) touches.push([f.subject, f.predicate, '(retract ' + JSON.stringify(f.object) + ')']);
+      var cur = fresh.facts.get(fid);
+      if (!cur || !S.isLive(cur)) rows.push({subject: f ? f.subject : '?', predicate: f ? f.predicate : '?', old: 'live', current: cur ? cur.status : 'missing', proposed: 'retract'});
+    });
     touches.forEach(function (t) {
       var key = t[0] + '\u0000' + t[1];
       var oldV = valuesOf(base, t[0], t[1]).join(' | '), curV = valuesOf(fresh, t[0], t[1]).join(' | ');
@@ -299,33 +382,95 @@ function abort() {
   notifyQueue();
 }
 
-function flushCluster(cluster, ops) {
-  var untells = ops.filter(function (o) { return o.tool === 'untell'; });
-  var tells = ops.filter(function (o) { return o.tool === 'tell'; });
-  var others = ops.filter(function (o) { return o.tool !== 'tell' && o.tool !== 'untell'; });
-  var batches = [];
-  tells.forEach(function (o) {
-    var b = batches[batches.length - 1];
-    if (!b || b.args.source_ref !== o.args.source_ref || b.args.facts.length + o.args.facts.length > 200 ||
-        JSON.stringify(b.extra) !== JSON.stringify(extraOf(o.args))) {
-      b = {args: Object.assign({}, o.args, {facts: []}), extra: extraOf(o.args), entities: []};
-      batches.push(b);
+function buildMutateBatch(cluster, ops, expectedVersion) {
+  var untells = [], untellSeen = {};
+  var entities = [], entityBySlug = {};
+  var facts = [];
+  var anchorKeys = [];
+  var srcRef = null;
+  var onConflict = null;
+  var others = [];
+  ops.forEach(function (o) {
+    if (o.tool === 'untell') {
+      if (!untellSeen[o.args.fact_id]) {
+        untellSeen[o.args.fact_id] = 1;
+        untells.push({fact_id: o.args.fact_id, reason: o.args.reason});
+      }
+      return;
     }
-    b.args.facts = b.args.facts.concat(o.args.facts);
-    if (o.args.entities) b.entities = b.entities.concat(o.args.entities);
+    if (o.tool === 'tell' || o.tool === 'mutate') {
+      (o.args.untells || []).forEach(function (u) {
+        if (u && u.fact_id && !untellSeen[u.fact_id]) {
+          untellSeen[u.fact_id] = 1;
+          untells.push({fact_id: u.fact_id, reason: u.reason});
+        }
+      });
+      (o.args.entities || []).forEach(function (e) {
+        if (!e || !e.slug) return;
+        if (entityBySlug[e.slug]) Object.assign(entityBySlug[e.slug], e);
+        else { entityBySlug[e.slug] = Object.assign({}, e); entities.push(entityBySlug[e.slug]); }
+      });
+      (o.args.facts || []).forEach(function (f) { facts.push(f); });
+      (o.args.source_anchor_keys || []).forEach(function (k) { if (anchorKeys.indexOf(k) < 0) anchorKeys.push(k); });
+      if (!srcRef && o.args.source_ref) srcRef = o.args.source_ref;
+      if (o.args.on_conflict === 'reject' || (!onConflict && o.args.on_conflict)) onConflict = o.args.on_conflict;
+      return;
+    }
+    others.push(o);
   });
-  var steps = [];
-  untells.forEach(function (o) { steps.push(function () { return send('untell', cluster, o.args, {label: o.meta.label}); }); });
-  batches.forEach(function (b) {
-    if (b.entities.length) b.args.entities = b.entities;
-    else delete b.args.entities;
-    steps.push(function () { return send('tell', cluster, b.args, {label: 'End Edits: tell ' + b.args.facts.length + ' fact(s)'}); });
-  });
-  others.forEach(function (o) { steps.push(function () { return send(o.tool, cluster, o.args, o.meta); }); });
-  return steps.reduce(function (p, step) { return p.then(step); }, Promise.resolve());
+  var hasMutate = untells.length > 0 || entities.length > 0 || facts.length > 0;
+  var payload = null;
+  if (hasMutate) {
+    payload = {};
+    if (expectedVersion !== undefined && expectedVersion !== null) payload.expected_version = expectedVersion;
+    if (untells.length) payload.untells = untells;
+    if (entities.length) payload.entities = entities;
+    if (facts.length) payload.facts = facts;
+    if (srcRef || facts.length) payload.source_ref = srcRef || sourceRef();
+    if (anchorKeys.length) payload.source_anchor_keys = anchorKeys;
+    if (onConflict) payload.on_conflict = onConflict;
+  }
+  return {payload: payload, others: others};
 }
 
-function extraOf(args) { return {confidence: args.confidence, on_conflict: args.on_conflict, keys: args.source_anchor_keys}; }
+function flushCluster(cluster, ops, expectedVersion) {
+  var batch = buildMutateBatch(cluster, ops, expectedVersion);
+  var steps = [];
+  if (batch.payload) {
+    var allFacts = batch.payload.facts || [];
+    if (allFacts.length <= 200) {
+      steps.push(function () {
+        return mutate(cluster, batch.payload, {queueable: false, label: 'End Edits: atomic mutate (' + cluster + ')'});
+      });
+    } else {
+      var firstPayload = Object.assign({}, batch.payload, {facts: allFacts.slice(0, 200)});
+      var restFacts = allFacts.slice(200);
+      var lastVersion = expectedVersion;
+      steps.push(function () {
+        return mutate(cluster, firstPayload, {queueable: false, label: 'End Edits: atomic mutate (1)'}).then(function (r) {
+          if (r && typeof r.cluster_version === 'number') lastVersion = r.cluster_version;
+          return r;
+        });
+      });
+      for (var i = 0; i < restFacts.length; i += 200) {
+        (function (chunk) {
+          steps.push(function () {
+            var p = {facts: chunk, source_ref: batch.payload.source_ref};
+            if (lastVersion !== undefined && lastVersion !== null) p.expected_version = lastVersion;
+            if (batch.payload.source_anchor_keys) p.source_anchor_keys = batch.payload.source_anchor_keys;
+            if (batch.payload.on_conflict) p.on_conflict = batch.payload.on_conflict;
+            return mutate(cluster, p, {queueable: false, label: 'End Edits: mutate +' + chunk.length + ' fact(s)'}).then(function (r) {
+              if (r && typeof r.cluster_version === 'number') lastVersion = r.cluster_version;
+              return r;
+            });
+          });
+        })(restFacts.slice(i, i + 200));
+      }
+    }
+  }
+  batch.others.forEach(function (o) { steps.push(function () { return send(o.tool, cluster, o.args, o.meta); }); });
+  return steps.reduce(function (p, step) { return p.then(step); }, Promise.resolve());
+}
 
 function end() {
   if (!queue) return Promise.resolve();
@@ -333,11 +478,14 @@ function end() {
   if (!q.ops.length) { queue = null; notifyQueue(); return Promise.resolve(); }
   var clusters = [];
   q.ops.forEach(function (o) { if (clusters.indexOf(o.cluster) < 0) clusters.push(o.cluster); });
+  var freshMap = new Map();
+  var userConfirmed = false;
   return ensureAgent().then(function () {
     return Promise.all(clusters.map(function (c) { S.invalidate(c); return S.cluster(c).then(function (m) { return [c, m]; }); }));
   }).then(function (pairs) {
     var conflicts = [];
     pairs.forEach(function (p) {
+      freshMap.set(p[0], p[1]);
       var base = q.base.get(p[0]);
       if (base && base.version !== p[1].version) {
         conflictsFor(p[0], base, p[1]).forEach(function (r) { r.cluster = p[0]; r.from = base.version; r.to = p[1].version; conflicts.push(r); });
@@ -352,33 +500,84 @@ function end() {
       })));
     return confirmDialog('End Edits: the cluster changed while you were editing', [
       h('p', null, 'These subject/predicate pairs were modified by someone else since Begin Edits. Proceed sends your queued writes anyway.'),
-      table], 'Send anyway');
+      table], 'Send anyway').then(function (ok) { userConfirmed = !!ok; return ok; });
   }).then(function (go) {
     if (!go) { lastWrite('End Edits paused: queue kept', 'warn'); return; }
     queue = null;
     notifyQueue();
     return clusters.reduce(function (p, c) {
-      return p.then(function () { return flushCluster(c, q.ops.filter(function (o) { return o.cluster === c; })); });
+      return p.then(function () {
+        var base = q.base.get(c);
+        var fresh = freshMap.get(c);
+        var expected = userConfirmed && fresh && typeof fresh.version === 'number'
+          ? fresh.version
+          : (base && typeof base.version === 'number' ? base.version : undefined);
+        return flushCluster(c, q.ops.filter(function (o) { return o.cluster === c; }), expected);
+      });
     }, Promise.resolve()).then(function () {
       lastWrite('End Edits: sent ' + q.ops.length + ' queued write(s)', 'ok');
     }, function (e) {
       queue = q;
       notifyQueue();
-      lastWrite('End Edits failed; queue restored: ' + e.message, 'bad');
+      if (isStaleVersionError(e)) {
+        lastWrite('End Edits conflict (HTTP 409 stale-cluster-version): no changes committed; queue kept', 'bad');
+        if (!e.reported) { toast('Version conflict (HTTP 409)', staleConflictMessage(e), 'bad', true); e.reported = true; }
+      } else {
+        lastWrite('End Edits failed; queue restored: ' + e.message, 'bad');
+      }
       throw e;
     });
   });
 }
 
-function parseLiteral(text) {
-  var t = String(text).trim();
-  if (t === 'true') return true;
-  if (t === 'false') return false;
-  return t;
+function parseLiteral(text, datatype) {
+  var raw = text === undefined || text === null ? '' : String(text);
+  var t = raw.trim();
+  if (datatype === 'integer') {
+    if (!/^-?\d+$/.test(t)) throw new Error('Expected an integer literal, got "' + t + '".');
+    var nInt = parseInt(t, 10);
+    if (!Number.isSafeInteger(nInt)) throw new Error('Integer out of safe range: "' + t + '".');
+    return {literal: nInt === 0 ? 0 : nInt, datatype: 'integer'};
+  }
+  if (datatype === 'decimal') {
+    if (!/^-?\d+(?:\.\d+)?$/.test(t)) throw new Error('Expected a decimal literal, got "' + t + '".');
+    var nDec = parseFloat(t);
+    if (!isFinite(nDec)) throw new Error('Invalid decimal literal: "' + t + '".');
+    return {literal: nDec === 0 ? 0 : nDec, datatype: 'decimal'};
+  }
+  if (datatype === 'boolean') {
+    if (t === 'true' || t === 'false') return {literal: t === 'true', datatype: 'boolean'};
+    throw new Error('Expected a boolean literal (true or false), got "' + t + '".');
+  }
+  if (datatype === 'date') {
+    return {literal: t, datatype: 'date'};
+  }
+  if (datatype === 'json') {
+    if (text !== null && typeof text === 'object') return {literal: text, datatype: 'json'};
+    var val;
+    try { val = JSON.parse(t); } catch (e) { throw new Error('Not valid JSON: ' + e.message); }
+    return {literal: val, datatype: 'json'};
+  }
+  if (datatype === 'string') {
+    return {literal: t, datatype: 'string'};
+  }
+  if (t === 'true') return {literal: true, datatype: 'boolean'};
+  if (t === 'false') return {literal: false, datatype: 'boolean'};
+  if (/^-?\d+$/.test(t)) {
+    var autoInt = parseInt(t, 10);
+    if (Number.isSafeInteger(autoInt)) return {literal: autoInt === 0 ? 0 : autoInt, datatype: 'integer'};
+  }
+  if (/^-?\d+\.\d+$/.test(t)) {
+    var autoDec = parseFloat(t);
+    if (isFinite(autoDec)) return {literal: autoDec === 0 ? 0 : autoDec, datatype: 'decimal'};
+  }
+  return {literal: t};
 }
 
-function objectFor(kind, value) {
-  return kind === 'entity' ? {entity: String(value).trim()} : {literal: parseLiteral(value)};
+function objectFor(kind, raw, datatype) {
+  if (kind === 'entity') return {entity: String(raw).trim()};
+  if (kind === 'json') return parseLiteral(raw, 'json');
+  return parseLiteral(raw, datatype);
 }
 
 function quickAssert(cluster, subject, predicate, opts) {
@@ -386,22 +585,44 @@ function quickAssert(cluster, subject, predicate, opts) {
   var m = S.peek(cluster);
   var def = m && predicate ? m.predicateDef(predicate) : null;
   var kind = def ? def.value_kind : (opts.kind || 'literal');
+  var dt = def && def.literal_datatype ? def.literal_datatype : null;
+  var valueField = {
+    name: 'value', label: 'Value', value: opts.value || '', required: true, accept: 'entity',
+    hint: dt ? 'Expected ' + dt + ' literal.' : 'For an entity, click any entity presentation or type its qid or slug.'
+  };
+  if (kind === 'literal' && def && def.allowed_values && def.allowed_values.length) {
+    valueField.type = 'select';
+    valueField.options = def.allowed_values;
+  } else if (kind === 'literal' && dt === 'boolean') {
+    valueField.type = 'select';
+    valueField.options = ['true', 'false'];
+  }
   var fields = [
     {name: 'subject', label: 'Subject', value: subject, required: true, accept: 'entity'},
     {name: 'predicate', label: 'Predicate', value: predicate || '', required: true,
-      hint: def ? def.cardinality + '-valued ' + def.value_kind + (def.description ? '; ' + def.description : '') : null},
+      hint: def ? def.cardinality + '-valued ' + def.value_kind + (dt ? ' (' + dt + ')' : '') + (def.description ? '; ' + def.description : '') : null},
     {name: 'kind', label: 'Value kind', type: 'select', value: kind, options: ['entity', 'literal']},
-    {name: 'value', label: 'Value', value: opts.value || '', required: true, accept: 'entity',
-      hint: 'For an entity, click any entity presentation or type its qid or slug.'}
+    valueField
   ];
   var catalog = m && m.layer === 'source-catalog';
   if (catalog) {
     fields.push({name: 'anchors', label: 'Source anchors', value: (anchorKeysFor(cluster, [{subject: subject}]) || []).join(', '),
       required: true, hint: 'Comma-separated anchor keys; catalog facts must cite at least one.'});
   }
-  return form('Quick-Assert on ' + (m ? m.label(subject) : subject), fields, {ok: 'Tell'}).then(function (v) {
+  return form('Quick-Assert on ' + (m ? m.label(subject) : subject), fields, {
+    ok: 'Tell',
+    validate: function (v) {
+      var pDef = m ? m.predicateDef(v.predicate.trim()) : null;
+      var pDt = pDef && pDef.literal_datatype ? pDef.literal_datatype : undefined;
+      try { objectFor(v.kind, v.value, v.kind === 'literal' ? pDt : undefined); } catch (e) { return e.message; }
+      return null;
+    }
+  }).then(function (v) {
     if (!v) return null;
-    var fact = {subject: v.subject.trim(), predicate: v.predicate.trim(), object: objectFor(v.kind, v.value)};
+    var pSlug = v.predicate.trim();
+    var pDef = m ? m.predicateDef(pSlug) : null;
+    var pDt = pDef && pDef.literal_datatype ? pDef.literal_datatype : undefined;
+    var fact = {subject: v.subject.trim(), predicate: pSlug, object: objectFor(v.kind, v.value, v.kind === 'literal' ? pDt : undefined)};
     var keys = catalog ? v.anchors.split(',').map(function (k) { return k.trim(); }).filter(Boolean) : undefined;
     return tell(cluster, [fact], {view: opts.view, label: 'tell ' + fact.predicate, source_anchor_keys: keys});
   });
@@ -426,6 +647,8 @@ Cart.ui = {form: form, confirm: confirmDialog, ensureAgent: ensureAgent};
 Cart.cmd = {
   tell: tell,
   untell: untell,
+  mutate: mutate,
+  unjustify: unjustify,
   defineType: simple('define_type', 'cluster'),
   catalogEntity: simple('catalog_entity', 'cluster', 'catalog'),
   recordAlignment: simple('record_alignment', 'synth_cluster', 'synthesize'),
@@ -438,6 +661,8 @@ Cart.cmd = {
   resolveCq: simple('resolve_competency_question', 'cluster', 'catalog'),
   sourceRef: sourceRef,
   envelope: envelopeNodes,
+  isStaleVersionError: isStaleVersionError,
+  buildMutateBatch: buildMutateBatch,
   queue: {
     begin: begin, end: end, abort: abort,
     isOpen: function () { return !!queue; },

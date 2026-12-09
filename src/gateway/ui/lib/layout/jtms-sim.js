@@ -10,6 +10,27 @@ function uniq(xs) {
   return out;
 }
 
+function isDisabledJust(j) {
+  return !!(j && j.detail && j.detail.disabled === true);
+}
+
+function justSource(j, fact) {
+  if (j && j.detail && typeof j.detail.source_ref === 'string' && j.detail.source_ref) return j.detail.source_ref;
+  if (j && typeof j.source === 'string' && j.source) return j.source;
+  if (j && j.support === 'source' && fact && fact.source_ref) return fact.source_ref;
+  return null;
+}
+
+function justMnemonic(j, fact) {
+  if (!j) return null;
+  if (j.mnemonic) return j.mnemonic;
+  if (j.detail && typeof j.detail.mnemonic === 'string' && j.detail.mnemonic) return j.detail.mnemonic;
+  if (j.rule_name) return j.rule_name;
+  var src = justSource(j, fact);
+  if (src) return (j.support ? j.support + ':' : '') + src;
+  return j.support || null;
+}
+
 function build(model, opts) {
   opts = opts || {};
   var nodes = new Map(), links = [];
@@ -21,8 +42,9 @@ function build(model, opts) {
   function addLink(consequent, antecedents, info) {
     var c = ensure(consequent);
     var link = {index: links.length, id: info.id || null, consequent: consequent, antecedents: uniq(antecedents),
-      support: info.support || null, rule: info.rule || null, just: info.just || null, implicit: !!info.implicit,
-      enabled: info.enabled !== false};
+      support: info.support || null, rule: info.rule || null, source: info.source || null,
+      mnemonic: info.mnemonic || null, just: info.just || null, implicit: !!info.implicit,
+      disabled: !!info.disabled, enabled: info.enabled !== false && !info.disabled};
     link.antecedents.forEach(function (a) { ensure(a).cons.push(link); });
     c.links.push(link);
     links.push(link);
@@ -30,10 +52,21 @@ function build(model, opts) {
   }
   model.facts.forEach(function (f) { ensure(f.id).fact = f; });
   model.justsByFact.forEach(function (js) {
-    js.forEach(function (j) { addLink(j.fact_id, j.antecedents || [], {id: j.id, support: j.support, rule: j.rule_name, just: j}); });
+    js.forEach(function (j) {
+      var f = model.facts.get(j.fact_id) || null;
+      var disabled = isDisabledJust(j);
+      addLink(j.fact_id, j.antecedents || [], {
+        id: j.id, support: j.support, rule: j.rule_name,
+        source: justSource(j, f), mnemonic: justMnemonic(j, f),
+        just: j, disabled: disabled, enabled: !disabled
+      });
+    });
   });
   nodes.forEach(function (n) {
-    if (n.fact && !n.links.length) addLink(n.id, [], {support: 'source', implicit: true});
+    if (n.fact && !n.links.length) {
+      var src = n.fact.source_ref || null;
+      addLink(n.id, [], {support: 'source', source: src, mnemonic: src ? 'source:' + src : 'source', implicit: true});
+    }
   });
   nodes.forEach(function (n) {
     if (n.id.indexOf('gate:') !== 0 || n.links.length) return;
@@ -196,5 +229,6 @@ function sameSet(a, b) {
 
 L.jtms = {
   build: build, label: label, simulate: simulate, upstream: upstream, downstream: downstream,
-  whyTree: whyTree, supportClosure: supportClosure, statusLabel: statusLabel, compare: sameSet, isFact: isFact
+  whyTree: whyTree, supportClosure: supportClosure, statusLabel: statusLabel, compare: sameSet, isFact: isFact,
+  isDisabledJust: isDisabledJust, justMnemonic: justMnemonic
 };

@@ -227,9 +227,15 @@ function inspectFact(m, f, cluster) {
 
 function inspectJustification(m, j) {
   var f = m.facts.get(j.fact_id);
+  var disabled = !!(j.detail && j.detail.disabled === true);
+  var src = (j.detail && j.detail.source_ref) || (j.support === 'source' && f && f.source_ref) || null;
+  var mnemonic = j.rule_name || (src ? (j.support ? j.support + ':' : '') + src : j.support) || null;
   return [
-    h('div', {'class': 'ihead'}, h('strong', null, 'justification ' + d.shortId(j.id)), ' ', d.pill(j.support)),
-    kv([['supports', f ? P(f, 'fact') : j.fact_id], ['rule', j.rule_name], ['created', d.fmtDate(j.created_at)]]),
+    h('div', {'class': 'ihead'}, h('strong', null, 'justification ' + d.shortId(j.id)), ' ',
+      d.pill(j.support), disabled ? [' ', d.pill('disabled', 'advisory')] : null),
+    kv([['supports', f ? P(f, 'fact') : j.fact_id], ['mnemonic', mnemonic], ['rule', j.rule_name],
+      disabled && j.detail.disabled_reason ? ['disabled reason', j.detail.disabled_reason] : null,
+      ['created', d.fmtDate(j.created_at)]]),
     section('Antecedents', (j.antecedents || []).length ? h('ul', {'class': 'plain'}, j.antecedents.map(function (a) {
       var af = m.facts.get(a);
       if (af) return h('li', {'class': S.isLive(af) ? '' : 'retracted'}, P(af, 'fact'), ' ', h('span', {'class': 'mut'}, af.status));
@@ -259,10 +265,23 @@ function inspectAnchor(m, a, cluster) {
 function inspectPredicate(m, slug) {
   var def = m.predicateDef(slug);
   var facts = m.byPredicate.get(slug) || [];
+  var rows = def ? [
+    ['cardinality', def.cardinality],
+    ['value kind', def.value_kind],
+    def.literal_datatype ? ['literal datatype', def.literal_datatype] : null,
+    def.domain_types && def.domain_types.length ? ['domain types', fold(def.domain_types, function (t) { return P(t, 'type'); }, 8)] : null,
+    def.range_types && def.range_types.length ? ['range types', fold(def.range_types, function (t) { return P(t, 'type'); }, 8)] : null,
+    def.allowed_values && def.allowed_values.length ? ['allowed values', fold(def.allowed_values, function (v) { return h('code', null, String(v)); }, 12)] : null,
+    def.unique ? ['unique', 'true'] : null,
+    def.read_only ? ['read only', 'true'] : null,
+    def.default_value !== undefined && def.default_value !== null
+      ? ['default value', h('code', null, typeof def.default_value === 'object' ? JSON.stringify(def.default_value) : String(def.default_value))] : null,
+    ['inverse', def.inverse ? P(def.inverse, 'predicate') : null],
+    ['description', def.description]
+  ] : null;
   return [
     h('div', {'class': 'ihead'}, h('strong', null, slug), ' ', h('span', {'class': 'mut'}, 'predicate')),
-    def ? kv([['cardinality', def.cardinality], ['value kind', def.value_kind], ['inverse', def.inverse ? P(def.inverse, 'predicate') : null], ['description', def.description]])
-      : h('p', {'class': 'mut'}, 'No predicate-def in this cluster.'),
+    def ? kv(rows) : h('p', {'class': 'mut'}, 'No predicate-def in this cluster.'),
     section('Facts', d.more(facts, 50, function (f) { return h('li', null, P(f, 'fact')); }, h('ul', {'class': 'plain'})), facts.length)
   ];
 }
@@ -313,21 +332,41 @@ function modifyFact(cluster, m, f) {
   var def = m.predicateDef(f.predicate);
   var isEntity = !!S.objectQid(f);
   var single = def && def.cardinality === 'single';
+  var dt = def && def.literal_datatype ? def.literal_datatype : undefined;
+  var valueField = {
+    name: 'value', label: 'New value',
+    value: S.isAbsentFact(f) ? '' : (isEntity ? S.objectQid(f) : String(f.object.literal)),
+    required: true, accept: isEntity ? 'entity' : null
+  };
+  if (!isEntity && def && def.allowed_values && def.allowed_values.length) {
+    valueField.type = 'select';
+    valueField.options = def.allowed_values;
+  } else if (!isEntity && dt === 'boolean') {
+    valueField.type = 'select';
+    valueField.options = ['true', 'false'];
+  }
   return Cart.ui.form('Modify ' + f.predicate + ' of ' + m.label(f.subject), [
-    {name: 'value', label: 'New value', value: S.isAbsentFact(f) ? '' : (isEntity ? S.objectQid(f) : String(f.object.literal)), required: true, accept: isEntity ? 'entity' : null},
+    valueField,
     {name: 'kind', label: 'Value kind', type: 'select', value: isEntity ? 'entity' : 'literal', options: ['entity', 'literal']},
     {name: 'retract', label: 'Retract old value', type: 'checkbox', value: true,
       hint: single ? 'Single-valued predicate: keeping the old value makes the new one a single-valued-contradiction.' : 'Multi-valued: unchecking keeps both values.'},
     {name: 'reason', label: 'Reason', type: 'textarea', value: '', hint: 'Recorded on the untell.'}
   ], {
-    intro: 'Replace value: untell the old fact with a reason, then tell the new one.',
+    intro: 'Replace value atomically via mutate (untell + tell in one commit).',
     ok: 'Replace',
-    validate: function (v) { return v.retract && !v.reason.trim() ? 'A reason is required to retract the old value.' : null; }
+    validate: function (v) {
+      if (v.retract && !v.reason.trim()) return 'A reason is required to retract the old value.';
+      try { Cart.cmd.objectFor(v.kind, v.value, v.kind === 'literal' ? dt : undefined); }
+      catch (e) { return e.message; }
+      return null;
+    }
   }).then(function (v) {
     if (!v) return null;
-    var fact = {subject: f.subject, predicate: f.predicate, object: Cart.cmd.objectFor(v.kind, v.value)};
-    var first = v.retract ? Cart.cmd.untell(cluster, f.id, v.reason.trim()) : Promise.resolve(null);
-    return first.then(function () { return Cart.cmd.tell(cluster, [fact], {view: 'inspector', label: 'modify ' + f.predicate}); });
+    var fact = {subject: f.subject, predicate: f.predicate, object: Cart.cmd.objectFor(v.kind, v.value, v.kind === 'literal' ? dt : undefined)};
+    var payload = {facts: [fact]};
+    if (v.retract) payload.untells = [{fact_id: f.id, reason: v.reason.trim()}];
+    if (m && typeof m.version === 'number') payload.expected_version = m.version;
+    return Cart.cmd.mutate(cluster, payload, {view: 'inspector', label: 'modify ' + f.predicate});
   });
 }
 
@@ -463,7 +502,7 @@ INSPECTABLE.forEach(function (type) {
 
 Cart.translator({name: 'Modify value…', from: 'fact', gesture: 'left', view: 'inspector', priority: 10,
   test: function (f, ctx) { return live.modify && ctx.view === 'inspector' && !!f.id && S.isLive(f); },
-  doc: 'Replace this value (untell + tell)',
+  doc: 'Replace this value atomically (mutate)',
   run: function (f, ctx) { return modifyFact(ctx.cluster, ctx.model, f); }});
 
 Cart.translator({name: 'Modify value…', from: 'fact', view: 'inspector', priority: -2,

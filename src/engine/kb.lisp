@@ -247,7 +247,8 @@ unless ALLOW-DRAFT-IMPORTS. → (:cluster cluster)."
                                               :payload (json-object "layer_kind" (vocab-string layer-kind)
                                                                     "imports" (coerce imports 'vector)
                                                                     "allow_draft_imports"
-                                                                    (and allow-draft-imports t))))
+                                                                    (and allow-draft-imports t)
+                                                                    "cluster_version" 1)))
       (handler-case (commit-changeset backend changeset)
         (stale-cluster-version ()
           (invalid "id" "Cluster ~A already exists." id)))
@@ -384,8 +385,255 @@ unless ALLOW-DRAFT-IMPORTS. → (:cluster cluster)."
     (list :events events
           :next-since (or (and events (event-created-at (car (last events)))) :null))))
 
-(defun export-cluster-text (kb cluster-id format &key (include-justifications t))
+(defun export-cluster-text (kb cluster-id format &rest args
+                            &key (include-justifications t) status encoding
+                                 subgraph hops closed since-revision
+                                 dedup-anchors justifications profile mode tms)
+  (declare (ignore include-justifications status encoding subgraph hops closed
+                   since-revision dedup-anchors justifications profile mode tms))
   (with-output-to-string (out)
-    (export-cluster (kb-backend kb) (check-cluster-id cluster-id)
-                    (as-vocab 'export-format format "format") out
-                    :include-justifications include-justifications)))
+    (apply #'export-cluster (kb-backend kb) (check-cluster-id cluster-id)
+           (as-vocab 'export-format format "format") out args)))
+
+;;; import_cluster (JSONL snapshot restore / clone)
+
+(defun remap-import-uuid (id target-cluster-id)
+  (when id
+    (make-uuid-v5 (format nil "import:~A:~A" target-cluster-id id))))
+
+(defun remap-import-detail (detail target-cluster-id anchor-id-set)
+  (if (not (hash-table-p detail))
+      (copy-field-tree detail)
+      (let ((copy (copy-field-tree detail)))
+        (multiple-value-bind (aids present) (gethash "anchor_ids" copy)
+          (when (and present (or (vectorp aids) (listp aids)))
+            (setf (gethash "anchor_ids" copy)
+                  (map 'vector
+                       (lambda (a)
+                         (if (and (stringp a) (gethash a anchor-id-set))
+                             (remap-import-uuid a target-cluster-id)
+                             a))
+                       aids))))
+        copy)))
+
+(defun retarget-snapshot-cluster (snapshot target-cluster-id)
+  "Prepare SNAPSHOT for import into TARGET-CLUSTER-ID.
+When TARGET-CLUSTER-ID equals the snapshot's cluster id, preserves all IDs verbatim.
+When importing into a different cluster id, rewrites own cluster references/QIDs and
+deterministically remaps internal UUIDs so PostgreSQL primary keys never collide."
+  (let* ((source-cluster (snapshot-cluster snapshot))
+         (source-id (cluster-id source-cluster))
+         (same-id (string= source-id target-cluster-id)))
+    (when same-id
+      (let ((cluster (copy-state-record source-cluster)))
+        (when (zerop (cluster-version cluster))
+          (setf (cluster-version cluster) 1))
+        (return-from retarget-snapshot-cluster
+          (apply #'make-cluster-snapshot :cluster cluster
+                 (loop for (nil . slot) in +snapshot-record-slots+
+                       append (list (alexandria:make-keyword slot)
+                                    (mapcar #'copy-state-record (slot-value snapshot slot))))))))
+    (let ((fact-ids (make-hash-table :test 'equal))
+          (anchor-ids (make-hash-table :test 'equal)))
+      (dolist (f (snapshot-facts snapshot)) (setf (gethash (fact-id f) fact-ids) t))
+      (dolist (a (snapshot-anchors snapshot)) (setf (gethash (source-anchor-id a) anchor-ids) t))
+      (labels ((rq (qid)
+                 (if (and qid (valid-qid-p qid) (string= (qid-cluster-id qid) source-id))
+                     (make-qid target-cluster-id (qid-slug qid))
+                     qid))
+               (ru (id) (remap-import-uuid id target-cluster-id))
+               (r-ant (ant) (if (gethash ant fact-ids) (ru ant) ant))
+               (r-obj (obj)
+                 (cond ((entity-object-p obj) (make-entity-object (rq (object-qid obj))))
+                       ((absent-object-p obj) (make-absent-object))
+                       (t (list :literal (copy-field-tree (object-literal-value obj))
+                                (object-literal-datatype obj))))))
+        (let* ((cluster (make-cluster-instance
+                         :layer-kind (cluster-layer-kind source-cluster)
+                         :id target-cluster-id
+                         :description (cluster-description source-cluster)
+                         :prefix (cluster-prefix source-cluster)
+                         :gate-status (cluster-gate-status source-cluster)
+                         :version (max 1 (cluster-version source-cluster))
+                         :parent-revision-id (cluster-parent-revision-id source-cluster)
+                         :imported-cluster-ids (copy-list (cluster-imported-cluster-ids source-cluster))
+                         :last-commit (ru (cluster-last-commit source-cluster))
+                         :created-at (cluster-created-at source-cluster)))
+               (entities
+                 (mapcar (lambda (e)
+                           (make-entity :cluster-id target-cluster-id
+                                        :slug (entity-slug e)
+                                        :canonical-name (entity-canonical-name e)
+                                        :aliases (copy-list (entity-aliases e))
+                                        :summary (entity-summary e)
+                                        :type-slug (entity-type-slug e)
+                                        :meta-kind (entity-meta-kind e)
+                                        :stub-p (entity-stub-p e)
+                                        :created-by (entity-created-by e)
+                                        :created-at (entity-created-at e)))
+                         (snapshot-entities snapshot)))
+               (facts
+                 (mapcar (lambda (f)
+                           (make-instance 'fact
+                                          :id (ru (fact-id f))
+                                          :cluster-id target-cluster-id
+                                          :subject (rq (fact-subject f))
+                                          :predicate (fact-predicate f)
+                                          :object (r-obj (fact-object f))
+                                          :status (fact-status f)
+                                          :asserted-by (fact-asserted-by f)
+                                          :source-ref (fact-source-ref f)
+                                          :anchor-ids (mapcar #'ru (fact-anchor-ids f))
+                                          :confidence (fact-confidence f)
+                                          :created-at (fact-created-at f)
+                                          :retracted-at (fact-retracted-at f)
+                                          :retraction-cause (ru (fact-retraction-cause f))))
+                         (snapshot-facts snapshot)))
+               (justifications
+                 (mapcar (lambda (j)
+                           (make-instance 'justification
+                                          :id (ru (justification-id j))
+                                          :fact-id (ru (justification-fact-id j))
+                                          :support (justification-support j)
+                                          :rule-name (justification-rule-name j)
+                                          :antecedents (mapcar #'r-ant (justification-antecedents j))
+                                          :detail (remap-import-detail (justification-detail j)
+                                                                       target-cluster-id anchor-ids)
+                                          :created-at (justification-created-at j)))
+                         (snapshot-justifications snapshot)))
+               (schema-cards
+                 (mapcar (lambda (sc)
+                           (make-instance 'schema-card
+                                          :cluster-id target-cluster-id
+                                          :type-slug (schema-card-type-slug sc)
+                                          :parent-type-slug (schema-card-parent-type-slug sc)
+                                          :meta-kind (schema-card-meta-kind sc)
+                                          :expected-predicates (copy-list (schema-card-expected-predicates sc))
+                                          :updated-at (schema-card-updated-at sc)))
+                         (snapshot-schema-cards snapshot)))
+               (predicate-defs
+                 (mapcar (lambda (pd)
+                           (make-instance 'predicate-def
+                                          :cluster-id target-cluster-id
+                                          :slug (predicate-def-slug pd)
+                                          :cardinality (predicate-def-cardinality pd)
+                                          :value-kind (predicate-def-value-kind pd)
+                                          :inverse-slug (predicate-def-inverse-slug pd)
+                                          :description (predicate-def-description pd)
+                                          :literal-datatype (predicate-def-literal-datatype pd)
+                                          :domain-types (copy-list (predicate-def-domain-types pd))
+                                          :range-types (copy-list (predicate-def-range-types pd))
+                                          :allowed-values (copy-list (predicate-def-allowed-values pd))
+                                          :unique-p (predicate-def-unique-p pd)
+                                          :read-only-p (predicate-def-read-only-p pd)
+                                          :default-value (copy-field-tree (predicate-def-default-value pd))))
+                         (snapshot-predicate-defs snapshot)))
+               (anchors
+                 (mapcar (lambda (a)
+                           (make-instance 'source-anchor
+                                          :id (ru (source-anchor-id a))
+                                          :cluster-id target-cluster-id
+                                          :anchor-key (source-anchor-anchor-key a)
+                                          :kind (source-anchor-kind a)
+                                          :locator (source-anchor-locator a)
+                                          :title (source-anchor-title a)
+                                          :coverage-status (source-anchor-coverage-status a)
+                                          :scope-rationale (source-anchor-scope-rationale a)))
+                         (snapshot-anchors snapshot)))
+               (cq-resolutions
+                 (mapcar (lambda (cq)
+                           (make-instance 'cq-resolution
+                                          :cluster-id target-cluster-id
+                                          :cq-code (cq-resolution-cq-code cq)
+                                          :status (cq-resolution-status cq)
+                                          :supporting-fact-ids (mapcar #'ru (cq-resolution-supporting-fact-ids cq))
+                                          :rationale (cq-resolution-rationale cq)
+                                          :source-anchor-keys (copy-list (cq-resolution-source-anchor-keys cq))
+                                          :updated-at (cq-resolution-updated-at cq)))
+                         (snapshot-cq-resolutions snapshot)))
+               (alignments
+                 (mapcar (lambda (al)
+                           (make-instance 'alignment
+                                          :id (ru (alignment-id al))
+                                          :synth-cluster-id target-cluster-id
+                                          :left-qid (rq (alignment-left-qid al))
+                                          :right-qid (rq (alignment-right-qid al))
+                                          :alignment-rel (alignment-alignment-rel al)
+                                          :distinguishing-invariant-qids
+                                          (mapcar #'rq (alignment-distinguishing-invariant-qids al))
+                                          :notes (alignment-notes al)
+                                          :asserted-by (alignment-asserted-by al)
+                                          :created-at (alignment-created-at al)))
+                         (snapshot-alignments snapshot)))
+               (profiles
+                 (mapcar (lambda (pr)
+                           (make-instance 'synthesis-profile
+                                          :id (ru (synthesis-profile-id pr))
+                                          :synth-cluster-id target-cluster-id
+                                          :profile-name (synthesis-profile-profile-name pr)
+                                          :source-weights (copy-field-tree (synthesis-profile-source-weights pr))
+                                          :design-axes (copy-field-tree (synthesis-profile-design-axes pr))
+                                          :active-p (synthesis-profile-active-p pr)
+                                          :created-at (synthesis-profile-created-at pr)))
+                         (snapshot-profiles snapshot)))
+               (derivations
+                 (mapcar (lambda (d)
+                           (make-instance 'derivation
+                                          :id (ru (derivation-id d))
+                                          :lineage-id (ru (derivation-lineage-id d))
+                                          :synth-cluster-id target-cluster-id
+                                          :profile-id (ru (derivation-profile-id d))
+                                          :operator (derivation-operator d)
+                                          :source-qids (mapcar #'rq (derivation-source-qids d))
+                                          :target-qids (mapcar #'rq (derivation-target-qids d))
+                                          :dropped-invariant-qids (mapcar #'rq (derivation-dropped-invariant-qids d))
+                                          :added-invariant-qids (mapcar #'rq (derivation-added-invariant-qids d))
+                                          :by-qids (mapcar #'rq (derivation-by-qids d))
+                                          :connects-qids (mapcar #'rq (derivation-connects-qids d))
+                                          :until (derivation-until d)
+                                          :drop-reason (derivation-drop-reason d)
+                                          :rationale (derivation-rationale d)
+                                          :jtms-fact-id (ru (derivation-jtms-fact-id d))
+                                          :supersedes-id (ru (derivation-supersedes-id d))
+                                          :status (derivation-status d)
+                                          :created-by (derivation-created-by d)
+                                          :created-at (derivation-created-at d)))
+                         (snapshot-derivations snapshot))))
+          (make-cluster-snapshot :cluster cluster
+                                 :entities entities
+                                 :facts facts
+                                 :justifications justifications
+                                 :schema-cards schema-cards
+                                 :predicate-defs predicate-defs
+                                 :anchors anchors
+                                 :cq-resolutions cq-resolutions
+                                 :alignments alignments
+                                 :profiles profiles
+                                 :derivations derivations))))))
+
+(defmethod import-cluster ((kb knowledge-base) cluster-id snapshot &key (if-exists :error) agent-id)
+  (declare (ignore agent-id))
+  (let* ((cluster-id (check-cluster-id cluster-id :field "cluster"))
+         (policy (as-vocab 'import-if-exists (or if-exists :error) "if_exists"))
+         (parsed (cond ((typep snapshot 'cluster-snapshot) snapshot)
+                       ((or (stringp snapshot) (streamp snapshot))
+                        (handler-case (jsonl->snapshot snapshot)
+                          (com.inuoe.jzon:json-parse-error (e)
+                            (invalid "jsonl" "Invalid JSONL snapshot: ~A" e))))
+                       (t (invalid "jsonl" "Expected a CLUSTER-SNAPSHOT, JSONL string, or stream."))))
+         (prepared (retarget-snapshot-cluster parsed cluster-id)))
+    (with-cluster-lock (kb cluster-id)
+      (replace-cluster-snapshot (kb-backend kb) cluster-id prepared :if-exists policy)
+      (drop-cluster-state kb cluster-id)
+      (alexandria:when-let ((resolver (kb-resolver kb)))
+        (drop-cluster-index resolver cluster-id))
+      (let* ((state (ensure-cluster-state kb cluster-id))
+             (snap (state-snapshot state)))
+        (list :cluster (state-cluster state)
+              :imported-counts (json-object
+                                "entities" (length (snapshot-entities snap))
+                                "facts" (length (snapshot-facts snap))
+                                "justifications" (length (snapshot-justifications snap))
+                                "schema_cards" (length (snapshot-schema-cards snap))
+                                "predicate_defs" (length (snapshot-predicate-defs snap))
+                                "anchors" (length (snapshot-anchors snap))))))))

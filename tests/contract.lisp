@@ -52,7 +52,11 @@
     (list-events (backend &key since cluster-id limit))
     (store-entity-vectors (backend cluster-id model rows))
     (load-entity-vectors (backend cluster-id model))
-    (export-cluster (backend cluster-id format stream &key include-justifications))
+    (export-cluster (backend cluster-id format stream &key include-justifications status encoding
+                     subgraph hops closed since-revision dedup-anchors justifications
+                     profile mode tms))
+    (replace-cluster-snapshot (backend cluster-id snapshot &key if-exists))
+    (import-cluster (kb cluster-id snapshot &key if-exists agent-id))
     (resolver-name (resolver))
     (index-cluster (resolver backend snapshot))
     (note-entities (resolver backend cluster-id entities))
@@ -428,7 +432,7 @@
 
 (defparameter *expected-tools*
   '("list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate" "unjustify"
-    "ask" "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed"
+    "ask" "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed" "import_cluster"
     "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
     "check_catalog_gate"
     "record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis"
@@ -437,7 +441,7 @@
 (defparameter *expected-mode-matrix*
   '((:general "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate"
      "unjustify" "ask" "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed"
-     "seed_source_anchors" "mark_anchor_out_of_scope")
+     "import_cluster" "seed_source_anchors" "mark_anchor_out_of_scope")
     (:catalog "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate"
      "ask" "list_all" "get_frontier" "get_gaps" "explain"
      "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
@@ -632,7 +636,7 @@
 
 (fiveam:test twenty-two-tools-in-table-order
   (fiveam:is (equal *expected-tools* (gw::all-tool-names)))
-  (fiveam:is (= 24 (length (gw::all-tool-names)))))
+  (fiveam:is (= 25 (length (gw::all-tool-names)))))
 
 (fiveam:test mode-visibility-matrix
   (loop for (mode . names) in *expected-mode-matrix*
@@ -840,4 +844,409 @@
   (fiveam:is (input-valid-p "unjustify" "{'cluster':'hc','justification_id':'01a24a3d-4a32-7352-b1d4-cc5c71d9ef80','reason':'bad source','expected_version':2}"))
   (fiveam:is (input-valid-p "tell" "{'cluster':'hc','source_ref':'doc','expected_version':1,'facts':[{'subject':'a','predicate':'p','object':{'literal':1}}]}"))
   (fiveam:is (input-valid-p "untell" "{'cluster':'hc','fact_id':'01a24a3d-4a32-7352-b1d4-cc5c71d9ef80','reason':'r','expected_version':1}"))
-  (fiveam:is (input-valid-p "define_type" "{'cluster':'hc','type':'device','expected_version':0,'expected_predicates':[{'slug':'code','cardinality':'single','value_kind':'literal','literal_datatype':'string','domain_types':['device'],'allowed_values':['A','B'],'unique':true,'read_only':true,'default_value':'A'}]}")))
+  (fiveam:is (input-valid-p "define_type" "{'cluster':'hc','type':'device','expected_version':0,'expected_predicates':[{'slug':'code','cardinality':'single','value_kind':'literal','literal_datatype':'string','domain_types':['device'],'allowed_values':['A','B'],'unique':true,'read_only':true,'default_value':'A'}]}"))
+  (fiveam:is (gw::write-tool-p "import_cluster"))
+  (fiveam:is (input-valid-p "import_cluster" "{'cluster':'hc','jsonl':'{}','if_exists':'replace'}"))
+  (fiveam:is (not (input-valid-p "import_cluster" "{'cluster':'hc','jsonl':'{}','if_exists':'merge'}"))))
+
+;;; Pillar A4: Shared export parameters, Statice 466, and Joshua 237.3 unit tests
+
+(defun ensure-mock-export-packages ()
+  "Ensure Genera/Statice/Joshua packages exist so CL:READ can parse exported forms in SBCL."
+  (flet ((ensure-pkg (name exports)
+           (let ((pkg (or (find-package name) (make-package name :use '()))))
+             (dolist (sym-name exports)
+               (export (intern sym-name pkg) pkg)))))
+    (ensure-pkg "LISP" '("INTEGER" "SINGLE-FLOAT" "DOUBLE-FLOAT" "NIL"))
+    (ensure-pkg "SCL" '("BOOLEAN"))
+    (ensure-pkg "STATICE-MODEL" '("THE-NULL-VALUE"))
+    (ensure-pkg "LTMS" '("LTMS-PREDICATE-MODEL"))))
+
+(defun read-all-lisp-forms (text)
+  (ensure-mock-export-packages)
+  (let ((*read-eval* nil)
+        (*package* (find-package :cartulary.tests)))
+    (with-input-from-string (in text)
+      (loop for form = (read in nil :eof)
+            until (eq form :eof)
+            collect form))))
+
+(defun ascii-7bit-p (text)
+  (every (lambda (c) (<= (char-code c) 127)) text))
+
+(defun pillar-a4-rich-snapshot ()
+  "Rich snapshot covering typed schema cards, typed predicate-defs, undeclared predicates,
+absent facts, retracted facts, multi-support & rule justifications, anchor batches, and UTF-8 prose."
+  (let* ((cid "nh-test")
+         (em (string (code-char #x2014)))
+         (lquote (string (code-char #x201C)))
+         (rquote (string (code-char #x201D)))
+         (cluster (make-cluster-instance :layer-kind :general :id cid
+                                         :description (format nil "NetHack ~A ~Adragon~A test" em lquote rquote)
+                                         :prefix "nh" :version 4 :gate-status :draft
+                                         :created-at "2026-12-09T01:00:00.000Z"))
+         (sc-thing (make-instance 'schema-card :cluster-id cid :type-slug "thing" :meta-kind :concept
+                                               :expected-predicates '("weight")
+                                               :updated-at "2026-12-09T01:00:01.000Z"))
+         (sc-item (make-instance 'schema-card :cluster-id cid :type-slug "item" :parent-type-slug "thing"
+                                              :meta-kind :concept
+                                              :expected-predicates '("ac-base" "spawn-rate" "magical" "grants-intrinsic" "notes")
+                                              :updated-at "2026-12-09T01:00:01.000Z"))
+         (sc-intrinsic (make-instance 'schema-card :cluster-id cid :type-slug "intrinsic" :meta-kind :concept
+                                                   :expected-predicates '("blocks-attack")
+                                                   :updated-at "2026-12-09T01:00:01.000Z"))
+         (sc-attack (make-instance 'schema-card :cluster-id cid :type-slug "attack-type" :meta-kind :concept
+                                                :expected-predicates '()
+                                                :updated-at "2026-12-09T01:00:01.000Z"))
+         (sc-monster (make-instance 'schema-card :cluster-id cid :type-slug "monster" :meta-kind :concept
+                                                 :expected-predicates '("deals-attack" "conveys-intrinsic")
+                                                 :updated-at "2026-12-09T01:00:01.000Z"))
+         (pdefs (list
+                 (make-instance 'predicate-def :cluster-id cid :slug "weight" :cardinality :single
+                                               :value-kind :literal :literal-datatype :integer :domain-types '("thing"))
+                 (make-instance 'predicate-def :cluster-id cid :slug "ac-base" :cardinality :single
+                                               :value-kind :literal :literal-datatype :integer :domain-types '("item"))
+                 (make-instance 'predicate-def :cluster-id cid :slug "spawn-rate" :cardinality :single
+                                               :value-kind :literal :literal-datatype :decimal :domain-types '("item"))
+                 (make-instance 'predicate-def :cluster-id cid :slug "magical" :cardinality :single
+                                               :value-kind :literal :literal-datatype :boolean :domain-types '("item"))
+                 (make-instance 'predicate-def :cluster-id cid :slug "notes" :cardinality :single
+                                               :value-kind :literal :literal-datatype :string :domain-types '("item"))
+                 (make-instance 'predicate-def :cluster-id cid :slug "grants-intrinsic" :cardinality :multi
+                                               :value-kind :entity :domain-types '("item") :range-types '("intrinsic"))
+                 (make-instance 'predicate-def :cluster-id cid :slug "blocks-attack" :cardinality :multi
+                                               :value-kind :entity :domain-types '("intrinsic") :range-types '("attack-type"))
+                 (make-instance 'predicate-def :cluster-id cid :slug "deals-attack" :cardinality :multi
+                                               :value-kind :entity :domain-types '("monster") :range-types '("attack-type"))
+                 (make-instance 'predicate-def :cluster-id cid :slug "conveys-intrinsic" :cardinality :multi
+                                               :value-kind :entity :domain-types '("monster") :range-types '("intrinsic"))))
+         (a1-id "01a24a3d-4a32-7000-8000-0000000000a1")
+         (a2-id "01a24a3d-4a32-7000-8000-0000000000a2")
+         (anchors (list
+                   (make-instance 'source-anchor :id a1-id :cluster-id cid :anchor-key "src:objects.c"
+                                                 :kind :source-file :locator "src/objects.c:10" :title "objects.c"
+                                                 :coverage-status :cataloged)
+                   (make-instance 'source-anchor :id a2-id :cluster-id cid :anchor-key "src:monst.c"
+                                                 :kind :source-file :locator "src/monst.c:20" :title "monst.c"
+                                                 :coverage-status :cataloged)))
+         (e-scales (make-entity :cluster-id cid :slug "silver-scales" :canonical-name (format nil "Silver Scales ~A Mail" em)
+                                :aliases '("SDSM") :summary (format nil "Grants ~Areflection~A." lquote rquote)
+                                :type-slug "item" :meta-kind :concept
+                                :created-by "cat" :created-at "2026-12-09T01:00:02.000Z"))
+         (e-refl (make-entity :cluster-id cid :slug "reflection" :canonical-name "Reflection"
+                              :type-slug "intrinsic" :meta-kind :concept
+                              :created-by "cat" :created-at "2026-12-09T01:00:02.000Z"))
+         (e-cold (make-entity :cluster-id cid :slug "attack-cold" :canonical-name "Cold Breath"
+                              :type-slug "attack-type" :meta-kind :concept
+                              :created-by "cat" :created-at "2026-12-09T01:00:02.000Z"))
+         (e-dragon (make-entity :cluster-id cid :slug "silver-dragon" :canonical-name "Silver Dragon"
+                                :type-slug "monster" :meta-kind :concept
+                                :created-by "cat" :created-at "2026-12-09T01:00:03.000Z"))
+         (e-isolated (make-entity :cluster-id cid :slug "lonely-rock" :canonical-name "Lonely Rock"
+                                  :type-slug "thing" :meta-kind :concept
+                                  :created-by "cat" :created-at "2026-12-09T01:00:03.000Z"))
+         (f1-id "01a24a3d-4a32-7000-8000-0000000000f1")
+         (f2-id "01a24a3d-4a32-7000-8000-0000000000f2")
+         (f3-id "01a24a3d-4a32-7000-8000-0000000000f3")
+         (f4-id "01a24a3d-4a32-7000-8000-0000000000f4")
+         (f5-id "01a24a3d-4a32-7000-8000-0000000000f5")
+         (f6-id "01a24a3d-4a32-7000-8000-0000000000f6")
+         (f7-id "01a24a3d-4a32-7000-8000-0000000000f7")
+         (f8-id "01a24a3d-4a32-7000-8000-0000000000f8")
+         (f9-id "01a24a3d-4a32-7000-8000-0000000000f9")
+         (f10-id "01a24a3d-4a32-7000-8000-0000000000fa")
+         (facts (list
+                 ;; Active entity ref + shared 2-anchor batch + trivial source justification
+                 (make-instance 'fact :id f1-id :cluster-id cid :subject (entity-qid e-scales)
+                                      :predicate "grants-intrinsic" :object (make-entity-object (entity-qid e-refl))
+                                      :anchor-ids (list a1-id a2-id) :asserted-by "cat" :source-ref "objects.c"
+                                      :created-at "2026-12-09T01:00:02.000Z")
+                 ;; Active integer + same 2-anchor batch -> deduplicates into 1 batch!
+                 (make-instance 'fact :id f2-id :cluster-id cid :subject (entity-qid e-scales)
+                                      :predicate "ac-base" :object (make-literal-object 9 :integer)
+                                      :anchor-ids (list a1-id a2-id) :asserted-by "cat" :source-ref "objects.c"
+                                      :created-at "2026-12-09T01:00:02.000Z")
+                 ;; Active decimal
+                 (make-instance 'fact :id f3-id :cluster-id cid :subject (entity-qid e-scales)
+                                      :predicate "spawn-rate" :object (make-literal-object 0.25d0 :decimal)
+                                      :asserted-by "cat" :source-ref "objects.c"
+                                      :created-at "2026-12-09T01:00:02.000Z")
+                 ;; Active boolean
+                 (make-instance 'fact :id f4-id :cluster-id cid :subject (entity-qid e-scales)
+                                      :predicate "magical" :object (make-literal-object t :boolean)
+                                      :asserted-by "cat" :source-ref "objects.c"
+                                      :created-at "2026-12-09T01:00:02.000Z")
+                 ;; Active string with em-dash & smart quotes + multi-support justifications
+                 (make-instance 'fact :id f5-id :cluster-id cid :subject (entity-qid e-scales)
+                                      :predicate "notes"
+                                      :object (make-literal-object (format nil "Reflects beams ~A ~Aalways~A" em lquote rquote) :string)
+                                      :asserted-by "cat" :source-ref "objects.c"
+                                      :created-at "2026-12-09T01:00:02.000Z")
+                 ;; Active 2-hop edge: reflection -> attack-cold
+                 (make-instance 'fact :id f6-id :cluster-id cid :subject (entity-qid e-refl)
+                                      :predicate "blocks-attack" :object (make-entity-object (entity-qid e-cold))
+                                      :asserted-by "cat" :source-ref "zap.c"
+                                      :created-at "2026-12-09T01:00:02.000Z")
+                 ;; Active explicit absent fact on silver-dragon
+                 (make-instance 'fact :id f7-id :cluster-id cid :subject (entity-qid e-dragon)
+                                      :predicate "conveys-intrinsic" :object (make-absent-object)
+                                      :asserted-by "cat" :source-ref "monst.c"
+                                      :created-at "2026-12-09T01:00:03.000Z")
+                 ;; Active undeclared predicate (tests fallback in :domain-466 and inference in :joshua)
+                 (make-instance 'fact :id f8-id :cluster-id cid :subject (entity-qid e-scales)
+                                      :predicate "custom-tag" :object (make-literal-object "dragon-gear" :string)
+                                      :asserted-by "cat" :source-ref "notes"
+                                      :created-at "2026-12-09T01:00:03.000Z")
+                 ;; Retracted fact (must be excluded when status=:active and listed in Joshua :retracted-ids!)
+                 (make-instance 'fact :id f9-id :cluster-id cid :subject (entity-qid e-dragon)
+                                      :predicate "deals-attack" :object (make-entity-object (entity-qid e-cold))
+                                      :status :retracted :asserted-by "cat" :source-ref "old"
+                                      :created-at "2026-12-09T01:00:02.000Z"
+                                      :retracted-at "2026-12-09T01:00:04.000Z")
+                 ;; Active fact on isolated entity
+                 (make-instance 'fact :id f10-id :cluster-id cid :subject (entity-qid e-isolated)
+                                      :predicate "weight" :object (make-literal-object 10 :integer)
+                                      :asserted-by "cat" :source-ref "objects.c"
+                                      :created-at "2026-12-09T01:00:03.000Z")))
+         (justs (list
+                 ;; Trivial 1:1 0-antecedent :source justification (should be omitted under :auto)
+                 (make-instance 'justification :id "01a24a3d-4a32-7000-8000-000000000101"
+                                               :fact-id f1-id :support :source
+                                               :created-at "2026-12-09T01:00:02.000Z")
+                 ;; Trivial 1:1 with Wave A redundant detail (should ALSO be omitted under :auto)
+                 (make-instance 'justification :id "01a24a3d-4a32-7000-8000-000000000102"
+                                               :fact-id f2-id :support :source
+                                               :detail (json-object "source_ref" "objects.c" "asserted_by" "cat"
+                                                                    "anchor_ids" (vector a1-id a2-id))
+                                               :created-at "2026-12-09T01:00:02.000Z")
+                 ;; Multi-support justifications on f5 (BOTH must be kept under :auto)
+                 (make-instance 'justification :id "01a24a3d-4a32-7000-8000-000000000103"
+                                               :fact-id f5-id :support :source :created-at "2026-12-09T01:00:02.000Z")
+                 (make-instance 'justification :id "01a24a3d-4a32-7000-8000-000000000104"
+                                               :fact-id f5-id :support :source :created-at "2026-12-09T01:00:03.000Z")
+                 ;; Derived rule justification with antecedent (must be kept under :auto)
+                 (make-instance 'justification :id "01a24a3d-4a32-7000-8000-000000000105"
+                                               :fact-id f6-id :support :rule :rule-name "intrinsic-rule"
+                                               :antecedents (list f1-id) :created-at "2026-12-09T01:00:02.000Z")
+                 ;; Disabled justification (must be kept under :auto)
+                 (make-instance 'justification :id "01a24a3d-4a32-7000-8000-000000000106"
+                                               :fact-id f3-id :support :source
+                                               :detail (json-object "disabled" t "reason" "stale")
+                                               :created-at "2026-12-09T01:00:02.000Z"))))
+    (make-cluster-snapshot :cluster cluster
+                           :entities (list e-scales e-refl e-cold e-dragon e-isolated)
+                           :facts facts
+                           :justifications justs
+                           :schema-cards (list sc-thing sc-item sc-intrinsic sc-attack sc-monster)
+                           :predicate-defs pdefs
+                           :anchors anchors)))
+
+(fiveam:test export-shared-query-parameters
+  (let ((snap (pillar-a4-rich-snapshot)))
+    ;; 1. status=:active filters out retracted fact f9
+    (let* ((all-snap (jsonl->snapshot (snapshot->jsonl-string snap :status :all)))
+           (act-snap (jsonl->snapshot (snapshot->jsonl-string snap :status :active))))
+      (fiveam:is (= 10 (length (snapshot-facts all-snap))))
+      (fiveam:is (= 9 (length (snapshot-facts act-snap))))
+      (fiveam:is (null (find :retracted (snapshot-facts act-snap) :key #'fact-status))))
+    ;; 2. encoding=:ascii-lossy and :ascii-json-escape
+    (let* ((lossy (snapshot->jsonl-string snap :encoding :ascii-lossy))
+           (escaped (snapshot->jsonl-string snap :encoding :ascii-json-escape))
+           (decoded (jsonl->snapshot escaped)))
+      (fiveam:is-true (ascii-7bit-p lossy))
+      (fiveam:is (search "--" lossy))
+      (fiveam:is-true (ascii-7bit-p escaped))
+      (fiveam:is (search "\\u2014" escaped))
+      (fiveam:is (string= (cluster-description (snapshot-cluster snap))
+                          (cluster-description (snapshot-cluster decoded)))
+                 "ascii-json-escape JSONL round-trips Unicode losslessly"))
+    ;; 3. subgraph + hops + closed
+    (let* ((h0 (jsonl->snapshot (snapshot->jsonl-string snap :subgraph "silver-scales" :hops 0 :closed t)))
+           (h1 (jsonl->snapshot (snapshot->jsonl-string snap :subgraph "silver-scales" :hops 1 :closed t)))
+           (h1-open (jsonl->snapshot (snapshot->jsonl-string snap :subgraph "silver-scales" :hops 1 :closed nil))))
+      ;; At 0 hops closed: only silver-scales; grants-intrinsic (to reflection) is excluded by closure
+      (fiveam:is (equal '("nh-test#silver-scales") (mapcar #'entity-qid (snapshot-entities h0))))
+      (fiveam:is (not (find "grants-intrinsic" (snapshot-facts h0) :key #'fact-predicate :test #'string=)))
+      ;; Parent schema card "thing" is transitively included alongside "item"!
+      (fiveam:is (equal '("item" "thing") (sort (mapcar #'schema-card-type-slug (snapshot-schema-cards h0)) #'string<)))
+      ;; At 1 hop closed: silver-scales + reflection; blocks-attack (to attack-cold) excluded by closure
+      (fiveam:is (equal '("nh-test#reflection" "nh-test#silver-scales")
+                        (sort (mapcar #'entity-qid (snapshot-entities h1)) #'string<)))
+      (fiveam:is (find "grants-intrinsic" (snapshot-facts h1) :key #'fact-predicate :test #'string=))
+      (fiveam:is (not (find "blocks-attack" (snapshot-facts h1) :key #'fact-predicate :test #'string=)))
+      ;; Referenced source anchors included
+      (fiveam:is (= 2 (length (snapshot-anchors h1))))
+      ;; At 1 hop open (closed=nil): blocks-attack from reflection IS included even though attack-cold is outside
+      (fiveam:is (find "blocks-attack" (snapshot-facts h1-open) :key #'fact-predicate :test #'string=)))
+    ;; 4. justifications=:auto omits trivial 1:1 :source (f1, f2) but keeps multi-support (f5), rule (f6), disabled (f3)
+    (let* ((auto-snap (jsonl->snapshot (snapshot->jsonl-string snap :justifications :auto)))
+           (auto-jids (sort (mapcar #'justification-id (snapshot-justifications auto-snap)) #'string<)))
+      (fiveam:is (equal '("01a24a3d-4a32-7000-8000-000000000103"
+                          "01a24a3d-4a32-7000-8000-000000000104"
+                          "01a24a3d-4a32-7000-8000-000000000105"
+                          "01a24a3d-4a32-7000-8000-000000000106")
+                        auto-jids)))
+    ;; 5. dedup_anchors=:batches deduplicates repeated anchor arrays and round-trips losslessly through jsonl->snapshot
+    (let* ((batched-text (snapshot->jsonl-string snap :dedup-anchors :batches))
+           (lines (remove "" (uiop:split-string batched-text :separator '(#\Newline)) :test #'string=))
+           (batch-lines (remove-if-not (lambda (l) (equal "anchor-batch" (gethash "record" (parse-json l)))) lines))
+           (restored (jsonl->snapshot batched-text))
+           (omitted (jsonl->snapshot (snapshot->jsonl-string snap :dedup-anchors :omit))))
+      (fiveam:is (= 1 (length batch-lines)) "f1 and f2 share 1 deduplicated anchor-batch")
+      (fiveam:is (string= (snapshot->jsonl-string snap) (snapshot->jsonl-string restored))
+                 "dedup_anchors=:batches round-trips losslessly via jsonl->snapshot")
+      (fiveam:is (null (snapshot-anchors omitted)))
+      (fiveam:is (every (lambda (f) (null (fact-anchor-ids f))) (snapshot-facts omitted))))))
+
+(fiveam:test export-statice-466-reified-and-domain
+  (let ((snap (pillar-a4-rich-snapshot)))
+    ;; Helper to check universal Statice 466 invariants on parsed Lisp forms
+    (labels ((check-statice-invariants (text)
+               (fiveam:is-true (ascii-7bit-p text) "Statice 466 export must be 7-bit ASCII")
+               (let* ((forms (read-all-lisp-forms text))
+                      (rel-types (make-hash-table :test 'equal))
+                      (seen-commit nil)
+                      (seen-sdinfo nil)
+                      (seen-areas nil)
+                      (entity-count 0)
+                      (data-count 0))
+                 (dolist (form forms)
+                   (case (first form)
+                     (:commit-domains (setf seen-commit t))
+                     (:relation
+                      (let ((rname (second form))
+                            (atts (fifth form)))
+                        (when (string= rname "%%$sdinfo") (setf seen-sdinfo t))
+                        (when (string= rname "%%$areas") (setf seen-areas t))
+                        (let ((att-ht (make-hash-table :test 'equal)))
+                          (dolist (a atts) (setf (gethash (first a) att-ht) (second a)))
+                          (setf (gethash rname rel-types) att-ht))))
+                     (:index
+                      ;; CRITICAL Statice 466 invariant: NEVER index SCL:BOOLEAN!
+                      (let* ((rname (second form))
+                             (att-ht (gethash rname rel-types)))
+                        (dolist (aname (fifth form))
+                          (let ((atype (and att-ht (gethash aname att-ht))))
+                            (fiveam:is (not (and (symbolp atype)
+                                                 (string= (symbol-name atype) "BOOLEAN")))
+                                       "Statice 466 forbids indexing SCL:BOOLEAN on ~A.~A" rname aname)))))
+                     (:entity
+                      (incf entity-count)
+                      (destructuring-bind (dom rid w1 w2 w3 cluster-arg) (second form)
+                        (declare (ignore dom cluster-arg))
+                        (fiveam:is (and (integerp rid) (>= rid 1000)))
+                        (dolist (w (list w1 w2 w3))
+                          (fiveam:is (and (integerp w) (<= 1 w #x7FFFFFFF))
+                                     "UID word ~S must be positive 31-bit integer" w))))
+                     (:relation-data (incf data-count))))
+                 (fiveam:is-true seen-commit)
+                 (fiveam:is-true seen-sdinfo)
+                 (fiveam:is-true seen-areas)
+                 (fiveam:is (plusp entity-count))
+                 (fiveam:is (plusp data-count))
+                 forms)))
+      ;; 1. :reified-466 profile
+      (let* ((reified-1 (with-output-to-string (out)
+                          (write-snapshot :statice snap out :profile :reified-466 :justifications :auto)))
+             (reified-2 (with-output-to-string (out)
+                          (write-snapshot :statice snap out :profile :reified-466 :justifications :auto)))
+             (forms (check-statice-invariants reified-1)))
+        (fiveam:is (string= reified-1 reified-2) "Statice export must be deterministic")
+        (fiveam:is (search "STATICE-MODEL::THE-NULL-VALUE" reified-1)
+                   "Nullable SCL:BOOLEAN uses STATICE-MODEL::THE-NULL-VALUE")
+        (fiveam:is (search "%$NH-ANCHOR-BATCH-ANCHORS" reified-1))
+        (fiveam:is (search "%$NH-JUSTIFICATION-ANTECEDENTS" reified-1))
+        ;; Verify 1 anchor batch entity and 4 materialized non-trivial justifications under :auto
+        (fiveam:is (= 1 (count-if (lambda (f) (and (eq (first f) :entity)
+                                                   (string= (first (second f)) "NH-ANCHOR-BATCH")))
+                                  forms)))
+        (fiveam:is (= 4 (count-if (lambda (f) (and (eq (first f) :entity)
+                                                   (string= (first (second f)) "NH-JUSTIFICATION")))
+                                  forms))))
+      ;; 2. :domain-466 profile
+      (let* ((domain-text (with-output-to-string (out)
+                            (write-snapshot :statice snap out :profile :domain-466)))
+             (forms (check-statice-invariants domain-text))
+             (domain-defs (loop for f in forms when (eq (first f) :domain) collect (first (second f))))
+             (item-rel (find-if (lambda (f) (and (eq (first f) :relation) (string= (second f) "ITEM"))) forms)))
+        (dolist (expected '("NH-ENTITY" "THING" "ITEM" "INTRINSIC" "ATTACK-TYPE" "MONSTER" "EXTENSION-FACT"))
+          (fiveam:is (member expected domain-defs :test #'string=) "Domain ~A synthesized" expected))
+        (fiveam:is-true item-rel)
+        ;; Verify typed slots on ITEM: AC-BASE -> LISP:INTEGER, SPAWN-RATE -> LISP:SINGLE-FLOAT, MAGICAL -> SCL:BOOLEAN
+        (let ((atts (fifth item-rel)))
+          (fiveam:is (equal "INTEGER" (symbol-name (second (assoc "AC-BASE" atts :test #'string=)))))
+          (fiveam:is (equal "SINGLE-FLOAT" (symbol-name (second (assoc "SPAWN-RATE" atts :test #'string=)))))
+          (fiveam:is (equal "BOOLEAN" (symbol-name (second (assoc "MAGICAL" atts :test #'string=)))))
+          (fiveam:is (equal "STRING" (symbol-name (second (assoc "NOTES" atts :test #'string=))))))
+        ;; Multi-valued entity relation -> binary %$ITEM-GRANTS-INTRINSIC with range INTRINSIC!
+        (fiveam:is (search "%$ITEM-GRANTS-INTRINSIC" domain-text))
+        ;; Undeclared predicate (custom-tag), absent fact (conveys-intrinsic), and retracted fact fall back to EXTENSION-FACT!
+        (fiveam:is (>= (count-if (lambda (f) (and (eq (first f) :entity)
+                                                  (string= (first (second f)) "EXTENSION-FACT")))
+                                 forms)
+                       3))))))
+
+(fiveam:test export-joshua-per-predicate-and-typed-generic
+  (let ((snap (pillar-a4-rich-snapshot)))
+    ;; 1. :per-predicate + :ltms (default)
+    (let* ((pp-ltms (with-output-to-string (out)
+                      (write-snapshot :joshua snap out :mode :per-predicate :tms :ltms)))
+           (forms (read-all-lisp-forms pp-ltms)))
+      (fiveam:is-true (ascii-7bit-p pp-ltms) "Joshua default encoding is 7-bit ASCII")
+      (fiveam:is (search "--" pp-ltms) "em-dash normalized to --")
+      (fiveam:is (search "ltms:ltms-predicate-model" pp-ltms))
+      (fiveam:is (search "(in-package " pp-ltms))
+      (fiveam:is (search "(define-predicate grants-intrinsic (item intrinsic)" pp-ltms))
+      (fiveam:is (search "(define-predicate absent-fact (subject predicate)" pp-ltms))
+      (fiveam:is (search "(tell [grants-intrinsic silver-scales reflection] :justification :premise)" pp-ltms))
+      (fiveam:is (search "(tell [absent-fact silver-dragon conveys-intrinsic] :justification :premise)" pp-ltms))
+      ;; Retracted fact f9 (deals-attack silver-dragon attack-cold) MUST NOT be told by default (status defaults :active)!
+      (fiveam:is (not (search "(tell [deals-attack silver-dragon attack-cold]" pp-ltms)))
+      (fiveam:is (search "01a24a3d-4a32-7000-8000-0000000000f9" pp-ltms) "retracted-id recorded in manifest")
+      (fiveam:is (plusp (length forms))))
+    ;; 2. :per-predicate + :default + :utf8
+    (let* ((pp-def (with-output-to-string (out)
+                     (write-snapshot :joshua snap out :mode :per-predicate :tms :default :encoding :utf8))))
+      (fiveam:is (search "default-predicate-model" pp-def))
+      (fiveam:is (search (string (code-char #x2014)) pp-def) "explicit :utf8 preserves em-dash"))
+    ;; 3. :typed-generic streaming S-expression format
+    (let* ((tg (with-output-to-string (out)
+                 (write-snapshot :joshua snap out :mode :typed-generic)))
+           (forms (read-all-lisp-forms tg))
+           (manifest (first forms)))
+      (fiveam:is-true (ascii-7bit-p tg))
+      (fiveam:is (eq :manifest (first manifest)))
+      (fiveam:is (equal "nh-test" (getf (rest manifest) :cluster)))
+      (fiveam:is (= 4 (getf (rest manifest) :version)))
+      (fiveam:is (equal '("01a24a3d-4a32-7000-8000-0000000000f9") (getf (rest manifest) :retracted-ids)))
+      ;; Verify all typed tags (:e :r :s :i :f :b :a) and left-to-right (subj pred val fact-id) order
+      (fiveam:is (find-if (lambda (f) (and (eq (first f) :e) (eq (second f) 'silver-scales))) forms))
+      (fiveam:is (find-if (lambda (f) (and (eq (first f) :r)
+                                           (eq (second f) 'silver-scales)
+                                           (eq (third f) 'grants-intrinsic)
+                                           (eq (fourth f) 'reflection)
+                                           (equal (fifth f) "01a24a3d-4a32-7000-8000-0000000000f1")))
+                          forms))
+      (fiveam:is (find-if (lambda (f) (and (eq (first f) :i)
+                                           (eq (second f) 'silver-scales)
+                                           (eq (third f) 'ac-base)
+                                           (eql (fourth f) 9)))
+                          forms))
+      (fiveam:is (find-if (lambda (f) (and (eq (first f) :b)
+                                           (eq (second f) 'silver-scales)
+                                           (eq (third f) 'magical)
+                                           (eq (fourth f) t)))
+                          forms))
+      (fiveam:is (find-if (lambda (f) (and (eq (first f) :s)
+                                           (eq (second f) 'silver-scales)
+                                           (eq (third f) 'notes)))
+                          forms))
+      (fiveam:is (find-if (lambda (f) (and (eq (first f) :a)
+                                           (eq (second f) 'silver-dragon)
+                                           (eq (third f) 'conveys-intrinsic)
+                                           (equal (fourth f) "01a24a3d-4a32-7000-8000-0000000000f7")))
+                          forms))
+      ;; Retracted fact must NOT appear in active fact rows
+      (fiveam:is (not (find-if (lambda (f) (and (member (first f) '(:r :s :i :f :b :a))
+                                                (equal (car (last f)) "01a24a3d-4a32-7000-8000-0000000000f9")))
+                               forms))))))

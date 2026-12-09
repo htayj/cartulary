@@ -211,12 +211,21 @@ function predicateSelect(opts) {
   return wrap;
 }
 
+function formatDefaultHint(v) {
+  if (v === undefined || v === null) return '';
+  return typeof v === 'object' ? JSON.stringify(v) : String(v);
+}
+
 function valueEditor(opts) {
   opts = opts || {};
   var kinds = opts.kinds || ['entity', 'literal', 'json'];
   var kind = opts.kind || (opts.value ? F.slots.kindOf(opts.value) : kinds[0]);
   if (kinds.indexOf(kind) < 0) kind = kinds[0];
   var initial = opts.value ? F.slots.valueText(opts.value) : (opts.text || '');
+  var dt = opts.datatype || null;
+  var allowed = Array.isArray(opts.allowedValues) && opts.allowedValues.length ? opts.allowedValues : null;
+  var rangeTypes = Array.isArray(opts.rangeTypes) && opts.rangeTypes.length ? opts.rangeTypes : null;
+  var defaultHint = opts.defaultValue !== undefined && opts.defaultValue !== null ? 'default: ' + formatDefaultHint(opts.defaultValue) : null;
   var kindSel = d.select(kinds, kind, {'class': 'cf-kind', 'aria-label': 'Value kind'});
   var holder = h('span', {'class': 'cf-holder'});
   var control = null;
@@ -226,14 +235,52 @@ function valueEditor(opts) {
     if (control && control.input) stopAccept(control);
     d.clear(holder);
     if (kind === 'entity') {
+      var rangeFilter = null;
+      if (rangeTypes) {
+        rangeFilter = function (e) {
+          if (opts.filter && !opts.filter(e)) return false;
+          if (!e || !e.type) return true;
+          var m = modelOf(opts);
+          var anc = m && m.typeAncestors ? m.typeAncestors(e.type) : [e.type];
+          return anc.some(function (t) { return rangeTypes.indexOf(t) >= 0; });
+        };
+      }
+      var ePh = opts.placeholder || (rangeTypes ? 'entity (' + rangeTypes.join(' | ') + ')' : (defaultHint || undefined));
       control = entityPicker({model: opts.model, value: text, label: opts.label, prompt: opts.prompt, size: opts.size,
+        placeholder: ePh, filter: rangeFilter || opts.filter,
         includeImports: opts.includeImports, extraModels: opts.extraModels, onChange: changed, noAccept: opts.noAccept});
-    } else if (kind === 'json') {
+    } else if (kind === 'json' || dt === 'json') {
       control = h('textarea', {'class': 'cf-input cf-json', rows: 2, cols: opts.size || 30, value: text, 'aria-label': opts.label || 'JSON value',
-        placeholder: '{"key": 1} or [1, 2]'});
+        placeholder: opts.placeholder || defaultHint || '{"key": 1} or [1, 2]'});
       control.addEventListener('input', changed);
+    } else if (allowed) {
+      var selOpts = [['', defaultHint ? '— (' + defaultHint + ') —' : '— choose —']].concat(allowed.map(function (v) { return [v, v]; }));
+      if (text && allowed.indexOf(text) < 0) selOpts.push([text, text + ' (custom)']);
+      control = d.select(selOpts, text || '', {'class': 'cf-input cf-enum', 'aria-label': opts.label || 'Allowed value'});
+      control.value = text || '';
+      control.addEventListener('change', changed);
+    } else if (dt === 'boolean') {
+      var bVal = text === 'true' || text === 'false' ? text : '';
+      var bOpts = [['', defaultHint ? '— (' + defaultHint + ') —' : '—'], ['true', 'true'], ['false', 'false']];
+      control = d.select(bOpts, bVal, {'class': 'cf-input cf-bool', 'data-datatype': 'boolean', 'aria-label': opts.label || 'Boolean value'});
+      control.value = bVal;
+      control.addEventListener('change', changed);
+    } else if (dt === 'integer' || dt === 'decimal') {
+      var numPh = opts.placeholder || defaultHint || (dt === 'integer' ? 'integer (e.g. 42)' : 'decimal (e.g. 3.14)');
+      control = h('input', {'class': 'cf-input cf-num', type: 'text', inputmode: dt === 'integer' ? 'numeric' : 'decimal',
+        'data-datatype': dt, size: opts.size || 16, value: text, 'aria-label': opts.label || dt + ' value', placeholder: numPh});
+      control.addEventListener('input', changed);
+      d.add(holder, control, ' ', h('span', {'class': 'cf-type-hint mut'}, dt));
+      return;
+    } else if (dt === 'date') {
+      control = h('input', {'class': 'cf-input cf-date', type: 'text', 'data-datatype': 'date',
+        size: opts.size || 16, value: text, 'aria-label': opts.label || 'Date value', placeholder: opts.placeholder || defaultHint || 'YYYY-MM-DD'});
+      control.addEventListener('input', changed);
+      d.add(holder, control, ' ', h('span', {'class': 'cf-type-hint mut'}, 'date'));
+      return;
     } else if (opts.choices && opts.choices.length) {
-      control = h('input', {'class': 'cf-input', size: opts.size || 24, value: text, 'aria-label': opts.label || 'Value', list: null});
+      control = h('input', {'class': 'cf-input', size: opts.size || 24, value: text, 'aria-label': opts.label || 'Value',
+        placeholder: opts.placeholder || defaultHint || null, list: null});
       var dl = h('select', {'class': 'cf-choices', 'aria-label': 'Choices', onchange: function () { control.value = dl.value; changed(); }},
         h('option', {value: ''}, '▾'), opts.choices.map(function (c) { return h('option', {value: c}, c); }));
       control.addEventListener('input', changed);
@@ -241,7 +288,7 @@ function valueEditor(opts) {
       return;
     } else {
       control = h('input', {'class': 'cf-input', size: opts.size || 24, value: text, 'aria-label': opts.label || 'Value',
-        placeholder: opts.placeholder || 'literal (true/false parse as booleans)'});
+        placeholder: opts.placeholder || defaultHint || 'literal (true/false/numbers auto-typed)'});
       control.addEventListener('input', changed);
     }
     d.add(holder, control);
@@ -249,7 +296,7 @@ function valueEditor(opts) {
   kindSel.addEventListener('change', function () { kind = kindSel.value; build(wrap.text()); changed(); });
   wrap.kind = function () { return kind; };
   wrap.text = function () { return control ? (control.raw ? control.raw() : control.value) : ''; };
-  wrap.object = function () { return F.slots.parseValue(modelOf(opts), kind, wrap.text()); };
+  wrap.object = function () { return F.slots.parseValue(modelOf(opts), kind, wrap.text(), kind === 'literal' ? dt : undefined); };
   wrap.tryObject = function () { try { return wrap.object(); } catch (e) { return null; } };
   wrap.clear = function () { build(''); };
   wrap.focus = function () { if (control) control.focus(); };

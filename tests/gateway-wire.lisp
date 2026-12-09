@@ -5,16 +5,26 @@
 
 (defclass wire-backend (storage-backend)
   ((ready :initarg :ready :initform t :reader wire-ready-p)
-   (last-include-justifications :initform :unset :accessor wire-last-include-justifications)))
+   (last-include-justifications :initform :unset :accessor wire-last-include-justifications)
+   (last-export-args :initform nil :accessor wire-last-export-args)))
 
 (defmethod list-cluster-records ((backend wire-backend) &key layer)
   (declare (ignore layer))
   (unless (wire-ready-p backend) (error 'backend-error :backend "probe" :cause "offline"))
   nil)
 
-(defmethod export-cluster ((backend wire-backend) id format stream &key (include-justifications t))
-  (setf (wire-last-include-justifications backend) include-justifications)
-  (format stream "~A ~A~:[ NO-JUST~;~]~%" id format include-justifications))
+(defmethod export-cluster ((backend wire-backend) id format stream
+                           &key (include-justifications t) status encoding
+                                subgraph hops closed since-revision
+                                dedup-anchors justifications profile mode tms)
+  (setf (wire-last-include-justifications backend) include-justifications
+        (wire-last-export-args backend)
+        (list :status status :encoding encoding :subgraph subgraph :hops hops
+              :closed closed :since-revision since-revision :dedup-anchors dedup-anchors
+              :justifications justifications :profile profile :mode mode :tms tms))
+  (format stream "~A ~A~:[ NO-JUST~;~]~@[ STATUS=~A~]~@[ ENC=~A~]~@[ JUST=~A~]~@[ PROF=~A~]~@[ MODE=~A~]~@[ TMS=~A~]~%"
+          id format include-justifications status encoding
+          (when (eq justifications :auto) :auto) profile mode tms))
 
 (defparameter *wire-conditions*
   '((duplicate-entity -32602 400 :field "slug" :existing-qid "a#b")
@@ -283,3 +293,38 @@
         (fiveam:is (equal "designer" (wire-path defined "structuredContent" "actor"))))
       (fiveam:is (= -32602 (wire-path (call-mcp "define_type" args :mode "synthesize" :agent "designer")
                                       "error" "code"))))))
+
+(fiveam:test pillar-a4-export-and-import-routes-over-http
+  (with-wire-server ()
+    ;; New export formats + text/x-lisp content-type + query parameters
+    (fiveam:is (equal (format nil "source/a STATICE PROF=DOMAIN-466~%")
+                      (wire-request "/api/clusters/source%2Fa/export?format=statice&profile=domain-466"
+                                    :type "text/x-lisp" :method :get)))
+    (fiveam:is (equal (format nil "source/a JOSHUA STATUS=ACTIVE ENC=ASCII-LOSSY MODE=TYPED-GENERIC TMS=LTMS~%")
+                      (wire-request "/api/clusters/source%2Fa/export?format=joshua&status=active&encoding=ascii-lossy&mode=typed-generic&tms=ltms"
+                                    :type "text/x-lisp" :method :get)))
+    (fiveam:is (equal (format nil "source/a JSONL JUST=AUTO~%")
+                      (wire-request "/api/clusters/source%2Fa/export?format=jsonl&justifications=auto&subgraph=a,b&hops=1&closed=true&dedup_anchors=batches&since_revision=2"
+                                    :type "application/x-ndjson" :method :get)))
+    ;; Invalid export query parameter values return 400
+    (dolist (bad '("/api/clusters/a/export?status=bogus"
+                   "/api/clusters/a/export?encoding=latin1"
+                   "/api/clusters/a/export?hops=-1"
+                   "/api/clusters/a/export?since_revision=abc"
+                   "/api/clusters/a/export?dedup_anchors=bad"
+                   "/api/clusters/a/export?justifications=maybe"
+                   "/api/clusters/a/export?format=statice&profile=bad"
+                   "/api/clusters/a/export?format=joshua&mode=bad"
+                   "/api/clusters/a/export?format=joshua&tms=bad"))
+      (wire-request bad :method :get :status 400))
+    ;; POST /api/clusters/:id/import routes through import_cluster and requires X-Cartulary-Agent
+    (wire-request "/api/clusters/source%2Fa/import" :method :get :status 405)
+    (wire-request "/api/clusters/source%2Fa/import" :method :post :body "{\"record\":\"cluster\"}" :status 400)
+    (let ((reply (wire-request "/api/clusters/source%2Fa/import?if_exists=replace"
+                               :method :post
+                               :body "{\"record\":\"cluster\",\"id\":\"source/a\"}"
+                               :headers '(("X-Cartulary-Agent" . "restorer")))))
+      (fiveam:is (equal "restorer" (gethash "actor" reply)))
+      (fiveam:is (equal "source/a" (wire-path reply "args" "cluster")))
+      (fiveam:is (equal "replace" (wire-path reply "args" "if_exists")))
+      (fiveam:is (equal "{\"record\":\"cluster\",\"id\":\"source/a\"}" (wire-path reply "args" "jsonl"))))))

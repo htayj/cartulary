@@ -29,11 +29,24 @@ function hasJusts(net, id) {
   return !!n && n.links.some(function (l) { return !l.implicit; });
 }
 
+function isLinkDisabled(l) {
+  return !!(l && (l.disabled || (l.just && J.isDisabledJust && J.isDisabledJust(l.just))));
+}
+
+function linkMnemonic(l) {
+  if (!l) return 'no justification';
+  if (l.mnemonic) return l.mnemonic;
+  if (l.rule) return l.rule;
+  if (l.source) return (l.support ? l.support + ':' : '') + l.source;
+  return l.support || 'justification';
+}
+
 function linkText(l) {
   if (!l) return 'no justification';
-  if (l.implicit) return 'source premise';
-  if (!l.antecedents.length) return (l.support || 'premise') + ' premise';
-  return (l.support || 'justification') + (l.rule ? ' ' + l.rule : '');
+  var mn = linkMnemonic(l);
+  if (l.implicit) return mn || 'source premise';
+  if (!l.antecedents.length) return mn + (mn === l.support ? ' premise' : '');
+  return mn;
 }
 
 function shortText(s, n) { s = String(s); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
@@ -72,6 +85,7 @@ function mountJtms(el, ctx) {
   var listEl = h('div', {'class': 'jlist', role: 'list'});
   var head = h('div', {'class': 'jhead'});
   var why = h('div', {'class': 'jwhy'});
+  var justsEl = h('div', {'class': 'jjusts'});
   var status = h('span', {'class': 'mut jstatus', 'aria-live': 'polite'});
   var upOut = h('output', null, String(upDepth)), downOut = h('output', null, String(downDepth));
   var upRange = h('input', {type: 'range', min: 1, max: 6, value: upDepth, 'aria-label': 'Why depth', oninput: function () {
@@ -153,9 +167,68 @@ function mountJtms(el, ctx) {
     if (!opts.silent) ctx.setFocus(m.facts.get(id), 'fact');
   }
 
+  function unjustifyOne(j) {
+    if (!j || !j.id) return Promise.resolve(null);
+    var mn = J.justMnemonic ? J.justMnemonic(j, m.facts.get(j.fact_id)) : (j.rule_name || j.support || d.shortId(j.id));
+    return Cart.ui.form('Unjustify ' + d.shortId(j.id), [
+      {name: 'reason', label: 'Reason', type: 'textarea', required: true, placeholder: 'Why disable this justification?'}
+    ], {
+      intro: 'Selectively disable justification "' + mn + '" without permanently retracting the fact.',
+      ok: 'Unjustify'
+    }).then(function (v) {
+      if (!v) return null;
+      var opts = {label: 'unjustify ' + d.shortId(j.id)};
+      if (m && typeof m.version === 'number') opts.expected_version = m.version;
+      return Cart.cmd.unjustify(ctx.cluster, j.id, v.reason.trim(), opts);
+    });
+  }
+
+  function renderJusts() {
+    var f = rootId ? m.facts.get(rootId) : null;
+    if (!f) { d.clear(justsEl); justsEl.hidden = true; return; }
+    var node = net.nodes.get(f.id);
+    var links = node ? node.links : [];
+    if (!links.length) { d.clear(justsEl); justsEl.hidden = true; return; }
+    justsEl.hidden = false;
+    var lab = sim ? sim.after : base;
+    var activeSupport = lab.support.get(f.id);
+    var enabledCount = links.filter(function (l) { return !isLinkDisabled(l); }).length;
+    var disabledCount = links.length - enabledCount;
+    var rows = links.map(function (l) {
+      var dis = isLinkDisabled(l);
+      var isActive = !dis && activeSupport === l;
+      var pill = dis
+        ? h('span', {'class': 'jpill jjust-disabled'}, 'disabled')
+        : (isActive ? h('span', {'class': 'jpill s-in jjust-active'}, 'active support')
+          : (l.enabled ? h('span', {'class': 'jpill jjust-alt'}, 'enabled') : h('span', {'class': 'jpill s-out'}, 'inactive')));
+      var mn = linkMnemonic(l);
+      var reason = dis && l.just && l.just.detail && l.just.detail.disabled_reason
+        ? h('span', {'class': 'mut jjust-reason'}, '— ' + l.just.detail.disabled_reason) : null;
+      var anteNode = l.antecedents.length ? h('span', {'class': 'mut jjust-antes'}, 'from ',
+        Cart.prose ? Cart.prose.join(l.antecedents.map(function (a) {
+          var af = m.facts.get(a);
+          return af ? P(af, 'fact', {label: shortText(Cart.presentation.describe(af, 'fact'), 40)}) : h('code', null, a);
+        })) : l.antecedents.join(', ')) : null;
+      var unjBtn = !dis && l.just && l.id
+        ? d.button('Unjustify…', function () { unjustifyOne(l.just); },
+          {'class': 'act jbtn-unjustify', 'data-just-id': l.id, title: 'Selectively disable this justification without permanently retracting the fact'})
+        : null;
+      return h('div', {'class': 'jjust-row' + (dis ? ' is-disabled' : '') + (isActive ? ' is-active' : ''), 'data-just-id': l.id || null},
+        pill, ' ',
+        h('span', {'class': 'jmnemonic'}, mn),
+        l.just ? [' ', P(l.just, 'justification', {label: d.shortId(l.id)})] : null,
+        anteNode ? [' ', anteNode] : null,
+        reason ? [' ', reason] : null,
+        unjBtn ? [' ', unjBtn] : null);
+    });
+    d.replace(justsEl,
+      h('div', {'class': 'isec-h'}, 'Justifications (' + enabledCount + ' enabled' + (disabledCount ? ', ' + disabledCount + ' disabled' : '') + ')'),
+      rows);
+  }
+
   function renderHead() {
     var f = rootId ? m.facts.get(rootId) : null;
-    if (!f) { d.replace(head, h('span', {'class': 'mut'}, 'Pick a fact on the left.')); d.clear(why); return; }
+    if (!f) { d.replace(head, h('span', {'class': 'mut'}, 'Pick a fact on the left.')); d.clear(why); d.clear(justsEl); justsEl.hidden = true; return; }
     var q = S.objectQid(f);
     var canRetract = base.in.has(f.id) && S.isLive(f);
     d.replace(head,
@@ -167,6 +240,7 @@ function mountJtms(el, ctx) {
         {'class': 'act' + (toggled.indexOf(f.id) >= 0 ? '' : ' primary')}) : null,
       ' ', L.navButtons(ctx, f, 'fact', ['inspector']));
     renderWhy();
+    renderJusts();
   }
 
   function renderWhy() {
@@ -178,23 +252,32 @@ function mountJtms(el, ctx) {
     var node = net.nodes.get(f.id);
     var parts = [h('strong', null, (sim ? 'After the what-if, ' : 'Why is it ') + (isIn ? 'IN? ' : 'OUT? '))];
     if (isIn && link) {
-      parts.push('Well-founded support: ' + linkText(link));
+      parts.push('Well-founded support: ', h('span', {'class': 'jmnemonic'}, linkText(link)));
       if (link.antecedents.length) {
-        parts.push(' from ', Cart.prose.join(link.antecedents.map(function (a) {
+        parts.push(' from ', Cart.prose ? Cart.prose.join(link.antecedents.map(function (a) {
           var af = m.facts.get(a);
           return af ? P(af, 'fact', {label: shortText(Cart.presentation.describe(af, 'fact'), 48)}) : h('code', null, a);
-        })));
+        })) : link.antecedents.join(', '));
       }
-      if (node.links.length > 1) parts.push(h('span', {'class': 'mut'}, ' · ' + (node.links.length - 1) + ' other justification(s)'));
+      var otherEnabled = node.links.filter(function (l) { return l !== link && !isLinkDisabled(l); }).length;
+      var otherDisabled = node.links.filter(function (l) { return l !== link && isLinkDisabled(l); }).length;
+      if (otherEnabled || otherDisabled) {
+        var extra = [];
+        if (otherEnabled) extra.push(otherEnabled + ' other enabled');
+        if (otherDisabled) extra.push(otherDisabled + ' disabled');
+        parts.push(h('span', {'class': 'mut'}, ' · ' + extra.join(', ') + ' justification(s)'));
+      }
     } else if (node && node.retracted) {
       parts.push('retracted' + (f.retracted_at ? ' ' + d.fmtDate(f.retracted_at) : '') + '.');
     } else if (sim && sim.direct.indexOf(f.id) >= 0) {
       parts.push('retracted by the what-if.');
     } else {
-      var dead = node ? node.links.map(function (l) {
+      var enabledLinks = node ? node.links.filter(function (l) { return !isLinkDisabled(l); }) : [];
+      var dead = enabledLinks.map(function (l) {
         return l.antecedents.filter(function (a) { return !lab.in.has(a); });
-      }).filter(function (x) { return x.length; }) : [];
-      parts.push(dead.length ? 'every justification has an OUT antecedent' : 'no enabled justification');
+      }).filter(function (x) { return x.length; });
+      var disabledAll = node && node.links.length > 0 && enabledLinks.length === 0;
+      parts.push(dead.length ? 'every enabled justification has an OUT antecedent' : (disabledAll ? 'all justifications are disabled' : 'no enabled justification'));
       if (f.retraction_cause && m.facts.get(f.retraction_cause)) parts.push('; cause ', P(m.facts.get(f.retraction_cause), 'fact', {label: d.shortId(f.retraction_cause)}));
       parts.push('.');
     }
@@ -275,10 +358,13 @@ function mountJtms(el, ctx) {
 
   function justNode(nd, l) {
     var w = nd.w, hh = nd.h;
-    var label = shortText(l.rule || l.support || 'just', 17);
-    var g = l.just ? P(l.just, 'justification', {svg: true, tag: 'g', 'class': 'jj'}) : d.svg('g', {'class': 'jj'});
+    var dis = isLinkDisabled(l);
+    var label = shortText(linkMnemonic(l), 17);
+    var cls = 'jj' + (dis ? ' disabled' : '');
+    var g = l.just ? P(l.just, 'justification', {svg: true, tag: 'g', 'class': cls}) : d.svg('g', {'class': cls});
+    var prefix = dis ? '✕ ' : (l.support === 'rule' ? '⊢ ' : '∧ ');
     d.add(g, d.svg('rect', {x: -w / 2, y: -hh / 2, width: w, height: hh, rx: 11, 'class': 'jrect'}),
-      d.svg('text', {'class': 'jt1', 'text-anchor': 'middle', y: 4}, (l.support === 'rule' ? '⊢ ' : '∧ ') + label));
+      d.svg('text', {'class': 'jt1', 'text-anchor': 'middle', y: 4}, prefix + label));
     g.setAttribute('transform', 'translate(' + nd.x.toFixed(1) + ',' + nd.y.toFixed(1) + ')');
     return g;
   }
@@ -325,21 +411,24 @@ function mountJtms(el, ctx) {
     });
     justEls.forEach(function (g, idx) {
       var l = R.linkByIndex.get(idx);
-      var support = lab.support.get(l.consequent) === l;
+      var dis = isLinkDisabled(l);
+      var support = !dis && lab.support.get(l.consequent) === l;
       var dead = !!sim && l.antecedents.some(function (a) { var s = sim.state(a); return s === 'retracted' || s === 'cascaded'; });
       g.classList.toggle('support', support);
       g.classList.toggle('lost', dead);
       g.classList.toggle('backup', !!sim && sim.backupLinks.has(l));
-      g.classList.toggle('disabled', !lab.in.has(l.consequent) && !dead && l.antecedents.every(function (a) { return lab.in.has(a); }));
+      g.classList.toggle('disabled', dis || (!lab.in.has(l.consequent) && !dead && l.antecedents.every(function (a) { return lab.in.has(a); })));
     });
     edgeEls.forEach(function (p) {
       var e = p.__e, l = e.link;
+      var dis = isLinkDisabled(l);
       var from = e.ante !== undefined ? e.ante : null;
       var st = from ? stateOf(from) : null;
       var dead = from ? st === 'retracted' || st === 'cascaded' : (!!sim && (sim.state(l.consequent) === 'cascaded'));
       p.classList.toggle('lost', !!dead);
       p.classList.toggle('backup', !!sim && sim.backupLinks.has(l));
-      p.classList.toggle('support', lab.support.get(l.consequent) === l);
+      p.classList.toggle('support', !dis && lab.support.get(l.consequent) === l);
+      p.classList.toggle('disabled', dis);
     });
   }
 
@@ -469,7 +558,7 @@ function mountJtms(el, ctx) {
   d.replace(el, h('div', {'class': 'jtmsview'},
     h('aside', {'class': 'jside'}, h('div', {'class': 'bar'}, search, filterSel), listCount, listEl),
     h('div', {'class': 'jmain'},
-      bannerEl, head, why,
+      bannerEl, head, why, justsEl,
       h('div', {'class': 'bar jcontrols'},
         h('label', {'class': 'field'}, 'Why depth ', upRange, ' ', upOut),
         h('label', {'class': 'field'}, 'Consequents ', downRange, ' ', downOut),
@@ -522,6 +611,7 @@ function mountJtms(el, ctx) {
   var api = {
     explore: function (fact) { setRoot(fact.id); },
     toggle: function (fact) { toggle(fact.id); },
+    unjustify: function (j) { return unjustifyOne(j); },
     drawn: function (fact) { return factEls.has(fact.id); },
     canToggle: function (fact) { return toggled.indexOf(fact.id) >= 0 || (!!base && base.in.has(fact.id)); }
   };
@@ -574,3 +664,7 @@ Cart.translator({name: 'Show in JTMS', from: 'fact', view: VIEW, priority: 0,
 Cart.translator({name: 'Facts in JTMS', from: 'entity', view: VIEW, priority: 0,
   test: function (q, ctx) { return ctx.view !== VIEW && !!ctx.model && ctx.model.factsAbout(q).length > 0; },
   run: function (q, ctx) { ctx.navigate(VIEW, q, 'entity'); }});
+Cart.translator({name: 'Unjustify…', from: 'justification', view: VIEW, priority: 3,
+  test: function (j, ctx) { return here(ctx) && !!j && !!j.id && !(J.isDisabledJust && J.isDisabledJust(j)); },
+  doc: 'Selectively disable this justification without permanently retracting its fact',
+  run: function (j) { return live.instance.unjustify(j); }});

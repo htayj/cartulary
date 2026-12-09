@@ -14,9 +14,21 @@
 
 (defun json-null-p (value) (eq value 'null))
 
+(defvar *json-escape-non-ascii* nil
+  "When true, WRITE-JSON-STRING escapes all characters with code >= #x80 as \\uXXXX.")
+
 (defun json-char-needs-escape-p (c)
   (let ((code (char-code c)))
-    (or (< code #x20) (= code #x22) (= code #x5C))))
+    (or (< code #x20) (= code #x22) (= code #x5C)
+        (and *json-escape-non-ascii* (> code #x7E)))))
+
+(defun write-json-unicode-escape (code stream)
+  (if (<= code #xFFFF)
+      (format stream "\\u~4,'0X" code)
+      (let* ((adjusted (- code #x10000))
+             (high (+ #xD800 (ash adjusted -10)))
+             (low (+ #xDC00 (logand adjusted #x3FF))))
+        (format stream "\\u~4,'0X\\u~4,'0X" high low))))
 
 (defun write-json-string (string stream)
   (write-char #\" stream)
@@ -33,8 +45,8 @@
                  (#\Return (write-string "\\r" stream))
                  (#\Tab (write-string "\\t" stream))
                  (otherwise
-                  (if (< code #x20)
-                      (format stream "\\u~4,'0X" code)
+                  (if (or (< code #x20) (and *json-escape-non-ascii* (> code #x7E)))
+                      (write-json-unicode-escape code stream)
                       (write-char c stream))))))
   (write-char #\" stream))
 

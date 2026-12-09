@@ -17,7 +17,9 @@
                (:file "normalize")
                (:file "json")
                (:file "export")
-               (:file "trig")))
+               (:file "trig")
+               (:file "statice-export")
+               (:file "joshua-export")))
 
 (defsystem "cartulary/jtms"
   :depends-on ("cartulary/core")

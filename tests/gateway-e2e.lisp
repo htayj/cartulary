@@ -179,7 +179,15 @@
                                 :actor "reviewer")))
               (fiveam:is (equal new-fid (gethash "fact_id" unjust)))
               (fiveam:is (equal "active" (gethash "fact_status" unjust)))
-              (fiveam:is (= 1 (gethash "remaining_justifications" unjust))))))))
+              (fiveam:is (= 1 (gethash "remaining_justifications" unjust))))
+            ;; Exercise import_cluster tool over REST & MCP (clone lab -> lab-copy)
+            (let* ((lab-jsonl (wire-request "/api/clusters/lab/export?format=jsonl"
+                                            :method :get :type "application/x-ndjson"))
+                   (imported (tool "import_cluster" (json-object "cluster" "lab-copy"
+                                                                 "jsonl" lab-jsonl
+                                                                 "if_exists" "error"))))
+              (fiveam:is (equal "lab-copy" (wire-path imported "cluster" "id")))
+              (fiveam:is (= 2 (wire-path imported "imported_counts" "entities"))))))))
     (nreverse transcript)))
 
 (defun run-baseline-session (transport)
@@ -869,3 +877,186 @@
       (fiveam:is (= (length rest) (length mcp)))
       (loop for r in rest for m in mcp do
         (fiveam:is (equal r m) "REST/MCP mismatch for ~A: ~S vs ~S" (first r) r m)))))
+
+;;; Pillar A4 E2E: shared export params, Statice 466, Joshua 237.3, since_revision, and import_cluster
+
+(defun run-pillar-a4-e2e (backend kb)
+  (let* ((server (gw:start-server :port 0 :backend backend :context kb))
+         (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server)))
+         (em (string (code-char #x2014))))
+    (unwind-protect
+         (flet ((tool (name args &key (actor "exporter") (status 200))
+                  (wire-request (format nil "/api/tools/~A?mode=general" name)
+                                :body args :status status
+                                :headers (when actor (list (cons "X-Cartulary-Agent" actor))))))
+           ;; 1. Build a rich typed cluster with em-dashes, anchors, multi-support, absent, and retracted facts
+           (tool "create_cluster"
+                 (json-object "id" "nh-e2e" "layer_kind" "general" "prefix" "nh"
+                              "description" (format nil "Dragon ~A ontology" em)))
+           (tool "define_type"
+                 (j "{'cluster':'nh-e2e','type':'item','meta_kind':'concept','expected_predicates':[
+                       {'slug':'ac-base','cardinality':'single','value_kind':'literal','literal_datatype':'integer'},
+                       {'slug':'drop-rate','cardinality':'single','value_kind':'literal','literal_datatype':'decimal'},
+                       {'slug':'magical','cardinality':'single','value_kind':'literal','literal_datatype':'boolean'},
+                       {'slug':'grants-intrinsic','cardinality':'multi','value_kind':'entity','range_types':['intrinsic']}]}")
+                 :actor "modeler")
+           (tool "define_type"
+                 (j "{'cluster':'nh-e2e','type':'intrinsic','meta_kind':'concept','expected_predicates':[
+                       {'slug':'blocks-attack','cardinality':'multi','value_kind':'entity','range_types':['attack']}]}")
+                 :actor "modeler")
+           (tool "define_type"
+                 (j "{'cluster':'nh-e2e','type':'attack','meta_kind':'concept','expected_predicates':[
+                       {'slug':'element','cardinality':'single','value_kind':'literal','literal_datatype':'string'}]}")
+                 :actor "modeler")
+           (tool "seed_source_anchors"
+                 (j "{'cluster':'nh-e2e','anchors':[
+                       {'anchor_key':'src:obj','kind':'source-file','locator':'src/objects.c:1','title':'objects.c'},
+                       {'anchor_key':'src:zap','kind':'source-file','locator':'src/zap.c:1','title':'zap.c'}]}")
+                 :actor "seeder")
+           (let* ((t1 (tool "tell"
+                            (json-object
+                             "cluster" "nh-e2e" "source_ref" "objects.c"
+                             "source_anchor_keys" #("src:obj" "src:zap")
+                             "entities" (vector
+                                         (json-object "slug" "silver-scales" "type" "item"
+                                                      "canonical_name" (format nil "Silver Scales ~A Mail" em))
+                                         (json-object "slug" "reflection" "type" "intrinsic"
+                                                      "canonical_name" "Reflection")
+                                         (json-object "slug" "cold-breath" "type" "attack"
+                                                      "canonical_name" "Cold Breath"))
+                             "facts" (j "[
+                                {'subject':'silver-scales','predicate':'ac-base','object':{'literal':9,'datatype':'integer'}},
+                                {'subject':'silver-scales','predicate':'drop-rate','object':{'literal':0.25,'datatype':'decimal'}},
+                                {'subject':'silver-scales','predicate':'magical','object':{'literal':true,'datatype':'boolean'}},
+                                {'subject':'silver-scales','predicate':'grants-intrinsic','object':{'entity':'reflection'}},
+                                {'subject':'reflection','predicate':'blocks-attack','object':{'entity':'cold-breath'}},
+                                {'subject':'silver-scales','predicate':'custom-note','object':{'literal':'dragon-scale'}},
+                                {'subject':'cold-breath','predicate':'element','object':{'absent':true}}]"))))
+                  (rev-after-t1 (gethash "cluster_version" t1))
+                  (ac-fid (wire-path t1 "fact_ids" 0))
+                  ;; Second source supporting grants-intrinsic -> multi-support justification (kept under :auto!)
+                  (t2 (tool "tell"
+                            (j "{'cluster':'nh-e2e','source_ref':'wiki:reflection',
+                                 'facts':[{'subject':'silver-scales','predicate':'grants-intrinsic','object':{'entity':'reflection'}}]}")))
+                  ;; Temporary fact that gets retracted -> verifies status=active & since_revision & retracted-ids!
+                  (t3 (tool "tell"
+                            (j "{'cluster':'nh-e2e','source_ref':'bad-src',
+                                 'entities':[{'slug':'bogus-item','type':'item','canonical_name':'Bogus'}],
+                                 'facts':[{'subject':'bogus-item','predicate':'ac-base','object':{'literal':99,'datatype':'integer'}}]}")))
+                  (bogus-fid (wire-path t3 "fact_ids" 0)))
+             (declare (ignore t2))
+             (tool "untell" (json-object "cluster" "nh-e2e" "fact_id" bogus-fid "reason" "removed bogus"))
+             ;; 2. Verify JSONL export options over HTTP
+             (let* ((full-jsonl (wire-request "/api/clusters/nh-e2e/export?format=jsonl"
+                                              :method :get :type "application/x-ndjson"))
+                    (active-jsonl (wire-request "/api/clusters/nh-e2e/export?format=jsonl&status=active&encoding=ascii-lossy&dedup_anchors=batches&justifications=auto"
+                                                :method :get :type "application/x-ndjson"))
+                    (escaped-jsonl (wire-request "/api/clusters/nh-e2e/export?format=jsonl&encoding=ascii-json-escape"
+                                                 :method :get :type "application/x-ndjson"))
+                    (sub-jsonl (wire-request "/api/clusters/nh-e2e/export?format=jsonl&status=active&subgraph=silver-scales&hops=1&closed=true"
+                                             :method :get :type "application/x-ndjson"))
+                    (delta-jsonl (wire-request (format nil "/api/clusters/nh-e2e/export?format=jsonl&since_revision=~D" rev-after-t1)
+                                               :method :get :type "application/x-ndjson")))
+               (fiveam:is-true (ascii-7bit-p active-jsonl))
+               (fiveam:is (search "--" active-jsonl))
+               (fiveam:is (search "\"anchor-batch\"" active-jsonl))
+               (let ((active-snap (jsonl->snapshot active-jsonl)))
+                 ;; Bogus retracted fact excluded; 7 active facts remain
+                 (fiveam:is (= 7 (length (snapshot-facts active-snap))))
+                 ;; Under justifications=auto, only the 2 multi-support justifications on grants-intrinsic remain!
+                 (fiveam:is (= 2 (length (snapshot-justifications active-snap)))))
+               ;; ascii-json-escape is 7-bit ASCII and decodes back to em-dash
+               (fiveam:is-true (ascii-7bit-p escaped-jsonl))
+               (fiveam:is (search "\\u2014" escaped-jsonl))
+               (fiveam:is (search em (cluster-description (snapshot-cluster (jsonl->snapshot escaped-jsonl)))))
+               ;; Subgraph 1-hop closed from silver-scales keeps silver-scales + reflection (not cold-breath, not bogus-item)
+               (let ((sub-snap (jsonl->snapshot sub-jsonl)))
+                 (fiveam:is (equal '("nh-e2e#reflection" "nh-e2e#silver-scales")
+                                   (sort (mapcar #'entity-qid (snapshot-entities sub-snap)) #'string<))))
+               ;; since_revision returns only records changed after rev-after-t1 (bogus-item, bogus-fid, multi-support)
+               (let ((delta-snap (jsonl->snapshot delta-jsonl)))
+                 (fiveam:is (find bogus-fid (snapshot-facts delta-snap) :key #'fact-id :test #'string=))
+                 (fiveam:is (not (find ac-fid (snapshot-facts delta-snap) :key #'fact-id :test #'string=))))
+               ;; 3. Verify Statice 466 (:reified-466 and :domain-466) over HTTP
+               (let* ((st-reified (wire-request "/api/clusters/nh-e2e/export?format=statice&profile=reified-466&justifications=auto"
+                                                :method :get :type "text/x-lisp"))
+                      (st-domain (wire-request "/api/clusters/nh-e2e/export?format=statice&profile=domain-466"
+                                               :method :get :type "text/x-lisp")))
+                 (fiveam:is-true (ascii-7bit-p st-reified))
+                 (fiveam:is-true (ascii-7bit-p st-domain))
+                 (fiveam:is (search "STATICE-MODEL::THE-NULL-VALUE" st-reified))
+                 (fiveam:is (search "%$ITEM-GRANTS-INTRINSIC" st-domain))
+                 (fiveam:is (plusp (length (read-all-lisp-forms st-reified))))
+                 (fiveam:is (plusp (length (read-all-lisp-forms st-domain)))))
+               ;; 4. Verify Joshua 237.3 (:per-predicate and :typed-generic) over HTTP
+               (let* ((j-pp (wire-request "/api/clusters/nh-e2e/export?format=joshua&mode=per-predicate&tms=ltms"
+                                          :method :get :type "text/x-lisp"))
+                      (j-tg (wire-request "/api/clusters/nh-e2e/export?format=joshua&mode=typed-generic"
+                                          :method :get :type "text/x-lisp"))
+                      (tg-forms (read-all-lisp-forms j-tg)))
+                 (fiveam:is-true (ascii-7bit-p j-pp))
+                 (fiveam:is-true (ascii-7bit-p j-tg))
+                 (fiveam:is (plusp (length (read-all-lisp-forms j-pp))))
+                 (fiveam:is (search "(define-predicate grants-intrinsic (item intrinsic)" j-pp))
+                 (fiveam:is (search "(tell [absent-fact cold-breath element] :justification :premise)" j-pp))
+                 (fiveam:is (equal (list bogus-fid) (getf (rest (first tg-forms)) :retracted-ids)))
+                 (fiveam:is (find-if (lambda (f) (and (eq (first f) :a) (eq (second f) 'cold-breath))) tg-forms)))
+               ;; 5. Verify POST /api/clusters/:id/import round-trip (new cluster + if_exists=error vs replace)
+               (let ((imported (wire-request "/api/clusters/nh-restored/import?if_exists=error"
+                                             :method :post :body full-jsonl
+                                             :headers '(("X-Cartulary-Agent" . "restorer")))))
+                 (fiveam:is (equal "nh-restored" (wire-path imported "cluster" "id")))
+                 (fiveam:is (= 4 (wire-path imported "imported_counts" "entities")))
+                 (fiveam:is (= 8 (wire-path imported "imported_counts" "facts")))
+                 (fiveam:is (= 9 (wire-path imported "imported_counts" "justifications")))
+                 (fiveam:is (= 3 (wire-path imported "imported_counts" "schema_cards")))
+                 (fiveam:is (= 6 (wire-path imported "imported_counts" "predicate_defs")))
+                 (fiveam:is (= 2 (wire-path imported "imported_counts" "anchors"))))
+               ;; Second import with if_exists=error MUST fail (400)
+               (wire-request "/api/clusters/nh-restored/import?if_exists=error"
+                             :method :post :body full-jsonl :status 400
+                             :headers '(("X-Cartulary-Agent" . "restorer")))
+               ;; Export restored cluster and re-import with if_exists=replace -> lossless byte-identical equality!
+               (let* ((restored-jsonl-1 (wire-request "/api/clusters/nh-restored/export?format=jsonl"
+                                                      :method :get :type "application/x-ndjson"))
+                      (replaced (wire-request "/api/clusters/nh-restored/import?if_exists=replace"
+                                              :method :post :body restored-jsonl-1
+                                              :headers '(("X-Cartulary-Agent" . "restorer"))))
+                      (restored-jsonl-2 (wire-request "/api/clusters/nh-restored/export?format=jsonl"
+                                                      :method :get :type "application/x-ndjson")))
+                 (fiveam:is (equal "nh-restored" (wire-path replaced "cluster" "id")))
+                 (fiveam:is (string= restored-jsonl-1 restored-jsonl-2)
+                            "Export -> import (replace) -> export must be byte-for-byte identical")
+                 ;; Verify live inference/query works on restored cluster
+                 (let ((asked (tool "ask" (j "{'cluster':'nh-restored','pattern':{'subject':'silver-scales','predicate':'grants-intrinsic'}}"))))
+                   (fiveam:is (= 1 (gethash "total" asked))))
+                 ;; Also test MCP import_cluster tool with if_exists=replace
+                 (let* ((mcp-reply (call-mcp "import_cluster"
+                                             (json-object "cluster" "nh-mcp-restored"
+                                                          "jsonl" full-jsonl
+                                                          "if_exists" "error")
+                                             :agent "mcp-restorer"))
+                        (mcp-res (gethash "result" mcp-reply)))
+                   (fiveam:is (eq nil (gethash "isError" mcp-res :missing)))
+                   (fiveam:is (equal "nh-mcp-restored"
+                                     (wire-path mcp-res "structuredContent" "cluster" "id"))))))))
+      (gw:stop-server server))))
+
+(fiveam:test pillar-a4-exporters-and-import-e2e-memory
+  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
+         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+    (unwind-protect (run-pillar-a4-e2e backend kb)
+      (backend-close backend))))
+
+(fiveam:test pillar-a4-exporters-and-import-e2e-postgres
+  (if (equal (uiop:getenv "BACKEND") "postgres")
+      (let* ((backend (make-conformance-backend))
+             (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+        (backend-open backend)
+        (unwind-protect
+             (progn
+               (backend-reset backend)
+               (unwind-protect (run-pillar-a4-e2e backend kb)
+                 (backend-reset backend)))
+          (backend-close backend)))
+      (fiveam:skip "BACKEND is not postgres")))

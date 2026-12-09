@@ -15,6 +15,12 @@
    #:drop-reason #:+drop-reasons+ #:literal-datatype #:+literal-datatypes+
    #:on-conflict-policy #:+on-conflict-policies+ #:tool-mode #:+tool-modes+
    #:export-format #:+export-formats+ #:match-kind #:+match-kinds+
+   #:export-status #:+export-statuses+ #:export-encoding #:+export-encodings+
+   #:export-anchor-mode #:+export-anchor-modes+
+   #:export-justifications-mode #:+export-justifications-modes+
+   #:statice-profile #:+statice-profiles+
+   #:joshua-mode #:+joshua-modes+ #:joshua-tms #:+joshua-tms-models+
+   #:import-if-exists #:+import-if-exists-policies+
    #:event-kind #:+event-kinds+
    #:vocabulary-members #:vocabulary-strings #:vocab-string #:vocab-member-p
    #:parse-vocab #:check-vocab
@@ -129,7 +135,7 @@
    #:storage-backend #:backend-open #:backend-close #:backend-reset
    #:list-cluster-records #:load-cluster-snapshot #:commit-changeset
    #:ensure-competency-pack #:list-events #:store-entity-vectors #:load-entity-vectors
-   #:export-cluster #:write-snapshot
+   #:export-cluster #:write-snapshot #:replace-cluster-snapshot #:import-cluster
    ;; entity-resolver protocol
    #:entity-resolver #:resolver-name #:index-cluster #:note-entities
    #:drop-cluster-index #:resolve-candidates
@@ -143,12 +149,16 @@
    #:tell #:untell #:mutate #:unjustify #:ask #:list-all #:explain #:get-gaps #:get-frontier
    #:derive-findings #:rule-packs
    ;; wire / json
+   #:*json-escape-non-ascii*
    #:wire-form #:result->json
    #:json-object #:parse-json #:json-null-p #:write-json #:json-string #:snake->kebab
    #:encode-field-value #:decode-field-value #:record->json #:json->record
    ;; normalize & export
+   #:*export-events* #:*rdf-escape-non-ascii*
    #:normalize-term #:slugify
+   #:encode-export-string #:prepare-export-snapshot
    #:snapshot->jsonl #:snapshot->jsonl-string #:jsonl->snapshot
+   #:snapshot->statice #:snapshot->joshua
    ;; rdf terms & trig
    #:+meta+ #:+rdf+ #:+xsd+ #:cat #:cy #:rdf #:xsd #:entity-iri #:predicate-iri #:cluster-iri
    #:work-graph #:prov-graph #:vec-graph #:main-graph #:literal

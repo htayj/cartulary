@@ -245,7 +245,12 @@ function quickAssertBar(m, e, ctx) {
   function submit() {
     var v = value.value.trim();
     if (!v) { value.focus(); return; }
-    var fact = {subject: e.qid, predicate: pred.value, object: Cart.cmd.objectFor(kind(), v)};
+    var def = m.predicateDef(pred.value);
+    var dt = def && def.literal_datatype ? def.literal_datatype : undefined;
+    var obj;
+    try { obj = Cart.cmd.objectFor(kind(), v, kind() === 'literal' ? dt : undefined); }
+    catch (err) { Cart.toast('Quick-Assert', err.message, 'warn'); value.focus(); return; }
+    var fact = {subject: e.qid, predicate: pred.value, object: obj};
     Cart.cmd.tell(ctx.cluster, [fact], {view: 'cards', label: 'tell ' + pred.value + ' on ' + m.label(e.qid)}).then(function () { value.value = ''; }, function () {});
   }
   value.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') submit(); });

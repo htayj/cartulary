@@ -48,13 +48,21 @@
                   (or (find c "-.") (= (char-code c) #xb7)
                       (<= #x300 (char-code c) #x36f) (<= #x203f (char-code c) #x2040))))))
 
+(defvar *rdf-escape-non-ascii* nil
+  "When true, WRITE-RDF-STRING escapes characters with code > #x7E using Turtle \\uXXXX / \\UXXXXXXXX.")
+
 (defun write-rdf-string (value stream iri-p)
   (write-char (if iri-p #\< #\") stream)
-  (loop for c across value do
-    (cond ((or (< (char-code c) 32) (and iri-p (or (char= c #\Space) (find c "<>\"{}|^\\`"))))
-           (format stream "\\u~4,'0X" (char-code c)))
-          ((and (not iri-p) (find c "\\\"")) (write-char #\\ stream) (write-char c stream))
-          (t (write-char c stream))))
+  (loop for c across value
+        for code = (char-code c)
+        do (cond ((or (< code 32)
+                      (and *rdf-escape-non-ascii* (> code #x7E))
+                      (and iri-p (or (char= c #\Space) (find c "<>\"{}|^\\`"))))
+                  (if (<= code #xFFFF)
+                      (format stream "\\u~4,'0X" code)
+                      (format stream "\\U~8,'0X" code)))
+                 ((and (not iri-p) (find c "\\\"")) (write-char #\\ stream) (write-char c stream))
+                 (t (write-char c stream))))
   (write-char (if iri-p #\> #\") stream))
 
 (defparameter +simple-local+ (ppcre:create-scanner "^[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$"))
@@ -206,26 +214,49 @@
   (and (stringp name) (plusp (length name)) (pn-base-p (char name 0))
        (not (eql #\. (char name (1- (length name))))) (every #'blank-char-p name)))
 
-(defun snapshot->trig (snapshot stream &key (include-justifications t))
+(defun snapshot->trig (snapshot stream
+                       &key (include-justifications t include-justifications-p)
+                            status encoding subgraph (hops 0) (closed t)
+                            since-revision dedup-anchors justifications)
   "Write main, provenance, workflow, then this cluster's restore metadata."
-  (let* ((cluster (snapshot-cluster snapshot)) (id (cluster-id cluster))
-         (ns (cat (entity-iri id) "#"))
-         (requested (cluster-prefix cluster))
-         (prefix (if (turtle-prefix-p requested) requested "e"))
-         (quads (alexandria:hash-table-keys
-                 (quad-set (cons cluster (snapshot-records snapshot
-                                                           :include-justifications include-justifications))
-                           cluster))))
-    (format stream "@prefix ~A: <~A> .~%~%" prefix ns)
-    (dolist (graph (list (main-graph cluster) (prov-graph id) (work-graph id) +meta+))
-      (let ((triples (loop for (g . spo) in quads when (equal g graph) collect spo)))
-        (when triples
-          (format stream "<~A> {~%" graph)
-          (dolist (spo (sort triples #'spo-less-p))
-            (write-string "  " stream)
-            (write-spo spo stream prefix ns))
-          (write-line "}" stream))))
-    snapshot))
+  (multiple-value-bind (prepared meta)
+      (apply #'prepare-export-snapshot snapshot
+             :status status :encoding encoding
+             :subgraph subgraph :hops hops :closed closed
+             :since-revision since-revision
+             :dedup-anchors dedup-anchors :justifications justifications
+             :default-status :all :default-encoding :utf8 :default-dedup-anchors :inline
+             (when include-justifications-p
+               (list :include-justifications include-justifications)))
+    (let* ((*rdf-escape-non-ascii* (eq (getf meta :encoding) :ascii-json-escape))
+           (cluster (snapshot-cluster prepared)) (id (cluster-id cluster))
+           (ns (cat (entity-iri id) "#"))
+           (requested (cluster-prefix cluster))
+           (prefix (if (turtle-prefix-p requested) requested "e"))
+           (quads (alexandria:hash-table-keys
+                   (quad-set (cons cluster (snapshot-records prepared :include-justifications t))
+                             cluster))))
+      (format stream "@prefix ~A: <~A> .~%~%" prefix ns)
+      (dolist (graph (list (main-graph cluster) (prov-graph id) (work-graph id) +meta+))
+        (let ((triples (loop for (g . spo) in quads when (equal g graph) collect spo)))
+          (when triples
+            (format stream "<~A> {~%" graph)
+            (dolist (spo (sort triples #'spo-less-p))
+              (write-string "  " stream)
+              (write-spo spo stream prefix ns))
+            (write-line "}" stream))))))
+  snapshot)
 
-(defmethod write-snapshot ((format (eql :trig)) snapshot stream &key (include-justifications t))
-  (snapshot->trig snapshot stream :include-justifications include-justifications))
+(defmethod write-snapshot ((format (eql :trig)) snapshot stream
+                           &key (include-justifications t include-justifications-p)
+                                status encoding subgraph (hops 0) (closed t)
+                                since-revision dedup-anchors justifications
+                                profile mode tms)
+  (declare (ignore profile mode tms))
+  (apply #'snapshot->trig snapshot stream
+         :status status :encoding encoding
+         :subgraph subgraph :hops hops :closed closed
+         :since-revision since-revision
+         :dedup-anchors dedup-anchors :justifications justifications
+         (when include-justifications-p
+           (list :include-justifications include-justifications))))

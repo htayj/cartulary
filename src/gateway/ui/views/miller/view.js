@@ -215,7 +215,9 @@ Cart.registerView({
         info = F.slots.predicateInfo(m, pred.value());
         value = F.widgets.valueEditor({model: function () { return m; }, kind: info.valueKind,
           kinds: info.defined || info.pillar ? [info.valueKind].concat(info.valueKind === 'literal' ? ['json'] : []) : ['entity', 'literal', 'json'],
-          choices: info.choices, label: 'Value', prompt: 'Use as ' + pred.value() + ' of ' + m.label(qid), size: 22});
+          choices: info.choices, allowedValues: info.allowedValues, datatype: info.literalDatatype,
+          rangeTypes: info.rangeTypes, defaultValue: info.defaultValue,
+          label: 'Value', prompt: 'Use as ' + pred.value() + ' of ' + m.label(qid), size: 22});
         value.onEnter(submit);
         d.replace(holder, value);
       }

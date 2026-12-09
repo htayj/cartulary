@@ -45,12 +45,42 @@ function inferKind(m, slug) {
 function predicateInfo(m, slug) {
   var def = m && slug ? m.predicateDef(slug) : null;
   if (def) {
-    return {slug: slug, cardinality: def.cardinality || 'multi', valueKind: def.value_kind || 'entity', inverse: def.inverse || null,
-      description: def.description || '', defined: true, choices: LITERAL_CHOICES[slug] || null};
+    var allowed = Array.isArray(def.allowed_values) && def.allowed_values.length ? def.allowed_values.slice() : null;
+    var domainTypes = Array.isArray(def.domain_types) && def.domain_types.length ? def.domain_types.slice() : null;
+    var rangeTypes = Array.isArray(def.range_types) && def.range_types.length ? def.range_types.slice() : null;
+    var hasDefault = def.default_value !== undefined && def.default_value !== null;
+    return {
+      slug: slug,
+      cardinality: def.cardinality || 'multi',
+      valueKind: def.value_kind || 'entity',
+      inverse: def.inverse || null,
+      description: def.description || '',
+      defined: true,
+      choices: allowed || LITERAL_CHOICES[slug] || null,
+      allowedValues: allowed,
+      literalDatatype: def.literal_datatype || null,
+      domainTypes: domainTypes,
+      rangeTypes: rangeTypes,
+      unique: !!def.unique,
+      readOnly: !!def.read_only,
+      defaultValue: hasDefault ? def.default_value : undefined
+    };
   }
   var p = PILLAR_PREDICATES[slug];
-  if (p) return {slug: slug, cardinality: p[0], valueKind: p[1], inverse: null, description: p[2], defined: false, pillar: true, choices: LITERAL_CHOICES[slug] || null};
-  return {slug: slug, cardinality: 'multi', valueKind: inferKind(m, slug), inverse: null, description: '', defined: false, choices: null};
+  if (p) {
+    return {
+      slug: slug, cardinality: p[0], valueKind: p[1], inverse: null, description: p[2],
+      defined: false, pillar: true, choices: LITERAL_CHOICES[slug] || null,
+      allowedValues: null, literalDatatype: null, domainTypes: null, rangeTypes: null,
+      unique: false, readOnly: false, defaultValue: undefined
+    };
+  }
+  return {
+    slug: slug, cardinality: 'multi', valueKind: inferKind(m, slug), inverse: null, description: '',
+    defined: false, choices: null,
+    allowedValues: null, literalDatatype: null, domainTypes: null, rangeTypes: null,
+    unique: false, readOnly: false, defaultValue: undefined
+  };
 }
 
 function objectKey(obj) {
@@ -261,7 +291,7 @@ function resolveRef(m, text) {
   return hit || t;
 }
 
-function parseValue(m, kind, text) {
+function parseValue(m, kind, text, datatype) {
   var t = String(text === undefined || text === null ? '' : text);
   if (!t.trim()) throw new Error('A value is required.');
   if (kind === 'entity') return {entity: resolveRef(m, t)};
@@ -269,9 +299,16 @@ function parseValue(m, kind, text) {
     var v;
     try { v = JSON.parse(t); } catch (e) { throw new Error('Not valid JSON: ' + e.message); }
     if (v === null) throw new Error('null says nothing; leave the value out.');
-    return v !== null && typeof v === 'object' ? {literal: v, datatype: 'json'} : {literal: v};
+    return v !== null && typeof v === 'object' ? {literal: v, datatype: 'json'} : Cart.cmd.parseLiteral(String(v));
   }
-  return {literal: Cart.cmd.parseLiteral(t)};
+  return Cart.cmd.parseLiteral(t, datatype || undefined);
+}
+
+function defaultObject(m, info) {
+  if (!info || info.defaultValue === undefined || info.defaultValue === null) return null;
+  if (info.valueKind === 'entity') return {entity: resolveRef(m, String(info.defaultValue))};
+  if (info.literalDatatype === 'json') return Cart.cmd.parseLiteral(info.defaultValue, 'json');
+  return Cart.cmd.parseLiteral(String(info.defaultValue), info.literalDatatype || undefined);
 }
 
 function valueText(obj) {
@@ -300,6 +337,6 @@ F.slots = {
   predicateInfo: predicateInfo, inferKind: inferKind, objectKey: objectKey, sameObject: sameObject,
   effectiveFacts: effectiveFacts, entitySlots: entitySlots, templateSlots: templateSlots, completeness: completeness,
   draftFrom: draftFrom, diff: diff, anchorKeysFor: anchorKeysFor, supertypeChain: supertypeChain, rootChoice: rootChoice,
-  typeTree: typeTree, entitiesOfType: entitiesOfType, resolveRef: resolveRef, parseValue: parseValue, valueText: valueText,
+  typeTree: typeTree, entitiesOfType: entitiesOfType, resolveRef: resolveRef, parseValue: parseValue, defaultObject: defaultObject, valueText: valueText,
   kindOf: kindOf, slugify: slugify, canTell: canTell
 };
