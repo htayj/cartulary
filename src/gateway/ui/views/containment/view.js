@@ -142,7 +142,7 @@ function mountContainment(el, ctx) {
   var proj = R.project(m);
   var prefKey = L.storageKey(VIEW, ctx.cluster, 'prefs');
   var prefs = Object.assign({mode: null, arrows: 'selected', loose: true}, d.storeJson(prefKey) || {});
-  var forest = null, selected = null, hits = [], hitIdx = -1, banner = null, lastBox = null;
+  var forest = null, selected = null, hovered = null, allCross = [], hits = [], hitIdx = -1, banner = null, lastBox = null;
   var boxEls = new Map();
 
   function autoMode() {
@@ -186,7 +186,7 @@ function mountContainment(el, ctx) {
   var modeSel = d.select(MODES, mode, {'aria-label': 'Grouping', onchange: function (ev) {
     mode = ev.target.value; prefs.mode = mode; banner = null; save(); rebuild(true);
   }});
-  var arrowSel = d.select([['selected', 'Selected only'], ['all', 'All'], ['off', 'Off']], prefs.arrows, {'aria-label': 'Cross-cutting relations',
+  var arrowSel = d.select([['selected', 'Selected + hover'], ['all', 'All'], ['off', 'Off']], prefs.arrows, {'aria-label': 'Cross-cutting relations',
     onchange: function (ev) { prefs.arrows = ev.target.value; save(); drawArrows(); }});
   var looseCb = h('input', {type: 'checkbox', checked: prefs.loose !== false, onchange: function () { prefs.loose = looseCb.checked; save(); rebuild(true); }});
   var search = h('input', {type: 'search', size: 18, placeholder: 'filter / highlight…', 'aria-label': 'Filter boxes'});
@@ -268,6 +268,8 @@ function mountContainment(el, ctx) {
     roots.forEach(emit);
     lastBox = {x: -10, y: -10, w: s.w + 20, h: s.h + 20};
     if (selected && !forest.nodes.has(selected)) selected = null;
+    if (hovered && !forest.nodes.has(hovered)) hovered = null;
+    allCross = crossEdges();
     applyClasses();
     drawArrows();
     updateBadge();
@@ -297,28 +299,49 @@ function mountContainment(el, ctx) {
   function drawArrows() {
     d.clear(gArrows); d.clear(gPills);
     if (!forest || prefs.arrows === 'off') return;
-    var list = crossEdges();
-    if (prefs.arrows === 'selected') list = selected ? list.filter(function (e) { return e.from === selected || e.to === selected; }) : [];
-    else if (list.length > ALL_ARROWS_MAX) list = list.slice(0, ALL_ARROWS_MAX);
+    var activeHover = hovered && hovered !== selected ? hovered : null;
+    var list = allCross;
+    if (prefs.arrows === 'selected') {
+      if (!selected && !activeHover) return;
+      list = list.filter(function (e) {
+        return (selected && (e.from === selected || e.to === selected)) ||
+          (activeHover && (e.from === activeHover || e.to === activeHover));
+      });
+    } else if (list.length > ALL_ARROWS_MAX) {
+      list = list.slice(0, ALL_ARROWS_MAX);
+    }
     var pills = prefs.arrows === 'selected' || list.length <= ALL_PILLS_MAX;
     var pairCount = new Map();
-    list.forEach(function (e) {
+    // Draw selected-only edges first, then hovered edges on top so hover links read crisply.
+    var ordered = activeHover ? list.slice().sort(function (a, b) {
+      var ah = (a.from === activeHover || a.to === activeHover) ? 1 : 0;
+      var bh = (b.from === activeHover || b.to === activeHover) ? 1 : 0;
+      return ah - bh;
+    }) : list;
+    ordered.forEach(function (e) {
       var a = forest.nodes.get(e.from), b = forest.nodes.get(e.to);
       var key = R.pairKey(e.from, e.to), k = pairCount.get(key) || 0;
       pairCount.set(key, k + 1);
+      var isSel = !!(selected && (e.from === selected || e.to === selected));
+      var isHov = !!(activeHover && (e.from === activeHover || e.to === activeHover));
+      var hovOnly = isHov && !isSel;
+      var selMuted = activeHover && isSel && !isHov;
       var ac = {x: a.x + a.w / 2, y: a.y + a.h / 2}, bc = {x: b.x + b.w / 2, y: b.y + b.h / 2};
       var p0 = borderPoint(a, bc.x, bc.y), p1 = borderPoint(b, ac.x, ac.y);
       var dx = p1.x - p0.x, dy = p1.y - p0.y, len = Math.sqrt(dx * dx + dy * dy) || 1;
       var bend = (0.18 + 0.12 * k) * len * (e.from < e.to ? 1 : -1);
       var cx = (p0.x + p1.x) / 2 - dy / len * bend, cy = (p0.y + p1.y) / 2 + dx / len * bend;
-      var path = P(e, 'semantic-edge', {svg: true, tag: 'path', 'class': 'ct-arrow sem-edge rk-' + e.kind});
+      var aCls = 'ct-arrow sem-edge rk-' + e.kind + (isHov ? ' ct-hov' : '') + (hovOnly ? ' ct-hov-only' : '') + (selMuted ? ' ct-sel-muted' : '');
+      var path = P(e, 'semantic-edge', {svg: true, tag: 'path', 'class': aCls});
       path.setAttribute('d', 'M' + p0.x.toFixed(1) + ',' + p0.y.toFixed(1) + 'Q' + cx.toFixed(1) + ',' + cy.toFixed(1) + ' ' + p1.x.toFixed(1) + ',' + p1.y.toFixed(1));
       R.markEdge(path, mid, e.kind);
       gArrows.appendChild(path);
-      if (!pills) return;
-      var pg = P(e, 'semantic-edge', {svg: true, tag: 'g', 'class': 'ct-pill'});
+      if (!pills && !isHov) return;
+      var pCls = 'ct-pill' + (isHov ? ' ct-hov' : '') + (hovOnly ? ' ct-hov-only' : '') + (selMuted ? ' ct-sel-muted' : '');
+      var pg = P(e, 'semantic-edge', {svg: true, tag: 'g', 'class': pCls});
       R.pill(R.clip(e.label, 30), e.kind, pg);
-      var t = selected ? (e.from === selected ? 0.66 : 0.34) : 0.5, u = 1 - t;
+      var focusId = isHov ? activeHover : selected;
+      var t = focusId ? (e.from === focusId ? 0.66 : 0.34) : 0.5, u = 1 - t;
       pg.setAttribute('transform', 'translate(' + (u * u * p0.x + 2 * u * t * cx + t * t * p1.x).toFixed(1) + ',' +
         (u * u * p0.y + 2 * u * t * cy + t * t * p1.y).toFixed(1) + ')');
       gPills.appendChild(pg);
@@ -327,17 +350,43 @@ function mountContainment(el, ctx) {
 
   function applyClasses() {
     var hitSet = new Set(hits);
-    var near = new Set();
-    if (selected) crossEdges().forEach(function (e) { if (e.from === selected) near.add(e.to); if (e.to === selected) near.add(e.from); });
+    var near = new Set(), hovNear = new Set();
+    var activeHover = hovered && hovered !== selected ? hovered : null;
+    if (selected || activeHover) {
+      allCross.forEach(function (e) {
+        if (selected) { if (e.from === selected) near.add(e.to); if (e.to === selected) near.add(e.from); }
+        if (activeHover) { if (e.from === activeHover) hovNear.add(e.to); if (e.to === activeHover) hovNear.add(e.from); }
+      });
+    }
     var filtering = !!search.value.trim();
     boxEls.forEach(function (g, id) {
       var n = forest.nodes.get(id);
       g.classList.toggle('sel', id === selected);
+      g.classList.toggle('hov', id === activeHover);
       g.classList.toggle('near', near.has(id));
+      g.classList.toggle('hov-near', hovNear.has(id));
       g.classList.toggle('hit', hitSet.has(id));
       g.classList.toggle('miss', filtering && !!n && !n.children.length && !hitSet.has(id));
     });
   }
+
+  function setHover(q) {
+    var next = q && forest && forest.nodes.has(q) ? q : null;
+    if (next === hovered) return;
+    hovered = next;
+    applyClasses();
+    drawArrows();
+  }
+
+  gBoxes.addEventListener('pointerover', function (ev) {
+    var box = ev.target && ev.target.closest ? ev.target.closest('.ct-box') : null;
+    var id = box ? box.getAttribute('data-id') : null;
+    setHover(id && forest && forest.nodes.has(id) ? id : null);
+  });
+  svg.addEventListener('pointerleave', function () { setHover(null); });
+  svg.addEventListener('pointerover', function (ev) {
+    if (ev.target === svg) setHover(null);
+  });
 
   function runSearch() {
     var v = search.value.trim().toLowerCase();
@@ -359,7 +408,7 @@ function mountContainment(el, ctx) {
   function renderStrip() {
     if (!selected || !forest.nodes.has(selected)) { strip.hidden = true; return; }
     var n = forest.nodes.get(selected);
-    var rels = crossEdges().filter(function (e) { return e.from === selected || e.to === selected; });
+    var rels = allCross.filter(function (e) { return e.from === selected || e.to === selected; });
     strip.hidden = false;
     d.replace(strip,
       h('div', {'class': 'ct-shead'},
