@@ -3,8 +3,9 @@
   (:export
    #:jtms #:make-jtms #:jtms-from-snapshot #:gate-premise-id
    #:ensure-node #:add-fact-node #:add-justification #:add-justification-record #:add-premise
-   #:set-premise #:retract-node #:relabel
-   #:node-in-p #:node-known-p #:jtms-node-count #:jtms-justification-count
+   #:set-premise #:retract-node #:disable-justification #:relabel
+   #:node-in-p #:node-known-p #:node-permanently-retracted-p
+   #:jtms-node-count #:jtms-justification-count
    #:in-node-ids #:out-node-ids #:projected-status
    #:status-updates #:note-status-updates #:explain-tree))
 
@@ -90,6 +91,14 @@
     (vector-push-extend link (jtms-link-vector jtms))
     link))
 
+(defun justification-record-source (justification fact-node)
+  (let ((detail (justification-detail justification)))
+    (or (and (hash-table-p detail)
+             (let ((source (gethash "source_ref" detail)))
+               (and (stringp source) source)))
+        (and fact-node (node-fact fact-node)
+             (fact-source-ref (node-fact fact-node))))))
+
 (defun add-justification-record (jtms justification)
   (let ((fact-node (find-node jtms (justification-fact-id justification))))
     (add-justification jtms (justification-fact-id justification)
@@ -97,8 +106,8 @@
                        :id (justification-id justification)
                        :support (justification-support justification)
                        :rule-name (justification-rule-name justification)
-                       :source (and fact-node (node-fact fact-node)
-                                    (fact-source-ref (node-fact fact-node))))))
+                       :source (justification-record-source justification fact-node)
+                       :enabled (not (justification-disabled-p justification)))))
 
 (defun add-premise (jtms id &key (in t) (support nil))
   "A synthetic premise such as gate:<synth-rev>; IN iff its premise justification is enabled."
@@ -144,6 +153,10 @@
   (let ((node (find-node jtms id)))
     (and node (node-in node))))
 
+(defun node-permanently-retracted-p (jtms id)
+  (let ((node (find-node jtms id)))
+    (and node (node-retracted-p node) t)))
+
 (defun fact-node-ids (jtms predicate)
   (sort (loop for node across (jtms-node-vector jtms)
               when (and (node-fact node) (funcall predicate node))
@@ -172,6 +185,22 @@
                    (or (string= out-id id) (null (node-fact (find-node jtms out-id)))))
                  went-out))))
 
+(defun find-link (jtms justification-id)
+  (loop for link across (jtms-link-vector jtms)
+        when (equal (link-id link) justification-id) return link))
+
+(defun disable-justification (jtms justification-id)
+  "Disable one justification link WITHOUT marking its consequent permanently retracted, then relabel.
+→ (values consequent-fact-id went-out-fact-ids)."
+  (let ((link (or (find-link jtms justification-id)
+                  (error 'not-found :kind "justification" :id justification-id
+                                    :message (format nil "Justification ~A is not in the JTMS." justification-id)))))
+    (setf (link-enabled link) nil)
+    (multiple-value-bind (went-in went-out) (relabel jtms)
+      (declare (ignore went-in))
+      (values (node-id (link-consequent link))
+              (remove-if (lambda (out-id) (null (node-fact (find-node jtms out-id)))) went-out)))))
+
 ;;; Status projection
 
 (defun out-cause (node memo)
@@ -183,6 +212,8 @@ antecedents, else :blocked when only OUT synthetic premises (gates) are reachabl
   (setf (gethash node memo) (cons :retracted nil))
   (let ((root nil) (blocked nil))
     (cond ((node-retracted-p node) (setf root (node-id node)))
+          ((and (node-fact node) (notany #'link-enabled (node-justifications node)))
+           (setf root (node-id node)))
           ((and (null (node-fact node)) (null (node-justifications node))) (setf blocked t))
           ((and (null (node-fact node)) (premise-links node)) (setf blocked t))
           (t
@@ -252,7 +283,8 @@ whose retraction cause is itself (or absent) is a retracted root; others are rec
     (loop for node across (jtms-node-vector jtms)
           for fact = (node-fact node)
           when (and fact (eq (fact-status fact) :retracted)
-                    (member (fact-retraction-cause fact) (list nil (fact-id fact)) :test #'equal))
+                    (member (fact-retraction-cause fact) (list nil (fact-id fact)) :test #'equal)
+                    (some #'link-enabled (node-justifications node)))
             do (setf (node-retracted-p node) t)
                (dolist (link (node-justifications node))
                  (setf (link-enabled link) nil)))
@@ -276,22 +308,51 @@ whose retraction cause is itself (or absent) is a retracted root; others are rec
 (defun json-or-null (value)
   (if value value 'null))
 
+(defun link-mnemonic (link)
+  "Human-readable justification label: rule name, support:source, or support kind."
+  (when link
+    (or (link-rule-name link)
+        (and (link-source link)
+             (if (link-support link)
+                 (format nil "~A:~A" (vocab-string (link-support link)) (link-source link))
+                 (link-source link)))
+        (and (link-support link) (vocab-string (link-support link))))))
+
+(defun link-sort-key (link)
+  (format nil "~D|~A|~A"
+          (if (link-enabled link) 0 1)
+          (or (link-id link) "")
+          (or (link-mnemonic link) "")))
+
+(defun alternative-link-json (link)
+  (json-object "id" (json-or-null (link-id link))
+               "enabled" (if (link-enabled link) t nil)
+               "support" (if (link-support link) (vocab-string (link-support link)) 'null)
+               "mnemonic" (json-or-null (link-mnemonic link))
+               "rule" (json-or-null (link-rule-name link))
+               "source" (json-or-null (link-source link))
+               "antecedents" (map 'vector #'node-id (link-antecedents link))))
+
 (defun explain-tree (jtms id)
   "Justification tree for ID: the well-founded support of an IN node, otherwise its first
 enabled justification. Cycles among OUT nodes are cut with empty antecedents."
   (let ((memo (make-hash-table :test 'eq)))
     (labels ((tree (node path)
                (let* ((link (displayed-link node))
-                      (status (project node memo)))
+                      (status (project node memo))
+                      (others (sort (remove link (copy-list (node-justifications node)))
+                                    #'string< :key #'link-sort-key)))
                  (json-object
                   "fact_id" (node-id node)
                   "status" (if status (vocab-string status) 'null)
                   "support" (if (and link (link-support link)) (vocab-string (link-support link)) 'null)
+                  "mnemonic" (json-or-null (link-mnemonic link))
                   "rule" (json-or-null (and link (link-rule-name link)))
                   "source" (json-or-null (and link (link-source link)))
                   "antecedents"
                   (if (or (null link) (member node path))
                       (vector)
                       (map 'vector (lambda (antecedent) (tree antecedent (cons node path)))
-                           (link-antecedents link)))))))
+                           (link-antecedents link)))
+                  "alternatives" (map 'vector #'alternative-link-json others)))))
       (tree (require-node jtms id) '()))))

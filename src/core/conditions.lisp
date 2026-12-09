@@ -91,6 +91,10 @@
 (define-cartulary-error revision-immutable (cartulary-error) (cluster-id superseded-by)
   :code -32014 :status 409)
 
+(define-cartulary-error uniqueness-violation (cartulary-error)
+  (predicate subject existing-subject existing-fact-ids)
+  :code -32015 :status 409)
+
 (define-cartulary-error backend-error (cartulary-error) (backend cause)
   :code -32603 :status 503)
 

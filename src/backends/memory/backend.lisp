@@ -180,6 +180,11 @@ commit is all-or-nothing under one lock."))
                            (modified fact 'status (arg :status)
                                           'retracted-at (arg :retracted-at)
                                           'retraction-cause (arg :cause)))))
+        (:justification-detail
+         (let ((justification (require-record store 'justification #'justification-id
+                                              (arg :justification-id) 'not-found)))
+           (replace-record txn store justification
+                           (modified justification 'detail (arg :detail)))))
         (:entity-define
          (let* ((entity (require-record store 'entity #'entity-qid (arg :qid) 'entity-not-found))
                 (new (arg :entity)))

@@ -81,12 +81,24 @@
 
 ;;; Object refs: (:entity qid) | (:literal json-value datatype-or-nil) | (:absent)
 
+(defun literal-value-matches-datatype-p (value datatype)
+  "True when literal VALUE conforms to explicit literal DATATYPE."
+  (ecase datatype
+    (:integer (integerp value))
+    (:decimal (realp value))
+    (:boolean (or (eq value t) (null value)))
+    (:string (stringp value))
+    (:date (stringp value))
+    (:json t)))
+
 (defun make-entity-object (qid)
   (list :entity (check-qid qid :field "object.entity")))
 
 (defun make-literal-object (value &optional datatype)
   (when datatype
-    (check-vocab 'literal-datatype datatype :field "object.datatype"))
+    (check-vocab 'literal-datatype datatype :field "object.datatype")
+    (unless (literal-value-matches-datatype-p value datatype)
+      (invalid "object" "Literal ~S does not match datatype ~A." value (vocab-string datatype))))
   (list :literal value datatype))
 
 (defun make-absent-object ()
@@ -102,7 +114,9 @@
 (defun object-ref-p (object)
   (or (and (entity-object-p object) (= (length object) 2) (valid-qid-p (second object)))
       (and (literal-object-p object) (= (length object) 3)
-           (or (null (third object)) (vocab-member-p 'literal-datatype (third object))))
+           (or (null (third object))
+               (and (vocab-member-p 'literal-datatype (third object))
+                    (literal-value-matches-datatype-p (second object) (third object)))))
       (and (absent-object-p object) (= (length object) 1))))
 
 ;;; Field validation, run on every record construction
@@ -239,6 +253,11 @@
   (detail :json)
   (created-at :timestamp))
 
+(defun justification-disabled-p (justification)
+  "True when JUSTIFICATION has been selectively disabled via its detail object."
+  (let ((detail (justification-detail justification)))
+    (and (hash-table-p detail) (eq t (gethash "disabled" detail)))))
+
 (define-record schema-card () (:wire-name "schema-card" :key (cluster-id type-slug))
   (cluster-id :cluster-id :wire-key "cluster" :required t)
   (type-slug :slug :wire-key "type" :required t)
@@ -253,7 +272,14 @@
   (cardinality (:keyword cardinality) :initform :multi :required t)
   (value-kind (:keyword value-kind) :initform :entity :required t)
   (inverse-slug :slug :wire-key "inverse")
-  (description :string))
+  (description :string)
+  (literal-datatype (:keyword literal-datatype) :wire-key "literal_datatype")
+  (domain-types (:list :slug) :wire-key "domain_types")
+  (range-types (:list :slug) :wire-key "range_types")
+  (allowed-values (:list :string) :wire-key "allowed_values")
+  (unique-p :boolean :wire-key "unique")
+  (read-only-p :boolean :wire-key "read_only")
+  (default-value :json :wire-key "default_value"))
 
 ;;; Layer 1 records
 

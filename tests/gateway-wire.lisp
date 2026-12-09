@@ -24,6 +24,7 @@
     (gate-not-ready -32012 409 :cluster-id "source/b")
     (stale-cluster-version -32013 409 :expected 1 :actual 2)
     (revision-immutable -32014 409 :superseded-by "a@rev2")
+    (uniqueness-violation -32015 409 :predicate "serial" :subject "a#x" :existing-subject "a#y")
     (backend-error -32603 503 :backend "store" :cause "offline")))
 
 (defun wire-registry ()

@@ -209,3 +209,62 @@
       (fiveam:is (every (lambda (id) (equal (list :retracted (fid 99))
                                             (multiple-value-list (cartulary.jtms:projected-status tms id))))
                         cascaded)))))
+
+(fiveam:test disable-justification-alternatives-and-restoration
+  (let* ((f1 (jfact 1 :source-ref "src-a"))
+         (f2 (jfact 2))
+         (j1a (make-instance 'justification :id (fid 9001) :fact-id (fid 1) :support :source
+                                            :detail (json-object "source_ref" "src-a")))
+         (j1b (make-instance 'justification :id (fid 9002) :fact-id (fid 1) :support :source
+                                            :detail (json-object "source_ref" "src-b")))
+         (j2 (make-instance 'justification :id (fid 9003) :fact-id (fid 2) :support :rule
+                                           :rule-name "derive-f2" :antecedents (list (fid 1))))
+         (tms (jbuild (list f1 f2) (list j1a j1b j2))))
+    (fiveam:is (in-p tms 1))
+    (fiveam:is (in-p tms 2))
+    ;; Explain exposes mnemonic and alternatives.
+    (let ((tree (cartulary.jtms:explain-tree tms (fid 1))))
+      (fiveam:is (stringp (gethash "mnemonic" tree)))
+      (fiveam:is (= 1 (length (gethash "alternatives" tree))))
+      (fiveam:is (eq t (gethash "enabled" (aref (gethash "alternatives" tree) 0)))))
+    ;; Disabling one justification keeps f1 and f2 IN.
+    (multiple-value-bind (fact-id went-out) (cartulary.jtms:disable-justification tms (fid 9001))
+      (fiveam:is (string= (fid 1) fact-id))
+      (fiveam:is (null went-out))
+      (fiveam:is (in-p tms 1))
+      (fiveam:is (in-p tms 2))
+      (let* ((tree (cartulary.jtms:explain-tree tms (fid 1)))
+             (alt (aref (gethash "alternatives" tree) 0)))
+        (fiveam:is (string= "src-b" (gethash "source" tree)))
+        (fiveam:is (string= "source:src-b" (gethash "mnemonic" tree)))
+        (fiveam:is (string= (fid 9001) (gethash "id" alt)))
+        (fiveam:is (null (gethash "enabled" alt)))))
+    ;; Disabling the last justification drops f1 and f2 OUT WITHOUT permanent retraction.
+    (multiple-value-bind (fact-id went-out) (cartulary.jtms:disable-justification tms (fid 9002))
+      (fiveam:is (string= (fid 1) fact-id))
+      (fiveam:is (equal (list (fid 1) (fid 2)) went-out))
+      (fiveam:is (not (in-p tms 1)))
+      (fiveam:is (not (in-p tms 2)))
+      (fiveam:is (not (cartulary.jtms:node-permanently-retracted-p tms (fid 1))))
+      (fiveam:is (equal (list :retracted (fid 1)) (projection tms 1)))
+      (fiveam:is (equal (list :retracted (fid 1)) (projection tms 2))))
+    ;; Snapshot reload with all justifications disabled preserves non-permanent status.
+    (let* ((disabled-a (make-instance 'justification :id (fid 9001) :fact-id (fid 1) :support :source
+                                                     :detail (json-object "source_ref" "src-a" "disabled" t)))
+           (disabled-b (make-instance 'justification :id (fid 9002) :fact-id (fid 1) :support :source
+                                                     :detail (json-object "source_ref" "src-b" "disabled" t)))
+           (reloaded (jbuild (list (jfact 1 :status :retracted :cause 1)
+                                   (jfact 2 :status :retracted :cause 1))
+                             (list disabled-a disabled-b j2))))
+      (fiveam:is (not (in-p reloaded 1)))
+      (fiveam:is (not (in-p reloaded 2)))
+      (fiveam:is (not (cartulary.jtms:node-permanently-retracted-p reloaded (fid 1))))
+      ;; Adding a fresh enabled justification restores BOTH f1 and f2 cleanly.
+      (cartulary.jtms:add-justification-record
+       reloaded (make-instance 'justification :id (fid 9004) :fact-id (fid 1) :support :source
+                                              :detail (json-object "source_ref" "src-c")))
+      (multiple-value-bind (went-in went-out) (cartulary.jtms:relabel reloaded)
+        (fiveam:is (equal (list (fid 1) (fid 2)) went-in))
+        (fiveam:is (null went-out))
+        (fiveam:is (in-p reloaded 1))
+        (fiveam:is (in-p reloaded 2))))))

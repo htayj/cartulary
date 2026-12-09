@@ -144,20 +144,42 @@
                             :actor "seeder")))
           (fiveam:is (= 2 (gethash "inserted" seeded)))
           (fiveam:is (= 2 (gethash "total_uncataloged" seeded))))
-        (let ((told-abs (tool "tell"
-                              (j "{'cluster':'lab','source_ref':'net.lisp:1','source_anchor_keys':['sym:bridge'],
-                                   'facts':[{'subject':'bridge','predicate':'connects','object':{'absent':true}},
-                                            {'subject':'bridge','predicate':'speed','object':{'absent':true}}]}"))))
+        (let* ((told-abs (tool "tell"
+                               (j "{'cluster':'lab','source_ref':'net.lisp:1','source_anchor_keys':['sym:bridge'],
+                                    'facts':[{'subject':'bridge','predicate':'connects','object':{'absent':true}},
+                                             {'subject':'bridge','predicate':'speed','object':{'absent':true}}]}")))
+               (abs-connects-id (wire-path told-abs "fact_ids" 0)))
           (fiveam:is (null (coerce (gethash "missing_expected_facets" told-abs) 'list)))
           (fiveam:is (= 2 (wire-path (tool "ask" (j "{'cluster':'lab','pattern':{'subject':'bridge','object':{'absent':true}}}"))
-                                     "total"))))
-        (let ((scoped (tool "mark_anchor_out_of_scope"
-                            (j "{'cluster':'lab','anchor_keys':['sym:legacy'],'rationale':'Legacy hardware anchor excluded from lab scope.'}")
-                            :actor "reviewer")))
-          (fiveam:is (= 1 (gethash "updated" scoped)))
-          (fiveam:is (zerop (gethash "remaining_uncataloged" scoped))))
-        (fiveam:is (zerop (length (wire-path (tool "get_gaps" (j "{'cluster':'lab','kinds':['uncataloged-anchor']}"))
-                                             "findings"))))))
+                                     "total")))
+          (let ((scoped (tool "mark_anchor_out_of_scope"
+                              (j "{'cluster':'lab','anchor_keys':['sym:legacy'],'rationale':'Legacy hardware anchor excluded from lab scope.'}")
+                              :actor "reviewer")))
+            (fiveam:is (= 1 (gethash "updated" scoped)))
+            (fiveam:is (zerop (gethash "remaining_uncataloged" scoped))))
+          (fiveam:is (zerop (length (wire-path (tool "get_gaps" (j "{'cluster':'lab','kinds':['uncataloged-anchor']}"))
+                                               "findings"))))
+          ;; Exercise mutate (atomic untell + entity metadata update + fact assertion) and unjustify.
+          (let* ((mutated (tool "mutate"
+                                (json-object "cluster" "lab" "source_ref" "manual:9"
+                                             "untells" (vector (json-object "fact_id" abs-connects-id
+                                                                            "reason" "replacing absence with port"))
+                                             "entities" (j "[{'slug':'bridge','summary':'Managed network bridge'}]")
+                                             "facts" (j "[{'subject':'bridge','predicate':'connects','object':{'entity':'port'}}]")
+                                             "on_conflict" "reject")))
+                 (new-fid (wire-path mutated "fact_ids" 0))
+                 (multi (tool "tell" (json-object "cluster" "lab" "source_ref" "manual:10"
+                                                  "facts" (j "[{'subject':'bridge','predicate':'connects','object':{'entity':'port'}}]"))))
+                 (explained (tool "explain" (json-object "cluster" "lab" "fact_id" new-fid)))
+                 (alt-id (wire-path explained "tree" "alternatives" 0 "id")))
+            (fiveam:is (equal new-fid (wire-path multi "fact_ids" 0)))
+            (fiveam:is (valid-uuid-p alt-id))
+            (let ((unjust (tool "unjustify" (json-object "cluster" "lab" "justification_id" alt-id
+                                                         "reason" "secondary source superseded")
+                                :actor "reviewer")))
+              (fiveam:is (equal new-fid (gethash "fact_id" unjust)))
+              (fiveam:is (equal "active" (gethash "fact_status" unjust)))
+              (fiveam:is (= 1 (gethash "remaining_justifications" unjust))))))))
     (nreverse transcript)))
 
 (defun run-baseline-session (transport)
@@ -722,6 +744,124 @@
                   (let* ((server (gw:start-server :port 0 :backend backend :context kb))
                          (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
                     (unwind-protect (call-with-e2e-clock-and-ids server (lambda () (run-inverse-ask-session transport)))
+                      (gw:stop-server server)))
+               (backend-close backend)))))
+    (let ((rest (run-for :rest))
+          (mcp (run-for :mcp)))
+      (fiveam:is (= (length rest) (length mcp)))
+      (loop for r in rest for m in mcp do
+        (fiveam:is (equal r m) "REST/MCP mismatch for ~A: ~S vs ~S" (first r) r m)))))
+
+(defun run-wave-a-session (transport)
+  (let ((transcript nil))
+    (flet ((tool (name args &rest options)
+             (let ((object (apply #'e2e-tool transport name args options)))
+               (push (list name (json-string object)) transcript)
+               object)))
+      (tool "create_cluster" (j "{'id':'wave-a','description':'Wave A Stage 1 E2E','layer_kind':'general'}"))
+      ;; Rich define_type with unique, read_only, literal_datatype, allowed_values, inverse
+      (let ((dt (tool "define_type"
+                      (j "{'cluster':'wave-a','type':'node','expected_version':1,
+                           'expected_predicates':[
+                             {'slug':'serial','cardinality':'single','value_kind':'literal',
+                              'literal_datatype':'string','unique':true,'read_only':true},
+                             {'slug':'status-code','cardinality':'single','value_kind':'literal',
+                              'literal_datatype':'string','allowed_values':['open','closed']},
+                             {'slug':'owned-by','cardinality':'single','value_kind':'entity',
+                              'inverse':'owns'}]}"))))
+        (fiveam:is (= 2 (gethash "cluster_version" dt))))
+      ;; Stale expected_version returns 409 Conflict (stale-cluster-version)
+      (let ((stale (gethash "error"
+                            (tool "define_type"
+                                  (j "{'cluster':'wave-a','type':'node','expected_version':1,
+                                       'expected_predicates':[{'slug':'note','cardinality':'multi','value_kind':'literal'}]}")
+                                  :status 409))))
+        (fiveam:is (equal "stale-cluster-version" (gethash "condition" stale)))
+        (fiveam:is (= -32013 (gethash "code" stale))))
+      ;; Empty-facts mutate creates entities
+      (let ((m0 (tool "mutate"
+                      (j "{'cluster':'wave-a','expected_version':2,
+                           'entities':[{'slug':'n1','canonical_name':'Node 1','type':'node'},
+                                       {'slug':'n2','canonical_name':'Node 2','type':'node'},
+                                       {'slug':'team-a','canonical_name':'Team A'}],
+                           'facts':[]}"))))
+        (fiveam:is (= 3 (gethash "cluster_version" m0)))
+        (fiveam:is (= 3 (length (gethash "created_entities" m0)))))
+      ;; Assert facts + test uniqueness-violation 409 Conflict
+      (let* ((told (tool "tell"
+                         (j "{'cluster':'wave-a','expected_version':3,'source_ref':'inv:1',
+                              'facts':[{'subject':'n1','predicate':'serial','object':{'literal':'SN-1'}},
+                                       {'subject':'n1','predicate':'owned-by','object':{'entity':'team-a'}}]}")))
+             (sn-id (wire-path told "fact_ids" 0))
+             (own-id (wire-path told "fact_ids" 1)))
+        (fiveam:is (= 4 (gethash "cluster_version" told)))
+        (let ((uerr (gethash "error"
+                             (tool "tell"
+                                   (j "{'cluster':'wave-a','source_ref':'inv:2',
+                                        'facts':[{'subject':'n2','predicate':'serial','object':{'literal':'SN-1'}}]}")
+                                   :status 409))))
+          (fiveam:is (equal "uniqueness-violation" (gethash "condition" uerr)))
+          (fiveam:is (= -32015 (gethash "code" uerr))))
+        ;; Atomic mutate transfers unique read-only serial from n1 to n2
+        (let ((moved (tool "mutate"
+                           (json-object "cluster" "wave-a" "expected_version" 4 "source_ref" "inv:3"
+                                        "untells" (vector (json-object "fact_id" sn-id "reason" "transfer"))
+                                        "facts" (j "[{'subject':'n2','predicate':'serial','object':{'literal':'SN-1'}}]")
+                                        "on_conflict" "reject"))))
+          (fiveam:is (= 5 (gethash "cluster_version" moved)))
+          (fiveam:is (equal sn-id (wire-path moved "retracted" 0))))
+        ;; Explain on ephemeral inferred:inverse fact ID over REST & MCP
+        (let* ((inv-asked (tool "ask" (j "{'cluster':'wave-a','pattern':{'subject':'team-a','predicate':'owns'}}")))
+               (inv-fid (wire-path inv-asked "facts" 0 "id"))
+               (inv-exp (tool "explain" (json-object "cluster" "wave-a" "fact_id" inv-fid))))
+          (fiveam:is (equal "rule" (wire-path inv-exp "tree" "support")))
+          (fiveam:is (equal "inverse-predicate" (wire-path inv-exp "tree" "rule")))
+          (fiveam:is (equal "inverse-predicate" (wire-path inv-exp "tree" "mnemonic")))
+          (fiveam:is (equal own-id (wire-path inv-exp "tree" "antecedents" 0 "fact_id"))))
+        ;; Multi-support tell -> unjustify all -> re-tell restores fact
+        (let* ((second-sup (tool "tell"
+                                 (j "{'cluster':'wave-a','source_ref':'inv:4',
+                                      'facts':[{'subject':'n1','predicate':'owned-by','object':{'entity':'team-a'}}]}")))
+               (exp1 (tool "explain" (json-object "cluster" "wave-a" "fact_id" own-id)))
+               (alt1 (wire-path exp1 "tree" "alternatives" 0 "id")))
+          (fiveam:is (equal own-id (wire-path second-sup "fact_ids" 0)))
+          (let ((u1 (tool "unjustify" (json-object "cluster" "wave-a" "justification_id" alt1
+                                                   "reason" "drop first support"))))
+            (fiveam:is (equal "active" (gethash "fact_status" u1)))
+            (fiveam:is (= 1 (gethash "remaining_justifications" u1))))
+          ;; Now find remaining justification via export/explain and disable it (get its id from JSONL export)
+          (let* ((exp2 (tool "explain" (json-object "cluster" "wave-a" "fact_id" own-id)))
+                 (snap (jsonl->snapshot (wire-request "/api/clusters/wave-a/export?format=jsonl"
+                                                      :method :get :type "application/x-ndjson")))
+                 (enabled-j (find-if (lambda (j)
+                                       (and (string= (justification-fact-id j) own-id)
+                                            (not (justification-disabled-p j))))
+                                     (snapshot-justifications snap))))
+            (fiveam:is (= 1 (length (wire-path exp2 "tree" "alternatives"))))
+            (fiveam:is (null (wire-path exp2 "tree" "alternatives" 0 "enabled")))
+            (let ((u2 (tool "unjustify" (json-object "cluster" "wave-a" "justification_id" (justification-id enabled-j)
+                                                     "reason" "drop last support"))))
+              (fiveam:is (equal "retracted" (gethash "fact_status" u2)))
+              (fiveam:is (zerop (gethash "remaining_justifications" u2)))
+              (fiveam:is (equal own-id (wire-path u2 "retracted_facts" 0))))
+            ;; Re-tell restores own-id cleanly!
+            (let ((restored (tool "tell"
+                                  (j "{'cluster':'wave-a','source_ref':'inv:5',
+                                       'facts':[{'subject':'n1','predicate':'owned-by','object':{'entity':'team-a'}}]}"))))
+              (fiveam:is (equal own-id (wire-path restored "fact_ids" 0)))
+              (fiveam:is (equal "active"
+                                (wire-path (tool "explain" (json-object "cluster" "wave-a" "fact_id" own-id))
+                                           "tree" "status"))))))))
+    (nreverse transcript)))
+
+(fiveam:test wave-a-e2e-over-rest-and-mcp
+  (flet ((run-for (transport)
+           (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
+                  (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+             (unwind-protect
+                  (let* ((server (gw:start-server :port 0 :backend backend :context kb))
+                         (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
+                    (unwind-protect (call-with-e2e-clock-and-ids server (lambda () (run-wave-a-session transport)))
                       (gw:stop-server server)))
                (backend-close backend)))))
     (let ((rest (run-for :rest))

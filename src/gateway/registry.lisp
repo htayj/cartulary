@@ -20,9 +20,10 @@ It returns a domain result plist or a JSON object. CONTEXT is passed to START-SE
    (cluster-origins :initarg :cluster-origins :reader server-cluster-origins)))
 
 (defun write-tool-p (name)
-  (member name '("create_cluster" "define_type" "tell" "untell" "seed_source_anchors"
-                 "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
-                 "check_catalog_gate" "record_alignment" "apply_derivation" "reweight_synthesis_profile")
+  (member name '("create_cluster" "define_type" "tell" "untell" "mutate" "unjustify"
+                 "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope"
+                 "resolve_competency_question" "check_catalog_gate" "record_alignment"
+                 "apply_derivation" "reweight_synthesis_profile")
           :test #'string=))
 
 (defun lookup-handler (name mode &optional (registry *tool-handlers*))

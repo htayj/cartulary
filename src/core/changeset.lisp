@@ -12,6 +12,7 @@
 
 (alexandria:define-constant +update-ops+
     '((:fact-status (:fact-id :status) (:retracted-at :cause))
+      (:justification-detail (:justification-id :detail) ())
       (:entity-define (:qid :entity) ())
       (:entity-aliases (:qid :aliases) ())
       (:anchor-coverage (:anchor-id :status) (:rationale))
@@ -80,7 +81,10 @@ swaps EXPECTED-VERSION → EXPECTED-VERSION + 1 or signals STALE-CLUSTER-VERSION
                  (:anchor-coverage (vocab 'coverage-status))
                  (:derivation-status (vocab 'derivation-status))))
       (:gate-status (vocab 'gate-status))
-      ((:fact-id :anchor-id :derivation-id :profile-id :cause) (check-uuid value :field (kebab->snake key)))
+      ((:fact-id :justification-id :anchor-id :derivation-id :profile-id :cause)
+       (check-uuid value :field (kebab->snake key)))
+      (:detail (unless (or (null value) (hash-table-p value))
+                 (invalid "detail" "~S is not a JSON object or null." value)))
       (:qid (check-qid value))
       (:cluster-id (check-cluster-id value))
       (:entity (unless (typep value 'entity) (invalid "entity" "~S is not an entity." value)))

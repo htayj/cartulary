@@ -484,3 +484,63 @@
                                    (remove-if-not (lambda (r) (typep r 'fact)) decoded)
                                    :key #'fact-id :test #'string=)))
           (fiveam:is (and decoded-fact (absent-object-p (fact-object decoded-fact)))))))))
+
+(fiveam:test storage-rich-predicate-def-and-justification-detail
+  (fiveam:with-fixture conformance-store ()
+    (let* ((id "conformance-wave-a")
+           (cluster (conformance-cluster id :layer :general))
+           (entity (make-entity :cluster-id id :slug "device-1" :canonical-name "Device 1" :type-slug "device"))
+           (fact (make-instance 'fact :id (make-uuid-v7) :cluster-id id
+                                      :subject (entity-qid entity) :predicate "serial"
+                                      :object (make-literal-object "SN-100" :string)
+                                      :asserted-by "conformance" :source-ref "spec:1"
+                                      :created-at *storage-conformance-time*))
+           (just (make-instance 'justification :id (make-uuid-v7) :fact-id (fact-id fact)
+                                               :support :source
+                                               :detail (json-object "source_ref" "spec:1" "asserted_by" "conformance")
+                                               :created-at *storage-conformance-time*))
+           (pdef-lit (make-instance 'predicate-def :cluster-id id :slug "serial"
+                                                   :cardinality :single :value-kind :literal
+                                                   :description "Unique serial"
+                                                   :literal-datatype :string
+                                                   :domain-types '("device")
+                                                   :allowed-values '("SN-100" "SN-200")
+                                                   :unique-p t :read-only-p t
+                                                   :default-value "SN-100"))
+           (pdef-ent (make-instance 'predicate-def :cluster-id id :slug "hosted-on"
+                                                   :cardinality :multi :value-kind :entity
+                                                   :inverse-slug "hosts"
+                                                   :domain-types '("service")
+                                                   :range-types '("host" "vm")
+                                                   :unique-p nil :read-only-p nil)))
+      (fiveam:is (= 1 (conformance-changes backend id 0 :cluster cluster
+                                           :inserts (list entity fact just)
+                                           :upserts (list pdef-lit pdef-ent))))
+      ;; Re-open backend to verify DDL idempotency (ALTER TABLE ADD COLUMN IF NOT EXISTS / indexes).
+      (backend-close backend)
+      (backend-open backend)
+      (let* ((snap (load-cluster-snapshot backend id))
+             (stored-lit (find "serial" (snapshot-predicate-defs snap) :key #'predicate-def-slug :test #'string=))
+             (stored-ent (find "hosted-on" (snapshot-predicate-defs snap) :key #'predicate-def-slug :test #'string=)))
+        (fiveam:is (eq :string (predicate-def-literal-datatype stored-lit)))
+        (fiveam:is (equal '("device") (predicate-def-domain-types stored-lit)))
+        (fiveam:is (equal '("SN-100" "SN-200") (predicate-def-allowed-values stored-lit)))
+        (fiveam:is-true (predicate-def-unique-p stored-lit))
+        (fiveam:is-true (predicate-def-read-only-p stored-lit))
+        (fiveam:is (equal "SN-100" (predicate-def-default-value stored-lit)))
+        (fiveam:is (equal '("host" "vm") (predicate-def-range-types stored-ent)))
+        (fiveam:is (null (predicate-def-unique-p stored-ent)))
+        (assert-conformance-records (list pdef-lit pdef-ent) (snapshot-predicate-defs snap)))
+      ;; Update justification.detail via :justification-detail and verify round-trip.
+      (let ((disabled-detail (json-object "source_ref" "spec:1" "asserted_by" "conformance"
+                                          "disabled" t "disabled_reason" "revoked"
+                                          "disabled_by" "auditor" "disabled_at" *storage-conformance-time*)))
+        (fiveam:is (= 2 (conformance-changes backend id 1
+                                             :updates (list (list :justification-detail
+                                                                  :justification-id (justification-id just)
+                                                                  :detail disabled-detail)))))
+        (let* ((snap (load-cluster-snapshot backend id))
+               (stored-just (first (snapshot-justifications snap))))
+          (fiveam:is (justification-disabled-p stored-just))
+          (fiveam:is (equal "revoked" (gethash "disabled_reason" (justification-detail stored-just))))
+          (fiveam:is (equal "auditor" (gethash "disabled_by" (justification-detail stored-just)))))))))

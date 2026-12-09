@@ -3,8 +3,8 @@
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (export '(cluster-state state-snapshot state-cluster state-cluster-id state-version state-wm state-jtms
             state-term-index state-findings exact-matches cluster-gate-premises
-            with-cluster-transaction commit-to-state check-revision-mutable cluster-superseded-by
-            object-ref-key)))
+            with-cluster-transaction commit-to-state check-revision-mutable check-expected-version
+            cluster-superseded-by object-ref-key)))
 
 ;;; Cluster state: everything derived from one snapshot. Rebuilt on load and after
 ;;; every commit; never persisted.
@@ -83,18 +83,30 @@
   "Pause 1-5 ms, uniformly jittered, so replicas that lost a compare-and-swap do not retry in lockstep."
   (sleep (+ 0.001 (random 0.004))))
 
-(defun call-with-cluster-retries (kb cluster-id function)
+(defun check-expected-version (state expected-version)
+  "When EXPECTED-VERSION is non-nil, validate it and signal STALE-CLUSTER-VERSION on mismatch."
+  (when expected-version
+    (unless (and (integerp expected-version) (>= expected-version 0))
+      (invalid "expected_version" "~S is not a non-negative integer." expected-version))
+    (let ((actual (state-version state)))
+      (unless (= expected-version actual)
+        (error 'stale-cluster-version
+               :expected expected-version :actual actual
+               :message (format nil "~A is at version ~D, not ~D."
+                                (state-cluster-id state) actual expected-version))))))
+
+(defun call-with-cluster-retries (kb cluster-id function &key (retry-on-stale t))
   "Run FUNCTION under CLUSTER-ID's lock. A lost compare-and-swap (another replica committed
 first) pauses for a short jittered interval, reloads the cluster and reruns FUNCTION, at most
-KB-MAX-RETRIES times; any other non-local exit drops the cached state so a half-applied JTMS is
-never reused."
+KB-MAX-RETRIES times (unless RETRY-ON-STALE is NIL, e.g. when caller passed expected_version);
+any other non-local exit drops the cached state so a half-applied JTMS is never reused."
   (with-cluster-lock (kb cluster-id)
     (loop for attempt from 0
           do (let ((done nil))
                (unwind-protect
                     (handler-case (return (multiple-value-prog1 (funcall function) (setf done t)))
                       (stale-cluster-version (condition)
-                        (when (>= attempt (kb-max-retries kb))
+                        (when (or (not retry-on-stale) (>= attempt (kb-max-retries kb)))
                           (error condition))
                         (note-retry kb)
                         (setf done t)
@@ -157,6 +169,10 @@ never reused."
                       (setf (fact-status f) (arg :status)
                             (fact-retracted-at f) (copy-seq (arg :retracted-at))
                             (fact-retraction-cause f) (copy-seq (arg :cause)))))
+                   (:justification-detail
+                    (setf (justification-detail
+                           (editable 'cartulary.core::justifications #'justification-id (arg :justification-id)))
+                          (copy-field-tree (arg :detail))))
                    (:entity-define
                     (let ((cell (gethash (arg :qid) (cells 'cartulary.core::entities #'entity-qid))))
                       (setf (car cell) (copy-state-record (arg :entity)))))

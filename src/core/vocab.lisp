@@ -40,7 +40,9 @@
   :re-derivation-prompt :stale-derivation
   :blocked-by-unverified-synthesis :untraced-design-entity
   :dangling-disposition-target
-  :missing-summary :overly-specific-predicate :isolated-entity :flat-taxonomy)
+  :missing-summary :overly-specific-predicate :isolated-entity :flat-taxonomy
+  :dangling-inverse-predicate :non-bijective-inverse-predicate
+  :polymorphic-literal-predicate :undeclared-predicate)
 
 (define-vocabulary gate-status +gate-statuses+
   :draft :ready :stale-under-reweight :blocked)

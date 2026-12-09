@@ -126,11 +126,17 @@
 
 ;;; Protocol of Inference (ACTION_PLAN §2.3)
 
-(defgeneric tell (kb cluster assertions &key agent-id source-ref source-anchor-keys confidence on-conflict entities)
+(defgeneric tell (kb cluster assertions &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version)
   (:documentation "Assert ASSERTIONS into CLUSTER. Guards are :before methods specialized on the cluster's layer class."))
 
-(defgeneric untell (kb cluster fact-id &key agent-id reason)
+(defgeneric untell (kb cluster fact-id &key agent-id reason expected-version)
   (:documentation "Retract premise FACT-ID and cascade through the JTMS."))
+
+(defgeneric mutate (kb cluster &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict)
+  (:documentation "Atomically retract UNTELLS, define/update ENTITIES, and assert FACTS in one changeset."))
+
+(defgeneric unjustify (kb cluster justification-id &key expected-version agent-id reason)
+  (:documentation "Disable one justification record without permanently retracting its fact node."))
 
 (defgeneric ask (kb cluster pattern &key include-inferred include-subtypes include-retracted limit)
   (:documentation "Exhaustive fact retrieval; no truncation unless LIMIT."))

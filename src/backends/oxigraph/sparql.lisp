@@ -65,6 +65,9 @@
          (let ((r (row (cat "fact:" (arg :fact-id)) 'fact)))
            (setf (fact-status r) (arg :status)
                  (fact-retracted-at r) (arg :retracted-at) (fact-retraction-cause r) (arg :cause))))
+        (:justification-detail
+         (setf (justification-detail (row (cat "just:" (arg :justification-id)) 'justification))
+               (arg :detail)))
         (:entity-define
          (let* ((s (entity-iri (arg :qid))) (new (arg :entity)))
            (row s 'entity)
@@ -121,6 +124,7 @@
   (let ((args (cdr update)))
     (ecase (car update)
       (:fact-status (cat "fact:" (getf args :fact-id)))
+      (:justification-detail (cat "just:" (getf args :justification-id)))
       ((:entity-define :entity-aliases) (entity-iri (getf args :qid)))
       (:anchor-coverage (cat "anchor:" (getf args :anchor-id)))
       (:derivation-status (cat "urn:cartulary:derivation:" (getf args :derivation-id)))

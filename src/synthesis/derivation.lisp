@@ -7,8 +7,8 @@
 ;;; its imported catalogs actually define.
 
 (defmethod tell :before ((kb knowledge-base) (cluster synthesis-cluster) assertions
-                         &key agent-id source-ref source-anchor-keys confidence on-conflict entities)
-  (declare (ignore agent-id source-ref source-anchor-keys confidence on-conflict entities))
+                         &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version)
+  (declare (ignore agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version))
   (unless *derivation-context*
     (design-violation 'freehand-target-noun cluster nil
                       "A synthesis is written only by apply_derivation; target nouns need a source and an operator."))
@@ -16,6 +16,20 @@
     (dolist (qid (referenced-qids (parse-assertions assertions (cluster-id cluster))))
       (unless (own-qid-p wm qid)
         (check-imported-entity cluster wm qid)))))
+
+(defmethod mutate :before ((kb knowledge-base) (cluster synthesis-cluster)
+                           &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict)
+  (declare (ignore expected-version agent-id source-ref source-anchor-keys untells on-conflict))
+  (let ((assertions (parse-optional-assertions facts (cluster-id cluster)))
+        (specs (parse-entity-specs entities)))
+    (when (or assertions specs)
+      (unless *derivation-context*
+        (design-violation 'freehand-target-noun cluster nil
+                          "A synthesis is written only by apply_derivation; target nouns need a source and an operator."))
+      (let ((wm (state-wm (tell-state kb cluster))))
+        (dolist (qid (referenced-qids assertions))
+          (unless (own-qid-p wm qid)
+            (check-imported-entity cluster wm qid)))))))
 
 ;;; The synthesis gate
 

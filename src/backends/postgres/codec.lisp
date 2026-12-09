@@ -25,9 +25,9 @@
     (t "cluster_id")))
 
 (defun field-column (field)
-  (case (field-kind field)
-    (:boolean (field-wire-key field)) ; is_stub, active
-    (t (kebab->snake (field-slot field)))))
+  (cond ((string= (field-wire-key field) "unique") "is_unique")
+        ((eq (field-kind field) :boolean) (field-wire-key field)) ; is_stub, active, read_only
+        (t (kebab->snake (field-slot field)))))
 
 (defun encode-row (record &optional cluster-id)
   (let* ((spec (record-spec-for record))

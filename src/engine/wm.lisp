@@ -32,6 +32,7 @@
   (inverse-predicates (make-hash-table :test 'equal))
   (schema-cards (make-hash-table :test 'equal))
   (justifications-by-fact (make-hash-table :test 'equal))
+  (justifications-by-id (make-hash-table :test 'equal))
   (anchors-by-key (make-hash-table :test 'equal))
   (anchors-by-id (make-hash-table :test 'equal))
   (cq-resolutions (make-hash-table :test 'equal))
@@ -106,6 +107,7 @@
               (push fact (gethash qid (wm-facts-by-object wm)))))
           (push fact (wm-non-live-facts wm))))
     (dolist (justification (snapshot-justifications snapshot))
+      (setf (gethash (justification-id justification) (wm-justifications-by-id wm)) justification)
       (push justification (gethash (justification-fact-id justification) (wm-justifications-by-fact wm))))
     (dolist (definition (snapshot-predicate-defs snapshot))
       (let ((slug (predicate-def-slug definition))
@@ -164,6 +166,9 @@
 
 (defun wm-fact (wm fact-id)
   (gethash fact-id (wm-facts wm)))
+
+(defun wm-justification (wm justification-id)
+  (gethash justification-id (wm-justifications-by-id wm)))
 
 (defun wm-facts-about (wm subject &optional predicate)
   "Live facts with SUBJECT (and PREDICATE)."

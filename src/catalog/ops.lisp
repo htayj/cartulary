@@ -41,8 +41,8 @@
                                "predicates" (gethash "facets" (finding-detail finding)))))
 
 (defmethod tell ((kb knowledge-base) (cluster source-catalog-cluster) assertions
-                 &key agent-id source-ref source-anchor-keys confidence on-conflict entities)
-  (declare (ignore on-conflict))
+                 &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version)
+  (declare (ignore on-conflict expected-version))
   (let* ((state (current-state kb cluster))
          (wm (state-wm state))
          (cluster-id (wm-cluster-id wm))

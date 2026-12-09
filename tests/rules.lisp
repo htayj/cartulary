@@ -502,3 +502,68 @@
       (fiveam:is (= 1 (length uncat)))
       (fiveam:is (eq :advisory (finding-severity (first uncat))))
       (fiveam:is (string= "sym:goblin" (gethash "anchor_key" (finding-detail (first uncat))))))))
+
+(fiveam:test advisory-schema-and-inverse-predicate-lints
+  ;; Dangling inverse + non-bijective inverse (multiple-inverses and asymmetric-inverse)
+  (let* ((preds (list (make-instance 'predicate-def :cluster-id *rc* :slug "eaten-by"
+                                                    :cardinality :multi :value-kind :entity
+                                                    :inverse-slug "eats-material")
+                      (make-instance 'predicate-def :cluster-id *rc* :slug "forged-by"
+                                                    :cardinality :multi :value-kind :entity
+                                                    :inverse-slug "crafted")
+                      (make-instance 'predicate-def :cluster-id *rc* :slug "carved-by"
+                                                    :cardinality :multi :value-kind :entity
+                                                    :inverse-slug "crafted")
+                      (make-instance 'predicate-def :cluster-id *rc* :slug "crafted"
+                                                    :cardinality :multi :value-kind :entity
+                                                    :inverse-slug "forged-by")
+                      (make-instance 'predicate-def :cluster-id *rc* :slug "allied-with"
+                                                    :cardinality :multi :value-kind :entity
+                                                    :inverse-slug "allied-with")))
+         (findings (rfindings (rsnapshot :predicates preds)))
+         (dangling (rkind findings :dangling-inverse-predicate))
+         (non-bij (rkind findings :non-bijective-inverse-predicate)))
+    (fiveam:is (= 1 (length dangling)))
+    (fiveam:is (eq :advisory (finding-severity (first dangling))))
+    (fiveam:is (string= "eaten-by" (gethash "predicate" (finding-detail (first dangling)))))
+    (fiveam:is (string= "eats-material" (gethash "inverse" (finding-detail (first dangling)))))
+    (fiveam:is (= 2 (length non-bij)) "multiple-inverses on crafted + asymmetric carved-by->crafted->forged-by")
+    (fiveam:is (every (lambda (f) (eq :advisory (finding-severity f))) non-bij)))
+  ;; Clean bijection produces zero inverse lints
+  (let* ((clean-preds (list (make-instance 'predicate-def :cluster-id *rc* :slug "contains"
+                                                          :cardinality :multi :value-kind :entity
+                                                          :inverse-slug "contained-in")
+                            (make-instance 'predicate-def :cluster-id *rc* :slug "contained-in"
+                                                          :cardinality :single :value-kind :entity
+                                                          :inverse-slug "contains")))
+         (findings (rfindings (rsnapshot :predicates clean-preds))))
+    (fiveam:is (null (rkind findings :dangling-inverse-predicate)))
+    (fiveam:is (null (rkind findings :non-bijective-inverse-predicate))))
+  ;; Polymorphic literal predicate
+  (let* ((findings (rfindings (rsnapshot :entities (list (rentity "a") (rentity "b"))
+                                         :facts (list (rfact "a" "weight" 10)
+                                                      (make-instance 'fact :id (make-uuid-v7) :cluster-id *rc*
+                                                                           :subject (rq "b") :predicate "weight"
+                                                                           :object (make-literal-object "heavy"))
+                                                      (rfact "a" "score" 1)
+                                                      (rfact "b" "score" 1.5d0)))))
+         (poly (rkind findings :polymorphic-literal-predicate)))
+    (fiveam:is (= 1 (length poly)))
+    (fiveam:is (string= "weight" (gethash "predicate" (finding-detail (first poly)))))
+    (fiveam:is (equalp #("number" "string") (gethash "datatypes" (finding-detail (first poly))))))
+  ;; Undeclared predicate fires on ontology clusters with predicate-defs, not on legacy :general clusters
+  (let* ((preds (list (rpredicate "declared-p" :multi :literal)))
+         (ent (make-entity :cluster-id *rc* :slug "concept-a" :meta-kind :concept :summary "A concept"))
+         (findings (rfindings (rsnapshot :entities (list ent)
+                                         :predicates preds
+                                         :facts (list (make-instance 'fact :id (make-uuid-v7) :cluster-id *rc*
+                                                                           :subject (rq "concept-a") :predicate "declared-p"
+                                                                           :object (make-literal-object "ok"))
+                                                      (make-instance 'fact :id (make-uuid-v7) :cluster-id *rc*
+                                                                           :subject (rq "concept-a") :predicate "ad-hoc-rel"
+                                                                           :object (make-literal-object "oops"))))))
+         (undecl (rkind findings :undeclared-predicate)))
+    (fiveam:is (= 1 (length undecl)))
+    (fiveam:is (eq :advisory (finding-severity (first undecl))))
+    (fiveam:is (string= "ad-hoc-rel" (gethash "predicate" (finding-detail (first undecl)))))
+    (fiveam:is (= 1 (gethash "fact_count" (finding-detail (first undecl)))))))

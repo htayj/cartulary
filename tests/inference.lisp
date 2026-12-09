@@ -703,8 +703,13 @@
                                                          :value-kind :entity :inverse "crafted")
                                                    (list :slug "carved-by" :cardinality :multi
                                                          :value-kind :entity :inverse "crafted")
-                                                   (list :slug "tagged-as" :cardinality :multi
-                                                         :value-kind :literal :inverse "tag-of")))
+                                                   (list :slug "tag-of" :cardinality :multi
+                                                         :value-kind :entity :inverse "tagged-as")))
+    ;; Declaring an inverse on a literal-valued predicate is rejected.
+    (signals-validation ("inverse")
+      (engine:define-type kb *ic* "entity-base"
+                          :expected-predicates (list (list :slug "bad-lit" :cardinality :multi
+                                                           :value-kind :literal :inverse "bad-inv"))))
     (engine:define-type kb *ic* "creature" :parent-type "entity-base"
                         :expected-predicates (list (ipredicate "hp" :single :literal)))
     (engine:define-type kb *ic* "monster" :parent-type "creature"
@@ -810,3 +815,220 @@
         (fiveam:is (equal (list (iq "statue") (iq "sword"))
                           (sort (mapcar (lambda (f) (object-qid (fact-object f))) (getf crafted :facts))
                                 #'string<)))))))
+
+;;; Wave A Stage 1 tests: A1 (mutate + expected_version CAS), A2 (multi-support/unjustify/explain), A3 (rich predicate-defs)
+
+(fiveam:test atomic-mutate-and-expected-version-cas
+  (let* ((resolver (make-instance 'recording-resolver))
+         (kb (computing-kb :resolver resolver))
+         (v0 (engine:state-version (engine:ensure-cluster-state kb *ic*))))
+    ;; Empty-facts entity creation via mutate (no dummy facts needed!)
+    (let ((created (mutate kb *ic*
+                           :expected-version v0
+                           :agent-id "curator"
+                           :entities (list (list :slug "pdp-11" :canonical-name "PDP-11"
+                                                 :type "minicomputer" :summary "16-bit mini"))
+                           :facts '())))
+      (fiveam:is (null (result-schema-errors "mutate" created)) "~S" (result-schema-errors "mutate" created))
+      (fiveam:is (equal (list (iq "pdp-11")) (getf created :created-entities)))
+      (fiveam:is (null (getf created :updated-entities)))
+      (fiveam:is (null (getf created :fact-ids)))
+      (fiveam:is (= (1+ v0) (getf created :cluster-version)))
+      (fiveam:is (member (iq "pdp-11") (recorded-noted resolver) :test #'string=)))
+    ;; Empty-facts entity metadata update (without resending canonical_name)
+    (let* ((v1 (engine:state-version (engine:ensure-cluster-state kb *ic*)))
+           (updated (mutate kb *ic*
+                            :expected-version v1
+                            :agent-id "curator"
+                            :entities (list (list :slug "pdp-11" :summary "Classic DEC 16-bit minicomputer")))))
+      (fiveam:is (null (result-schema-errors "mutate" updated)))
+      (fiveam:is (null (getf updated :created-entities)))
+      (fiveam:is (equal (list (iq "pdp-11")) (getf updated :updated-entities)))
+      (fiveam:is (string= "PDP-11"
+                          (entity-canonical-name (engine::wm-entity (engine:state-wm (engine:ensure-cluster-state kb *ic*))
+                                                                    (iq "pdp-11")))))
+      (fiveam:is (string= "Classic DEC 16-bit minicomputer"
+                          (entity-summary (engine::wm-entity (engine:state-wm (engine:ensure-cluster-state kb *ic*))
+                                                             (iq "pdp-11"))))))
+    ;; Atomic single-valued replace in ONE mutate call (with :on-conflict :reject!)
+    (let* ((told (itell kb (list (iassert "pdp-11" "release-year" 1970))))
+           (old-id (first (getf told :fact-ids)))
+           (v2 (getf told :cluster-version))
+           (replaced (mutate kb *ic*
+                             :expected-version v2
+                             :agent-id "curator"
+                             :source-ref "handbook:rev2"
+                             :untells (list (list :fact-id old-id :reason "correcting date"))
+                             :facts (list (iassert "pdp-11" "release-year" 1971))
+                             :on-conflict :reject))
+           (new-id (first (getf replaced :fact-ids))))
+      (fiveam:is (null (result-schema-errors "mutate" replaced)))
+      (fiveam:is (equal (list old-id) (getf replaced :retracted)))
+      (fiveam:is (null (getf replaced :cascaded)))
+      (fiveam:is (eq :retracted (istatus kb old-id)))
+      (fiveam:is (eq :active (istatus kb new-id)))
+      (fiveam:is (null (getf replaced :active-contradictions)))
+      (fiveam:is (= (1+ v2) (getf replaced :cluster-version)))
+      ;; Stale expected-version immediately signals stale-cluster-version with ZERO retries on mutate/tell/untell/define-type
+      (let ((retries-before (engine:kb-retry-count kb)))
+        (dolist (attempt (list (lambda () (mutate kb *ic* :expected-version 0 :agent-id "c"
+                                                  :entities (list (list :slug "pdp-11" :summary "stale"))))
+                               (lambda () (itell kb (list (iassert "pdp-11" "word-size" 16)) :expected-version 0))
+                               (lambda () (untell kb *ic* new-id :reason "stale" :agent-id "c" :expected-version 0))
+                               (lambda () (engine:define-type kb *ic* "computer"
+                                                              :expected-predicates (list (ipredicate "bus" :multi :entity))
+                                                              :expected-version 0))))
+          (let ((err (signals-condition (stale-cluster-version) (funcall attempt))))
+            (fiveam:is (typep err 'stale-cluster-version))
+            (fiveam:is (= 0 (stale-cluster-version-expected err)))
+            (fiveam:is (= (1+ v2) (stale-cluster-version-actual err)))))
+        (fiveam:is (= retries-before (engine:kb-retry-count kb))
+                   "explicit expected-version never silently retries")))))
+
+(fiveam:test multi-support-tell-unjustify-and-richer-explain
+  (let ((kb (computing-kb)))
+    (engine:seed-source-anchors
+     kb *ic* (list (list :anchor-key "doc:a" :kind :manual-section :locator "manual#a")
+                   (list :anchor-key "doc:b" :kind :manual-section :locator "manual#b"))
+     :agent-id "seeder")
+    (engine:define-type kb *ic* "hardware"
+                        :expected-predicates (list (list :slug "made-by" :cardinality :single
+                                                         :value-kind :entity :inverse "maker-of")))
+    ;; Initial tell + idempotent re-tell + multi-support tells (distinct source_ref, actor, anchor)
+    (let* ((t1 (itell kb (list (iassert "pdp-11" "made-by" "dec"))
+                      :agent-id "alice" :source-ref "book-1" :source-anchor-keys '("doc:a")))
+           (fid (first (getf t1 :fact-ids)))
+           (t1-dup (itell kb (list (iassert "pdp-11" "made-by" "dec"))
+                          :agent-id "alice" :source-ref "book-1" :source-anchor-keys '("doc:a")))
+           (t2 (itell kb (list (iassert "pdp-11" "made-by" "dec"))
+                      :agent-id "alice" :source-ref "book-2"))
+           (t3 (itell kb (list (iassert "pdp-11" "made-by" "dec"))
+                      :agent-id "bob" :source-ref "book-1"))
+           (t4 (itell kb (list (iassert "pdp-11" "made-by" "dec"))
+                      :agent-id "alice" :source-ref "book-1" :source-anchor-keys '("doc:b")))
+           (justs (gethash fid (engine::wm-justifications-by-fact (engine:state-wm (engine:ensure-cluster-state kb *ic*))))))
+      (fiveam:is (string= fid (first (getf t1-dup :fact-ids))))
+      (fiveam:is (string= fid (first (getf t2 :fact-ids))))
+      (fiveam:is (string= fid (first (getf t3 :fact-ids))))
+      (fiveam:is (string= fid (first (getf t4 :fact-ids))))
+      (fiveam:is (= 4 (length justs)) "identical provenance deduplicated; 3 distinct provenances added")
+      ;; Add a derived rule fact depending on fid
+      (let ((derived (commit-derived kb "dec" "produces" "pdp-11" (list fid))))
+        ;; Richer explain: mnemonic + 3 alternatives
+        (let* ((exp (explain kb *ic* fid))
+               (tree (getf exp :tree))
+               (alts (gethash "alternatives" tree)))
+          (fiveam:is (null (result-schema-errors "explain" exp)) "~S" (result-schema-errors "explain" exp))
+          (fiveam:is (stringp (gethash "mnemonic" tree)))
+          (fiveam:is (= 3 (length alts)))
+          (fiveam:is (every (lambda (a) (eq t (gethash "enabled" a))) alts)))
+        ;; Explain on ephemeral inferred:inverse fact ID
+        (let* ((inv-ask (ask kb *ic* (list :subject "dec" :predicate "maker-of")))
+               (inv-fact (first (getf inv-ask :facts)))
+               (inv-exp (explain kb *ic* (fact-id inv-fact)))
+               (inv-tree (getf inv-exp :tree)))
+          (fiveam:is (null (result-schema-errors "explain" inv-exp)) "~S" (result-schema-errors "explain" inv-exp))
+          (fiveam:is (string= "rule" (gethash "support" inv-tree)))
+          (fiveam:is (string= "inverse-predicate" (gethash "rule" inv-tree)))
+          (fiveam:is (string= "inverse-predicate" (gethash "mnemonic" inv-tree)))
+          (fiveam:is (= 1 (length (gethash "antecedents" inv-tree))))
+          (fiveam:is (string= fid (gethash "fact_id" (aref (gethash "antecedents" inv-tree) 0)))))
+        ;; Unjustify 3 of 4 supports: fact and derived fact stay :active!
+        (let ((jids (sort (mapcar #'justification-id justs) #'string<)))
+          (dolist (jid (subseq jids 0 3))
+            (let ((res (unjustify kb *ic* jid :reason "revoking support" :agent-id "auditor")))
+              (fiveam:is (null (result-schema-errors "unjustify" res)))
+              (fiveam:is (eq :active (getf res :fact-status)))
+              (fiveam:is (null (getf res :retracted-facts)))
+              (fiveam:is (eq :active (istatus kb fid)))
+              (fiveam:is (eq :active (istatus kb derived)))))
+          ;; Unjustifying an already-disabled justification is rejected
+          (signals-validation ("justification_id")
+            (unjustify kb *ic* (first jids) :reason "again" :agent-id "auditor"))
+          ;; Unjustify the final (4th) support: fid AND derived drop OUT (:retracted)
+          (let ((final (unjustify kb *ic* (fourth jids) :reason "last source revoked" :agent-id "auditor")))
+            (fiveam:is (null (result-schema-errors "unjustify" final)))
+            (fiveam:is (eq :retracted (getf final :fact-status)))
+            (fiveam:is (zerop (getf final :remaining-justifications)))
+            (fiveam:is (equal (sort (list fid derived) #'string<) (getf final :retracted-facts)))
+            (fiveam:is (eq :retracted (istatus kb fid)))
+            (fiveam:is (eq :retracted (istatus kb derived))))
+          ;; Subsequent tell of the same (S, P, O) restores fid AND derived back to :active!
+          (let ((restored (itell kb (list (iassert "pdp-11" "made-by" "dec"))
+                                 :agent-id "carol" :source-ref "book-3")))
+            (fiveam:is (equal (list fid) (getf restored :fact-ids)))
+            (fiveam:is (eq :active (istatus kb fid)))
+            (fiveam:is (eq :active (istatus kb derived)))
+            (let* ((tree (getf (explain kb *ic* fid) :tree))
+                   (alts (gethash "alternatives" tree)))
+              (fiveam:is (string= "book-3" (gethash "source" tree)))
+              (fiveam:is (= 4 (length alts)))
+              (fiveam:is (every (lambda (a) (null (gethash "enabled" a))) alts)))))))))
+
+(fiveam:test rich-predicate-def-constraints-enforcement
+  (let ((kb (computing-kb)))
+    (engine:define-type kb *ic* "company" :expected-predicates (list (ipredicate "founded" :single :literal)))
+    (engine:define-type kb *ic* "device"
+                        :expected-predicates
+                        (list (list :slug "serial" :cardinality :single :value-kind :literal
+                                    :literal-datatype :string :unique t :read-only t)
+                              (list :slug "tier" :cardinality :single :value-kind :literal
+                                    :literal-datatype :string :allowed-values '("low" "mid" "high")
+                                    :default-value "mid")
+                              (list :slug "vendor" :cardinality :single :value-kind :entity
+                                    :domain-types '("hardware" "device")
+                                    :range-types '("company"))
+                              (list :slug "cores" :cardinality :single :value-kind :literal
+                                    :literal-datatype :integer)))
+    ;; Reject literal_datatype on entity-valued predicate and inverse on literal-valued predicate
+    (signals-validation ("literal_datatype")
+      (engine:define-type kb *ic* "device"
+                          :expected-predicates (list (list :slug "bad-ent" :cardinality :multi
+                                                           :value-kind :entity :literal-datatype :string))))
+    (signals-validation ("inverse")
+      (engine:define-type kb *ic* "device"
+                          :expected-predicates (list (list :slug "bad-lit" :cardinality :multi
+                                                           :value-kind :literal :inverse "other"))))
+    ;; Seed valid entities
+    (mutate kb *ic* :agent-id "tester"
+            :entities (list (list :slug "dec" :canonical-name "DEC" :type "company")
+                            (list :slug "pdp-11" :canonical-name "PDP-11" :type "minicomputer")
+                            (list :slug "vax" :canonical-name "VAX" :type "computer")
+                            (list :slug "d1" :canonical-name "D1" :type "device")
+                            (list :slug "d2" :canonical-name "D2" :type "device")))
+    ;; literal-datatype enforcement
+    (signals-validation ("object")
+      (itell kb (list (list :subject "d1" :predicate "cores" :object (list :literal "eight")))))
+    (fiveam:is (= 1 (length (getf (itell kb (list (list :subject "d1" :predicate "cores" :object (list :literal 8)))) :fact-ids))))
+    ;; allowed-values enforcement
+    (signals-validation ("object")
+      (itell kb (list (list :subject "d1" :predicate "tier" :object (list :literal "ultra")))))
+    (fiveam:is (= 1 (length (getf (itell kb (list (list :subject "d1" :predicate "tier" :object (list :literal "high")))) :fact-ids))))
+    ;; domain-types & range-types enforcement (including subtype inheritance via wm-type-ancestors!)
+    (signals-validation ("object") (itell kb (list (iassert "pdp-11" "vendor" "vax"))))
+    (signals-validation ("subject") (itell kb (list (iassert "dec" "vendor" "dec"))))
+    (fiveam:is (= 1 (length (getf (itell kb (list (iassert "pdp-11" "vendor" "dec"))) :fact-ids)))
+               "minicomputer inherits hardware domain and dec matches company range")
+    ;; unique-p & read-only-p enforcement
+    (let* ((t1 (itell kb (list (list :subject "d1" :predicate "serial" :object (list :literal "SN-001")))))
+           (sn-fid (first (getf t1 :fact-ids))))
+      ;; Re-asserting identical value on d1 (multi-support) is allowed even for read-only + unique!
+      (fiveam:is (equal (list sn-fid)
+                        (getf (itell kb (list (list :subject "d1" :predicate "serial" :object (list :literal "SN-001")))
+                                     :source-ref "audit-2")
+                              :fact-ids)))
+      ;; Asserting same unique value on ANOTHER entity signals uniqueness-violation
+      (let ((uv (signals-condition (uniqueness-violation)
+                  (itell kb (list (list :subject "d2" :predicate "serial" :object (list :literal "SN-001")))))))
+        (fiveam:is (typep uv 'uniqueness-violation))
+        (fiveam:is (string= "serial" (uniqueness-violation-predicate uv)))
+        (fiveam:is (string= (iq "d1") (uniqueness-violation-existing-subject uv))))
+      ;; Read-only rejects assigning a different value to d1 while existing fact is live
+      (signals-validation ("predicate")
+        (itell kb (list (list :subject "d1" :predicate "serial" :object (list :literal "SN-002")))))
+      ;; Atomic mutate transferring SN-001 from d1 to d2 succeeds cleanly!
+      (let ((moved (mutate kb *ic* :agent-id "admin" :source-ref "transfer"
+                           :untells (list (list :fact-id sn-fid :reason "reassigned"))
+                           :facts (list (list :subject "d2" :predicate "serial" :object (list :literal "SN-001"))))))
+        (fiveam:is (eq :retracted (istatus kb sn-fid)))
+        (fiveam:is (eq :active (istatus kb (first (getf moved :fact-ids)))))))))

@@ -87,8 +87,23 @@ CREATE TABLE IF NOT EXISTS predicates (
     value_kind text NOT NULL CHECK (value_kind IN ('entity', 'literal')),
     inverse_slug text,
     description text,
+    literal_datatype text CHECK (literal_datatype IN ('string', 'integer', 'decimal', 'boolean', 'date', 'json')),
+    domain_types text[] NOT NULL DEFAULT '{}',
+    range_types text[] NOT NULL DEFAULT '{}',
+    allowed_values text[] NOT NULL DEFAULT '{}',
+    is_unique boolean NOT NULL DEFAULT false,
+    read_only boolean NOT NULL DEFAULT false,
+    default_value jsonb,
     PRIMARY KEY (cluster_id, slug)
 );
+
+ALTER TABLE predicates ADD COLUMN IF NOT EXISTS literal_datatype text CHECK (literal_datatype IN ('string', 'integer', 'decimal', 'boolean', 'date', 'json'));
+ALTER TABLE predicates ADD COLUMN IF NOT EXISTS domain_types text[] NOT NULL DEFAULT '{}';
+ALTER TABLE predicates ADD COLUMN IF NOT EXISTS range_types text[] NOT NULL DEFAULT '{}';
+ALTER TABLE predicates ADD COLUMN IF NOT EXISTS allowed_values text[] NOT NULL DEFAULT '{}';
+ALTER TABLE predicates ADD COLUMN IF NOT EXISTS is_unique boolean NOT NULL DEFAULT false;
+ALTER TABLE predicates ADD COLUMN IF NOT EXISTS read_only boolean NOT NULL DEFAULT false;
+ALTER TABLE predicates ADD COLUMN IF NOT EXISTS default_value jsonb;
 
 CREATE TABLE IF NOT EXISTS source_anchors (
     id uuid PRIMARY KEY,
@@ -196,3 +211,7 @@ CREATE INDEX IF NOT EXISTS profiles_cluster_idx ON synthesis_profiles (synth_clu
 CREATE INDEX IF NOT EXISTS derivations_lineage_idx ON derivations (synth_cluster_id, lineage_id);
 CREATE INDEX IF NOT EXISTS review_events_cluster_idx ON review_events (cluster_id, created_at, id);
 CREATE INDEX IF NOT EXISTS review_events_time_idx ON review_events (created_at, id);
+CREATE INDEX IF NOT EXISTS idx_facts_cluster_subject ON facts (cluster_id, subject);
+CREATE INDEX IF NOT EXISTS idx_facts_cluster_predicate ON facts (cluster_id, predicate);
+CREATE INDEX IF NOT EXISTS idx_facts_cluster_object_qid ON facts (cluster_id, object_qid) WHERE object_qid IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_entities_cluster_type ON entities (cluster_id, type_slug);

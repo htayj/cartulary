@@ -43,6 +43,8 @@
    #:gate-not-ready #:gate-not-ready-cluster-id #:gate-not-ready-counters
    #:stale-cluster-version #:stale-cluster-version-expected #:stale-cluster-version-actual
    #:revision-immutable #:revision-immutable-cluster-id #:revision-immutable-superseded-by
+   #:uniqueness-violation #:uniqueness-violation-predicate #:uniqueness-violation-subject
+   #:uniqueness-violation-existing-subject #:uniqueness-violation-existing-fact-ids
    #:backend-error #:backend-error-backend #:backend-error-cause
    #:invalid
    ;; record machinery
@@ -52,6 +54,7 @@
    #:record-spec-name #:record-spec-wire-name #:record-spec-key-slots #:record-spec-fields
    #:field-slot #:field-accessor #:field-wire-key #:field-kind #:field-required
    ;; object refs
+   #:literal-value-matches-datatype-p
    #:make-entity-object #:make-literal-object #:make-absent-object
    #:entity-object-p #:literal-object-p #:absent-object-p
    #:object-qid #:object-literal-value #:object-literal-datatype #:object-ref-p
@@ -72,13 +75,16 @@
    ;; justification
    #:justification #:justification-id #:justification-fact-id #:justification-support
    #:justification-rule-name #:justification-antecedents #:justification-detail
-   #:justification-created-at
+   #:justification-created-at #:justification-disabled-p
    ;; schema cards & predicates
    #:schema-card #:schema-card-cluster-id #:schema-card-type-slug
    #:schema-card-parent-type-slug #:schema-card-meta-kind #:schema-card-expected-predicates
    #:schema-card-updated-at
    #:predicate-def #:predicate-def-cluster-id #:predicate-def-slug #:predicate-def-cardinality
    #:predicate-def-value-kind #:predicate-def-inverse-slug #:predicate-def-description
+   #:predicate-def-literal-datatype #:predicate-def-domain-types #:predicate-def-range-types
+   #:predicate-def-allowed-values #:predicate-def-unique-p #:predicate-def-read-only-p
+   #:predicate-def-default-value
    ;; layer 1
    #:source-anchor #:source-anchor-id #:source-anchor-cluster-id #:source-anchor-anchor-key
    #:source-anchor-kind #:source-anchor-locator #:source-anchor-title
@@ -134,7 +140,7 @@
    #:finding #:finding-cluster-id #:finding-severity #:finding-subjects
    #:finding-detail
    ;; protocol of inference
-   #:tell #:untell #:ask #:list-all #:explain #:get-gaps #:get-frontier
+   #:tell #:untell #:mutate #:unjustify #:ask #:list-all #:explain #:get-gaps #:get-frontier
    #:derive-findings #:rule-packs
    ;; wire / json
    #:wire-form #:result->json

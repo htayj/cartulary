@@ -121,6 +121,18 @@
             (opt "summary" (s-string))
             (opt "force_new" (s-boolean :default nil))))
 
+(defun s-mutate-entity-spec ()
+  (s-object (req "slug" (s-slug))
+            (opt "canonical_name" (s-text))
+            (opt "aliases" (s-array (s-text)))
+            (opt "type" (s-slug))
+            (opt "summary" (s-string))
+            (opt "force_new" (s-boolean :default nil))))
+
+(defun s-untell-spec ()
+  (s-object (req "fact_id" (s-uuid))
+            (req "reason" (s-text))))
+
 (defun s-weights ()
   (s-map (s-nullable (s-unit-interval)) :key-schema (s-cluster-id)))
 
@@ -219,13 +231,24 @@
             (req "invariants" (s-array (s-qid)))
             (req "resolution" (s-nullable (s-qid)))))
 
+(defun s-justification-alternative ()
+  (s-object (req "id" (s-nullable (s-uuid)))
+            (req "enabled" (s-boolean))
+            (req "support" (s-nullable (s-vocab 'support-type)))
+            (req "mnemonic" (s-nullable-string))
+            (req "rule" (s-nullable-string))
+            (req "source" (s-nullable-string))
+            (req "antecedents" (s-array (s-text)))))
+
 (defun s-justification-tree-node ()
   (s-object (req "fact_id" (s-text))
             (req "status" (s-nullable (s-vocab 'fact-status)))
             (req "support" (s-nullable (s-vocab 'support-type)))
+            (opt "mnemonic" (s-nullable-string))
             (req "rule" (s-nullable-string))
             (req "source" (s-nullable-string))
-            (req "antecedents" (s-array (json-object "$ref" "#/$defs/justification_node")))))
+            (req "antecedents" (s-array (json-object "$ref" "#/$defs/justification_node")))
+            (opt "alternatives" (s-array (s-justification-alternative)))))
 
 (defun s-operator () (s-vocab 'derivation-operator))
 
@@ -362,17 +385,25 @@
                     (req "degraded" (s-boolean))))
 
 (define-tool "define_type" (:general :catalog :design)
-  "Create or extend a schema card: parent type and expected predicates with cardinality."
+  "Create or extend a schema card: parent type and expected predicates with cardinality and typing."
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "type" (s-slug))
                    (opt "parent_type" (s-slug))
                    (opt "meta_kind" (s-vocab 'meta-kind))
+                   (opt "expected_version" (s-count))
                    (req "expected_predicates"
                         (s-array (s-object (req "slug" (s-slug))
                                            (req "cardinality" (s-vocab 'cardinality))
                                            (req "value_kind" (s-vocab 'value-kind))
                                            (opt "inverse" (s-slug))
-                                           (opt "description" (s-string)))
+                                           (opt "description" (s-string))
+                                           (opt "literal_datatype" (s-vocab 'literal-datatype))
+                                           (opt "domain_types" (s-array (s-slug)))
+                                           (opt "range_types" (s-array (s-slug)))
+                                           (opt "allowed_values" (s-array (s-string)))
+                                           (opt "unique" (s-boolean))
+                                           (opt "read_only" (s-boolean))
+                                           (opt "default_value" (s-any)))
                                  :min-items 1)))
   :output (s-object (req "type" (s-slug))
                     (req "inherited_expected" (s-array (s-slug)))
@@ -386,7 +417,8 @@
                    (opt "entities" (s-array (s-entity-spec)))
                    (opt "confidence" (s-unit-interval 1))
                    (opt "source_anchor_keys" (s-array (s-text)))
-                   (opt "on_conflict" (s-vocab 'on-conflict-policy :default "dispute")))
+                   (opt "on_conflict" (s-vocab 'on-conflict-policy :default "dispute"))
+                   (opt "expected_version" (s-count)))
   :output (apply #'s-object
                  (req "fact_ids" (s-array (s-uuid)))
                  (req "created_entities" (s-array (s-qid)))
@@ -397,9 +429,42 @@
   "Retract a fact and cascade to facts that depended only on it."
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "fact_id" (s-uuid))
-                   (req "reason" (s-text)))
+                   (req "reason" (s-text))
+                   (opt "expected_version" (s-count)))
   :output (s-object (req "retracted" (s-uuid))
                     (req "cascaded" (s-array (s-uuid)))
+                    (req "cluster_version" (s-count))))
+
+(define-tool "mutate" (:general :catalog :design)
+  "Atomically retract facts, create or update entity metadata, and assert new facts in one compare-and-swap commit."
+  :input (s-object (req "cluster" (s-cluster-id))
+                   (opt "expected_version" (s-count))
+                   (opt "source_ref" (s-text))
+                   (opt "source_anchor_keys" (s-array (s-text)))
+                   (opt "untells" (s-array (s-untell-spec)))
+                   (opt "entities" (s-array (s-mutate-entity-spec)))
+                   (opt "facts" (s-array (s-assertion) :max-items 200))
+                   (opt "on_conflict" (s-vocab 'on-conflict-policy :default "dispute")))
+  :output (apply #'s-object
+                 (req "retracted" (s-array (s-uuid)))
+                 (req "cascaded" (s-array (s-uuid)))
+                 (req "fact_ids" (s-array (s-uuid)))
+                 (req "created_entities" (s-array (s-qid)))
+                 (req "updated_entities" (s-array (s-qid)))
+                 (req "cluster_version" (s-count))
+                 (envelope-properties)))
+
+(define-tool "unjustify" (:general)
+  "Selectively disable one justification record without permanently retracting its fact."
+  :input (s-object (req "cluster" (s-cluster-id))
+                   (req "justification_id" (s-uuid))
+                   (req "reason" (s-text))
+                   (opt "expected_version" (s-count)))
+  :output (s-object (req "fact_id" (s-uuid))
+                    (req "justification_id" (s-uuid))
+                    (req "fact_status" (s-vocab 'fact-status))
+                    (req "retracted_facts" (s-array (s-uuid)))
+                    (req "remaining_justifications" (s-count))
                     (req "cluster_version" (s-count))))
 
 (define-tool "ask" (:general :catalog :synthesize :design)

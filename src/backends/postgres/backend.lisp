@@ -135,6 +135,11 @@ and explicit initargs override the connection settings."
                               WHERE cluster_id = $1 AND id = $2"
                              cluster-id (arg :fact-id) (vocab-string (arg :status))
                              (nullable :retracted-at) (nullable :cause)))
+                (:justification-detail
+                 (pg:execute "UPDATE justifications SET detail = $3::jsonb
+                              WHERE cluster_id = $1 AND id = $2"
+                             cluster-id (arg :justification-id)
+                             (if (arg :detail) (json-string (arg :detail)) :null)))
                 (:entity-define
                  (let ((entity (arg :entity)))
                    (unless (equal (arg :qid) (entity-qid entity))

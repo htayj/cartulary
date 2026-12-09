@@ -58,8 +58,10 @@
     (note-entities (resolver backend cluster-id entities))
     (drop-cluster-index (resolver cluster-id))
     (resolve-candidates (resolver cluster-id query &key aliases type-slug limit))
-    (tell (kb cluster assertions &key agent-id source-ref source-anchor-keys confidence on-conflict entities))
-    (untell (kb cluster fact-id &key agent-id reason))
+    (tell (kb cluster assertions &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version))
+    (untell (kb cluster fact-id &key agent-id reason expected-version))
+    (mutate (kb cluster &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict))
+    (unjustify (kb cluster justification-id &key expected-version agent-id reason))
     (ask (kb cluster pattern &key include-inferred include-subtypes include-retracted limit))
     (list-all (kb cluster type-slug &key include-subtypes only-incomplete))
     (explain (kb cluster fact-id))
@@ -146,10 +148,14 @@
   (fiveam:is (eq :human-verified (parse-vocab 'fact-status "human-verified")))
   (fiveam:is (equal '("general" "source-catalog" "synthesis" "app-design") (vocabulary-strings 'layer-kind)))
   (fiveam:is (= 9 (length +derivation-operators+)))
-  (fiveam:is (= 21 (length +finding-kinds+)))
+  (fiveam:is (= 25 (length +finding-kinds+)))
   (fiveam:is (eq :absence-contradiction (parse-vocab 'finding-kind "absence-contradiction")))
   (fiveam:is (eq :dangling-disposition-target (parse-vocab 'finding-kind "dangling-disposition-target")))
   (fiveam:is (eq :overly-specific-predicate (parse-vocab 'finding-kind "overly-specific-predicate")))
+  (fiveam:is (eq :dangling-inverse-predicate (parse-vocab 'finding-kind "dangling-inverse-predicate")))
+  (fiveam:is (eq :non-bijective-inverse-predicate (parse-vocab 'finding-kind "non-bijective-inverse-predicate")))
+  (fiveam:is (eq :polymorphic-literal-predicate (parse-vocab 'finding-kind "polymorphic-literal-predicate")))
+  (fiveam:is (eq :undeclared-predicate (parse-vocab 'finding-kind "undeclared-predicate")))
   (fiveam:is (= 7 (length +invariant-families+)))
   (fiveam:is (null (find-symbol "ZZ-NOT-A-LAYER" :keyword)))
   (signals-validation ("layer_kind") (parse-vocab 'layer-kind "zz-not-a-layer"))
@@ -372,6 +378,7 @@
           (gate-not-ready cartulary-error -32012 409)
           (stale-cluster-version cartulary-error -32013 409)
           (revision-immutable cartulary-error -32014 409)
+          (uniqueness-violation cartulary-error -32015 409)
           (backend-error cartulary-error -32603 503))
         for condition = (make-condition class)
         do (fiveam:is (typep condition parent) "~A is not a ~A" class parent)
@@ -420,26 +427,26 @@
 ;;; Tool schemas (ACTION_PLAN §2.4)
 
 (defparameter *expected-tools*
-  '("list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "ask" "list_all"
-    "get_frontier" "get_gaps" "explain" "get_review_feed"
+  '("list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate" "unjustify"
+    "ask" "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed"
     "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
     "check_catalog_gate"
     "record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis"
     "suggest_merge"))
 
 (defparameter *expected-mode-matrix*
-  '((:general "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "ask"
-     "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed"
+  '((:general "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate"
+     "unjustify" "ask" "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed"
      "seed_source_anchors" "mark_anchor_out_of_scope")
-    (:catalog "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "ask"
-     "list_all" "get_frontier" "get_gaps" "explain"
+    (:catalog "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate"
+     "ask" "list_all" "get_frontier" "get_gaps" "explain"
      "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
      "check_catalog_gate")
     (:synthesize "list_clusters" "create_cluster" "resolve_entity" "untell" "ask" "list_all"
      "get_frontier" "get_gaps" "explain"
      "record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis" "suggest_merge")
-    (:design "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "ask" "list_all"
-     "get_gaps" "explain" "diff_synthesis" "suggest_merge")))
+    (:design "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate"
+     "ask" "list_all" "get_gaps" "explain" "diff_synthesis" "suggest_merge")))
 
 (defparameter *schema-keywords*
   '("$schema" "$defs" "$ref" "type" "enum" "const" "pattern" "minLength" "format" "minimum" "maximum"
@@ -625,7 +632,7 @@
 
 (fiveam:test twenty-two-tools-in-table-order
   (fiveam:is (equal *expected-tools* (gw::all-tool-names)))
-  (fiveam:is (= 22 (length (gw::all-tool-names)))))
+  (fiveam:is (= 24 (length (gw::all-tool-names)))))
 
 (fiveam:test mode-visibility-matrix
   (loop for (mode . names) in *expected-mode-matrix*
@@ -771,3 +778,66 @@
                                    (list (gethash "cq_code" question)
                                          (coerce (gethash "required_meta_kinds" question) 'list)))
                            (gethash "questions" fixture))))))
+
+;;; Wave A Stage 1 contract checks
+
+(fiveam:test wave-a-literal-datatype-predicate-def-and-schemas
+  ;; Literal datatype conformance
+  (fiveam:is (literal-value-matches-datatype-p 42 :integer))
+  (fiveam:is (not (literal-value-matches-datatype-p "42" :integer)))
+  (fiveam:is (literal-value-matches-datatype-p 3.14 :decimal))
+  (fiveam:is (literal-value-matches-datatype-p 3 :decimal))
+  (fiveam:is (not (literal-value-matches-datatype-p "3.14" :decimal)))
+  (fiveam:is (literal-value-matches-datatype-p t :boolean))
+  (fiveam:is (literal-value-matches-datatype-p nil :boolean))
+  (fiveam:is (not (literal-value-matches-datatype-p 'null :boolean)))
+  (fiveam:is (not (literal-value-matches-datatype-p 1 :boolean)))
+  (fiveam:is (literal-value-matches-datatype-p "abc" :string))
+  (fiveam:is (literal-value-matches-datatype-p "2026-12-09" :date))
+  (fiveam:is (not (literal-value-matches-datatype-p 2026 :date)))
+  (signals-validation ("object") (make-literal-object "not-int" :integer))
+  (signals-validation ("object") (make-literal-object 1 :boolean))
+  (fiveam:is (not (object-ref-p '(:literal "bad" :integer))))
+  ;; Rich predicate-def round-trip (JSON, JSONL, TriG)
+  (let* ((cluster (make-cluster-instance :layer-kind :general :id "typed-lab" :version 1))
+         (pdef (make-instance 'predicate-def
+                              :cluster-id "typed-lab" :slug "serial-no"
+                              :cardinality :single :value-kind :literal
+                              :description "Unique serial"
+                              :literal-datatype :string
+                              :domain-types '("device")
+                              :allowed-values '("SN-1" "SN-2")
+                              :unique-p t :read-only-p t
+                              :default-value "SN-1"))
+         (snap (make-cluster-snapshot :cluster cluster :predicate-defs (list pdef)))
+         (jsonl (snapshot->jsonl-string snap))
+         (reread (first (snapshot-predicate-defs (jsonl->snapshot jsonl))))
+         (trig (with-output-to-string (out) (snapshot->trig snap out))))
+    (fiveam:is (string= (json-string (wire-form pdef)) (json-string pdef)))
+    (fiveam:is (eq :string (predicate-def-literal-datatype reread)))
+    (fiveam:is (equal '("device") (predicate-def-domain-types reread)))
+    (fiveam:is (equal '("SN-1" "SN-2") (predicate-def-allowed-values reread)))
+    (fiveam:is-true (predicate-def-unique-p reread))
+    (fiveam:is-true (predicate-def-read-only-p reread))
+    (fiveam:is (equal "SN-1" (predicate-def-default-value reread)))
+    (fiveam:is (search "literalDatatype" trig))
+    (fiveam:is (search "readOnly" trig)))
+  ;; Changeset :justification-detail update validation
+  (let ((cs (make-changeset :cluster-id "x" :expected-version 1)))
+    (fiveam:is (eq :justification-detail
+                   (changeset-update cs :justification-detail
+                                     :justification-id (make-uuid-v7)
+                                     :detail (json-object "disabled" t))))
+    (signals-validation ("justification_id")
+      (changeset-update cs :justification-detail :justification-id "bad" :detail (json-object)))
+    (signals-validation ("detail")
+      (changeset-update cs :justification-detail :justification-id (make-uuid-v7) :detail "not-object")))
+  ;; Tool schemas for mutate, unjustify, expected_version, and rich define_type
+  (fiveam:is (gw::write-tool-p "mutate"))
+  (fiveam:is (gw::write-tool-p "unjustify"))
+  (fiveam:is (input-valid-p "mutate" "{'cluster':'hc','expected_version':3,'entities':[{'slug':'a','summary':'meta only'}],'facts':[]}"))
+  (fiveam:is (input-valid-p "mutate" "{'cluster':'hc','untells':[{'fact_id':'01a24a3d-4a32-7352-b1d4-cc5c71d9ef80','reason':'fix'}]}"))
+  (fiveam:is (input-valid-p "unjustify" "{'cluster':'hc','justification_id':'01a24a3d-4a32-7352-b1d4-cc5c71d9ef80','reason':'bad source','expected_version':2}"))
+  (fiveam:is (input-valid-p "tell" "{'cluster':'hc','source_ref':'doc','expected_version':1,'facts':[{'subject':'a','predicate':'p','object':{'literal':1}}]}"))
+  (fiveam:is (input-valid-p "untell" "{'cluster':'hc','fact_id':'01a24a3d-4a32-7352-b1d4-cc5c71d9ef80','reason':'r','expected_version':1}"))
+  (fiveam:is (input-valid-p "define_type" "{'cluster':'hc','type':'device','expected_version':0,'expected_predicates':[{'slug':'code','cardinality':'single','value_kind':'literal','literal_datatype':'string','domain_types':['device'],'allowed_values':['A','B'],'unique':true,'read_only':true,'default_value':'A'}]}")))
