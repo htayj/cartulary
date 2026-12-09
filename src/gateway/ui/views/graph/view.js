@@ -2,7 +2,9 @@
 var d = Cart.dom, h = d.h, P = Cart.present, S = Cart.store, L = Cart.lib.layout, R = L.relations;
 
 var VIEW = 'graph';
-var EGO_DEFAULT_ABOVE = 1500;
+var LARGE_GRAPH_THRESHOLD = 250;
+var BACKBONE_CAP = 120;
+var BULK_TYPE_THRESHOLD = 150;
 var FADE_EGO_BELOW = 600;
 var EDGE_LABELS_MAX = 400;
 var EDGE_PILLS_AUTO = 80;
@@ -109,13 +111,100 @@ function universe(m, cluster, collapse) {
 }
 
 function defaultFilters() {
-  return {kinds: {}, preds: {}, family: 'all', imported: true, retracted: false, unlinked: true, ego: 'all', labels: 'auto',
+  return {kinds: {}, preds: {}, family: 'all', type: '', imported: true, retracted: false, unlinked: true, ego: 'all', labels: 'auto',
     collapse: true, edgeLabels: 'auto', edgeKinds: {}};
 }
 
 function loadFilters() {
   var f = d.storeJson('cart.graph.filters');
-  return Object.assign(defaultFilters(), f && typeof f === 'object' ? f : {});
+  var out = Object.assign(defaultFilters(), f && typeof f === 'object' ? f : {});
+  out.type = '';
+  return out;
+}
+
+function typeCounts(nodes) {
+  var counts = new Map();
+  var iter = nodes && typeof nodes.forEach === 'function' ? nodes : [];
+  iter.forEach(function (n) {
+    var t = n && n.e && n.e.type;
+    if (t) counts.set(t, (counts.get(t) || 0) + 1);
+  });
+  return Array.from(counts.keys()).sort(function (a, b) {
+    var da = counts.get(a), db = counts.get(b);
+    return (da - db) || (a < b ? -1 : a > b ? 1 : 0);
+  }).map(function (t) { return {type: t, count: counts.get(t)}; });
+}
+
+function selectBackbone(nodes, edges, opts) {
+  opts = opts || {};
+  var cap = opts.cap || BACKBONE_CAP;
+  var selected = opts.selected || null;
+  var vdeg = new Map();
+  var typeSize = new Map();
+  nodes.forEach(function (n) {
+    vdeg.set(n.qid, 0);
+    var t = n.e && n.e.type;
+    if (t) typeSize.set(t, (typeSize.get(t) || 0) + 1);
+  });
+  edges.forEach(function (e) {
+    if (vdeg.has(e.s)) vdeg.set(e.s, vdeg.get(e.s) + 1);
+    if (e.t !== e.s && vdeg.has(e.t)) vdeg.set(e.t, vdeg.get(e.t) + 1);
+  });
+  function tierOf(n) {
+    if (selected && n.qid === selected) return 0;
+    var t = n.e && n.e.type;
+    var isBulk = !!(t && (typeSize.get(t) || 0) > BULK_TYPE_THRESHOLD);
+    var deg = vdeg.get(n.qid) || 0;
+    if (!isBulk && deg > 0) return 1;
+    if (isBulk && deg >= 2) return 2;
+    if (!isBulk) return 3;
+    return 4;
+  }
+  var ranked = nodes.slice().sort(function (a, b) {
+    var ta = tierOf(a), tb = tierOf(b);
+    if (ta !== tb) return ta - tb;
+    var da = vdeg.get(a.qid) || 0, db = vdeg.get(b.qid) || 0;
+    if (da !== db) return db - da;
+    if (a.degree !== b.degree) return b.degree - a.degree;
+    return a.qid < b.qid ? -1 : a.qid > b.qid ? 1 : 0;
+  });
+  var keptNodes = ranked.slice(0, cap);
+  var kept = new Set(keptNodes.map(function (n) { return n.qid; }));
+  var keptEdges = edges.filter(function (e) { return kept.has(e.s) && kept.has(e.t); });
+  return {nodes: keptNodes, edges: keptEdges, kept: kept};
+}
+
+function applyLargeGraphGuard(nodes, edges, opts) {
+  opts = opts || {};
+  var threshold = opts.threshold || LARGE_GRAPH_THRESHOLD;
+  var cap = opts.cap || BACKBONE_CAP;
+  if (opts.showAllOverride) return {nodes: nodes, edges: edges, guard: null};
+  if (opts.typeFilter || (opts.ego && opts.ego !== 'all') || opts.searchActive) return {nodes: nodes, edges: edges, guard: null};
+  if (nodes.length <= threshold) return {nodes: nodes, edges: edges, guard: null};
+  var total = nodes.length;
+  var byId = new Map();
+  nodes.forEach(function (n) { byId.set(n.qid, n); });
+  if (opts.selected && byId.has(opts.selected)) {
+    var nbrs = new Set([opts.selected]);
+    edges.forEach(function (e) {
+      if (e.s === opts.selected && byId.has(e.t)) nbrs.add(e.t);
+      if (e.t === opts.selected && byId.has(e.s)) nbrs.add(e.s);
+    });
+    var egoNodes = nodes.filter(function (n) { return nbrs.has(n.qid); });
+    if (egoNodes.length > cap) {
+      egoNodes.sort(function (a, b) {
+        if (a.qid === opts.selected) return -1;
+        if (b.qid === opts.selected) return 1;
+        return (b.degree - a.degree) || (a.qid < b.qid ? -1 : 1);
+      });
+      egoNodes = egoNodes.slice(0, cap);
+      nbrs = new Set(egoNodes.map(function (n) { return n.qid; }));
+    }
+    var egoEdges = edges.filter(function (e) { return nbrs.has(e.s) && nbrs.has(e.t); });
+    return {nodes: egoNodes, edges: egoEdges, guard: {mode: 'ego', total: total, shown: egoNodes.length, center: opts.selected}};
+  }
+  var bb = selectBackbone(nodes, edges, {cap: cap, selected: opts.selected});
+  return {nodes: bb.nodes, edges: bb.edges, guard: {mode: 'backbone', total: total, shown: bb.nodes.length}};
 }
 
 function mountGraph(el, ctx) {
@@ -132,7 +221,7 @@ function mountGraph(el, ctx) {
   var searchHits = [], searchIdx = -1;
   var nodeEls = [], edgeEls = [], simNodes = [], indexOf = new Map();
   var autoFitPending = true;
-  var notice = null;
+  var showAllOverride = false;
   var mid = 'g-arrow-' + (++markerSeq);
 
   Object.keys(stored.pos || {}).forEach(function (q) { var p = stored.pos[q]; pos.set(q, {x: p[0], y: p[1]}); });
@@ -150,6 +239,7 @@ function mountGraph(el, ctx) {
   d.add(svg, defs, gEdges, gLabels, gNodes, rubber);
 
   var badge = h('span', {'class': 'gbadge mut', 'aria-live': 'polite'});
+  var guardEl = h('span', {'class': 'gguard', hidden: true, 'aria-live': 'polite'});
   var status = h('span', {'class': 'gstatus mut'});
   var drawer = h('aside', {'class': 'gdrawer', 'aria-label': 'Selected entity', hidden: true});
   var empty = h('div', {'class': 'gempty mut', hidden: true});
@@ -178,7 +268,10 @@ function mountGraph(el, ctx) {
 
   function computeVisible() {
     var kindsOff = filters.kinds, predsOff = filters.preds;
-    var nodeOk = function (n) { return !kindsOff[n.kind] && (filters.imported || !n.imported); };
+    var typeFilter = filters.type || '';
+    var nodeOk = function (n) {
+      return !kindsOff[n.kind] && (filters.imported || !n.imported) && (!typeFilter || (n.e && n.e.type === typeFilter));
+    };
     var edges = U.edges.filter(function (e) {
       if (predsOff[e.pred]) return false;
       if (filters.edgeKinds[e.relKind]) return false;
@@ -194,7 +287,7 @@ function mountGraph(el, ctx) {
       if (!filters.unlinked && !linked.has(n.qid) && n.qid !== selected) return;
       nodes.push(n);
     });
-    var faded = null, egoCenter = null;
+    var faded = null, egoCenter = null, guard = null;
     if (filters.ego !== 'all') {
       egoCenter = center();
       var hops = Number(filters.ego) || 1;
@@ -215,10 +308,27 @@ function mountGraph(el, ctx) {
       } else {
         faded = ego;
       }
+    } else if (!showAllOverride && !typeFilter && nodes.length > LARGE_GRAPH_THRESHOLD) {
+      var qText = search.value.trim();
+      if (qText && searchHits.length > 0 && searchHits.length <= LARGE_GRAPH_THRESHOLD) {
+        var hitSet = new Set(searchHits);
+        var fullCount = nodes.length;
+        nodes = nodes.filter(function (n) { return hitSet.has(n.qid); });
+        edges = edges.filter(function (e) { return hitSet.has(e.s) && hitSet.has(e.t); });
+        guard = {mode: 'search', total: fullCount, shown: nodes.length};
+      } else {
+        var guarded = applyLargeGraphGuard(nodes, edges, {
+          showAllOverride: showAllOverride, typeFilter: typeFilter, ego: filters.ego,
+          searchActive: false, selected: selected
+        });
+        nodes = guarded.nodes;
+        edges = guarded.edges;
+        guard = guarded.guard;
+      }
     }
     var shown = new Set(nodes.map(function (n) { return n.qid; }));
     edges = edges.filter(function (e) { return shown.has(e.s) && shown.has(e.t); });
-    return {nodes: nodes, edges: edges, faded: faded, egoCenter: egoCenter};
+    return {nodes: nodes, edges: edges, faded: faded, egoCenter: egoCenter, guard: guard};
   }
 
   function radiusOf(n) { return Math.min(18, 6 + Math.sqrt(n.degree) * 1.6); }
@@ -487,6 +597,38 @@ function mountGraph(el, ctx) {
     var st = U ? U.stats : null;
     d.replace(badge, vn + ' / ' + totalNodes + ' nodes · ' + ve + ' / ' + totalEdges + ' edges' + (pins.size ? ' · ' + pins.size + ' pinned' : '') +
       (st && st.collapsed ? ' · ' + st.collapsed + ' relators collapsed' + (st.suppressed ? ', ' + st.suppressed + ' redundant hidden' : '') : ''));
+    renderGuard();
+  }
+
+  function renderGuard() {
+    if (vis && vis.guard) {
+      var g = vis.guard;
+      var msg = g.mode === 'ego'
+        ? 'Auto-focus: ' + g.shown + ' / ' + g.total.toLocaleString() + ' (1-hop around ' + R.clip(m.label(g.center), 22) + ')'
+        : g.mode === 'search'
+          ? 'Search view: ' + g.shown + ' / ' + g.total.toLocaleString() + ' matches'
+          : 'Auto-focus: ' + g.shown + ' / ' + g.total.toLocaleString() + ' structural hubs';
+      guardEl.hidden = false;
+      d.replace(guardEl,
+        h('span', {'class': 'pill gguard-pill'}, msg), ' ',
+        d.button('Show all ' + g.total.toLocaleString() + ' nodes', function () {
+          showAllOverride = true;
+          autoFitPending = true;
+          rebuild({alpha: 0.6});
+        }, {'class': 'act gguard-btn'}));
+    } else if (showAllOverride && vis && vis.nodes.length > LARGE_GRAPH_THRESHOLD) {
+      guardEl.hidden = false;
+      d.replace(guardEl,
+        h('span', {'class': 'pill gguard-pill'}, 'Showing all ' + vis.nodes.length.toLocaleString() + ' nodes'), ' ',
+        d.button('Auto-focus', function () {
+          showAllOverride = false;
+          autoFitPending = true;
+          rebuild({alpha: 0.6});
+        }, {'class': 'act gguard-btn'}));
+    } else {
+      guardEl.hidden = true;
+      d.clear(guardEl);
+    }
   }
 
   function setStatus(s) { d.replace(status, s || ''); }
@@ -512,11 +654,12 @@ function mountGraph(el, ctx) {
     var prev = selected;
     selected = q;
     selectedEdge = null;
-    var needsRebuild = filters.ego !== 'all' && prev !== q;
-    if (!indexOf.has(q) && (filters.kinds[U.nodes.get(q).kind] || (!filters.imported && U.nodes.get(q).imported))) {
-      filters.kinds[U.nodes.get(q).kind] = false;
-      filters.imported = true;
-      needsRebuild = true;
+    var needsRebuild = (filters.ego !== 'all' || (vis && vis.guard)) && prev !== q;
+    var node = U.nodes.get(q);
+    if (!indexOf.has(q)) {
+      if (filters.kinds[node.kind]) { filters.kinds[node.kind] = false; needsRebuild = true; }
+      if (!filters.imported && node.imported) { filters.imported = true; needsRebuild = true; }
+      if (filters.type && (!node.e || node.e.type !== filters.type)) { filters.type = ''; needsRebuild = true; }
     }
     if (needsRebuild || !indexOf.has(q)) rebuild({alpha: 0.5});
     else { applyClasses(); renderPills(); }
@@ -529,7 +672,7 @@ function mountGraph(el, ctx) {
     selected = null;
     selectedEdge = null;
     drawer.hidden = true;
-    if (filters.ego !== 'all') rebuild({alpha: 0.4});
+    if (filters.ego !== 'all' || (vis && vis.guard)) rebuild({alpha: 0.4});
     else { applyClasses(); renderPills(); }
   }
 
@@ -583,6 +726,7 @@ function mountGraph(el, ctx) {
 
   function egoAt(q) {
     selected = q;
+    filters.type = '';
     filters.ego = filters.ego === 'all' ? '1' : filters.ego;
     saveFilters();
     rebuild({alpha: 0.5});
@@ -688,7 +832,13 @@ function mountGraph(el, ctx) {
       var la = U.nodes.get(a).label.toLowerCase(), lb = U.nodes.get(b).label.toLowerCase();
       return (la === v ? 0 : 1) - (lb === v ? 0 : 1) || U.nodes.get(b).degree - U.nodes.get(a).degree;
     });
-    applyClasses();
+    if (!showAllOverride && !filters.type && filters.ego === 'all' && U.nodes.size > LARGE_GRAPH_THRESHOLD &&
+        ((v && searchHits.length > 0 && searchHits.length <= LARGE_GRAPH_THRESHOLD) || (vis && vis.guard && vis.guard.mode === 'search'))) {
+      autoFitPending = true;
+      rebuild({alpha: 0.5});
+    } else {
+      applyClasses();
+    }
     setStatus(v ? searchHits.length + ' match(es); Enter jumps' : '');
   }, 150);
   search.addEventListener('input', runSearch);
@@ -745,6 +895,11 @@ function mountGraph(el, ctx) {
   }, {title: 'Stop the simulation and keep positions for this cluster'});
   var connectBtn = d.button('Connect edge', function () { if (connectMode) cancelConnect(); else startConnect(null); },
     {title: 'Tell a relation between two entities (or Shift+drag between nodes)'});
+  var typeSel = h('select', {'aria-label': 'Schema type filter', onchange: function (ev) {
+    filters.type = ev.target.value;
+    autoFitPending = true;
+    rebuild({alpha: 0.6});
+  }});
   var egoSel = d.select([['all', 'All'], ['1', '1-hop'], ['2', '2-hop']], filters.ego, {'aria-label': 'Ego mode',
     onchange: function (ev) { filters.ego = ev.target.value; saveFilters(); rebuild({alpha: 0.5}); }});
   var labelSel = d.select([['auto', 'auto'], ['all', 'all'], ['hubs', 'hubs'], ['none', 'none']], filters.labels, {'aria-label': 'Label density',
@@ -753,7 +908,7 @@ function mountGraph(el, ctx) {
     {'aria-label': 'Edge label mode', title: 'auto: verb pills on every edge up to ' + EDGE_PILLS_AUTO + ' visible edges, otherwise on the hovered or selected node\'s edges',
       onchange: function (ev) { filters.edgeLabels = ev.target.value; saveFilters(); applyClasses(); renderPills(); }});
   var topBar = h('div', {'class': 'bar grow'},
-    search, d.field('Ego', egoSel), d.field('Labels', labelSel), d.field('Edges', edgeLabelSel),
+    search, d.field('Type', typeSel), d.field('Ego', egoSel), d.field('Labels', labelSel), d.field('Edges', edgeLabelSel),
     d.button('\u2212', function () { pz.zoom(1.25); }, {'aria-label': 'Zoom out'}),
     d.button('+', function () { pz.zoom(0.8); }, {'aria-label': 'Zoom in'}),
     d.button('Fit', function () { fitView(true); }),
@@ -764,9 +919,20 @@ function mountGraph(el, ctx) {
     freezeBtn, connectBtn,
     d.button('PNG', function () { L.exportPng(svg, m.id + '-graph.png', 2).catch(function (e) { Cart.toast('Export failed', d.fail(e), 'bad'); }); }),
     d.button('SVG', function () { L.exportSvg(svg, m.id + '-graph.svg'); }),
-    badge, status);
+    badge, guardEl, status);
   var filterBar = h('div', {'class': 'bar gfilters'});
   d.add(controls, topBar, filterBar);
+
+  function syncTypeSelect() {
+    var types = typeCounts(U.nodes);
+    if (filters.type && !types.some(function (t) { return t.type === filters.type; })) filters.type = '';
+    d.clear(typeSel);
+    d.add(typeSel, h('option', {value: '', selected: !filters.type}, 'all types'));
+    types.forEach(function (t) {
+      d.add(typeSel, h('option', {value: t.type, selected: filters.type === t.type}, t.type + ' (' + t.count + ')'));
+    });
+    typeSel.disabled = !types.length;
+  }
 
   function syncButtons() {
     d.replace(freezeBtn, frozen ? 'Unfreeze' : 'Freeze');
@@ -776,6 +942,7 @@ function mountGraph(el, ctx) {
     egoSel.value = filters.ego;
     labelSel.value = filters.labels;
     edgeLabelSel.value = filters.edgeLabels || 'auto';
+    if (U) syncTypeSelect();
   }
 
   function legendBar() {
@@ -812,8 +979,7 @@ function mountGraph(el, ctx) {
       predicateMenu(),
       anyImported ? check('imported', filters.imported, function (v) { filters.imported = v; saveFilters(); rebuild(); }) : null,
       check('retracted', filters.retracted, function (v) { filters.retracted = v; saveFilters(); rebuild(); }, 'Show retracted and superseded edges ghosted'),
-      check('unlinked', filters.unlinked, function (v) { filters.unlinked = v; saveFilters(); rebuild(); }, 'Show entities with no visible edges'),
-      notice);
+      check('unlinked', filters.unlinked, function (v) { filters.unlinked = v; saveFilters(); rebuild(); }, 'Show entities with no visible edges'));
   }
 
   var drag = null;
@@ -884,10 +1050,6 @@ function mountGraph(el, ctx) {
 
   function start() {
     U = universe(m, ctx.cluster, filters.collapse !== false);
-    if (U.nodes.size > EGO_DEFAULT_ABOVE && filters.ego === 'all') {
-      filters.ego = '2';
-      notice = h('span', {'class': 'gnotice'}, U.nodes.size + ' entities: ego mode is on by default; choose Ego: All to see everything.');
-    }
     if (ctx.focus && Cart.presentation.isa(ctx.focus.type, 'entity') && U.nodes.has(ctx.focus.obj)) selected = ctx.focus.obj;
     rebuild();
     if (selected) { renderDrawer(); centerOn(selected, false); }
@@ -926,6 +1088,15 @@ function mountGraph(el, ctx) {
     }
   };
 }
+
+L.graph = {
+  LARGE_GRAPH_THRESHOLD: LARGE_GRAPH_THRESHOLD,
+  BACKBONE_CAP: BACKBONE_CAP,
+  BULK_TYPE_THRESHOLD: BULK_TYPE_THRESHOLD,
+  typeCounts: typeCounts,
+  selectBackbone: selectBackbone,
+  applyLargeGraphGuard: applyLargeGraphGuard
+};
 
 L.registerView({
   id: VIEW, label: 'Graph', group: 'explore', order: 80, needs: ['jsonl'],

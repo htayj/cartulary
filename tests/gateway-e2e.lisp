@@ -597,3 +597,48 @@
   (if (equal "postgres" (uiop:getenv "BACKEND"))
       (run-multi-replica-postgres)
       (fiveam:skip "Set BACKEND=postgres with scripts/services.sh up to run the live multi-replica check.")))
+
+(fiveam:test streaming-export-and-justifications-query-param
+  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
+         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+    (unwind-protect
+         (let* ((server (gw:start-server :port 0 :context kb :backend backend))
+                (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
+           (unwind-protect
+                (progn
+                  (wire-request "/api/tools/create_cluster?mode=general"
+                                :body (j "{'id':'stream-lab','description':'Términal ◆ streaming','layer_kind':'general'}")
+                                :headers '(("X-Cartulary-Agent" . "tester")))
+                  (wire-request "/api/tools/tell?mode=general"
+                                :body (j "{'cluster':'stream-lab','source_ref':'doc:1',
+                                           'entities':[{'slug':'term','canonical_name':'Términal ◆'}],
+                                           'facts':[{'subject':'term','predicate':'note','object':{'literal':'café ◆'}}]}")
+                                :headers '(("X-Cartulary-Agent" . "tester")))
+                  (let* ((full (wire-request "/api/clusters/stream-lab/export?format=jsonl"
+                                             :method :get :type "application/x-ndjson"))
+                         (trimmed (wire-request "/api/clusters/stream-lab/export?format=jsonl&justifications=false"
+                                                :method :get :type "application/x-ndjson"))
+                         (full-snap (jsonl->snapshot full))
+                         (trimmed-snap (jsonl->snapshot trimmed)))
+                    (fiveam:is (= 1 (length (snapshot-justifications full-snap))))
+                    (fiveam:is (null (snapshot-justifications trimmed-snap)))
+                    (fiveam:is (= 1 (length (snapshot-facts trimmed-snap))))
+                    (fiveam:is (string= "Términal ◆" (entity-canonical-name (first (snapshot-entities trimmed-snap)))))
+                    (fiveam:is (string= "café ◆" (object-literal-value (fact-object (first (snapshot-facts trimmed-snap))))))
+                    (fiveam:is (string= trimmed
+                                        (wire-request "/api/clusters/stream-lab/export?format=jsonl&justifications=0"
+                                                      :method :get :type "application/x-ndjson")))
+                    (fiveam:is (string= trimmed
+                                        (wire-request "/api/clusters/stream-lab/export?format=jsonl&justifications=no"
+                                                      :method :get :type "application/x-ndjson"))))
+                  ;; Missing cluster must return 404 JSON error before streaming headers.
+                  (let ((missing (wire-request "/api/clusters/does-not-exist/export?format=jsonl"
+                                               :method :get :status 404)))
+                    (fiveam:is (equal "cluster-not-found" (wire-path missing "error" "condition"))))
+                  ;; Unbounded ask streams records cleanly with UTF-8 intact.
+                  (let ((asked (wire-request "/api/tools/ask?mode=general"
+                                             :body (j "{'cluster':'stream-lab','pattern':{}}"))))
+                    (fiveam:is (= 1 (gethash "total" asked)))
+                    (fiveam:is (equal "café ◆" (wire-path asked "facts" 0 "object" "literal")))))
+             (gw:stop-server server)))
+      (backend-close backend))))

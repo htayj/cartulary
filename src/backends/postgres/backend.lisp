@@ -87,12 +87,13 @@ and explicit initargs override the connection settings."
     (query-records 'cluster "WHERE $1::text IS NULL OR layer_kind = $1 ORDER BY id"
                    (if layer (vocab-string (check-vocab 'layer-kind layer)) :null))))
 
-(defmethod load-cluster-snapshot ((backend postgres-backend) cluster-id)
+(defmethod load-cluster-snapshot ((backend postgres-backend) cluster-id &key (include-justifications t))
   (with-backend (backend)
     (pg:with-transaction (:repeatable-read-ro)
       (let* ((cluster (or (first (read-cluster-rows 'cluster cluster-id))
                           (error 'cluster-not-found :id cluster-id)))
-             (skip (when (typep cluster 'general-cluster) (empty-layer-tables cluster-id))))
+             (skip (append (unless include-justifications '(justification))
+                           (when (typep cluster 'general-cluster) (empty-layer-tables cluster-id)))))
         (apply #'make-cluster-snapshot :cluster cluster
                (loop for (class . slot) in +snapshot-record-slots+
                      unless (member class skip)

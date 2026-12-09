@@ -65,12 +65,16 @@ function parseJsonl(text) {
 }
 
 function exportJsonl(clusterId) {
-  return api(exportUrl(clusterId, 'jsonl'), {raw: true}).then(parseJsonl);
+  return api('/api/clusters/' + encodeURIComponent(clusterId) + '/export?format=jsonl&justifications=false', {raw: true}).then(parseJsonl);
+}
+
+function exportFullJsonl(clusterId) {
+  return api('/api/clusters/' + encodeURIComponent(clusterId) + '/export?format=jsonl&justifications=true', {raw: true}).then(parseJsonl);
 }
 
 function modeFor(info) { return MODE_FOR[info && info.layer_kind] || 'general'; }
 
 Cart.api = {
-  api: api, tool: tool, exportJsonl: exportJsonl, exportUrl: exportUrl, parseJsonl: parseJsonl,
+  api: api, tool: tool, exportJsonl: exportJsonl, exportFullJsonl: exportFullJsonl, exportUrl: exportUrl, parseJsonl: parseJsonl,
   agent: agent, setAgent: setAgent, hasAgent: hasAgent, modeFor: modeFor, MODE_FOR: MODE_FOR
 };

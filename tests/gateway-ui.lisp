@@ -125,7 +125,8 @@
       (fiveam:is (member (format nil "ui/views/~A/view.js" view) paths :test #'string=) "bundle has view ~A" view))
     (dolist (view '("compass" "containment"))
       (fiveam:is (member (format nil "ui/views/~A/view.css" view) paths :test #'string=) "bundle has ~A styles" view))
-    (dolist (lib '("ui/lib/layout/force.js" "ui/lib/layout/layered.js" "ui/lib/layout/jtms-sim.js"
+    (dolist (lib '("ui/lib/layout/attrs.js" "ui/lib/layout/attrs.css"
+                   "ui/lib/layout/force.js" "ui/lib/layout/layered.js" "ui/lib/layout/jtms-sim.js"
                    "ui/lib/layout/relations.js" "ui/lib/layout/relations.css"
                    "ui/lib/forms/schema-slots.js" "ui/lib/forms/widgets.js" "ui/lib/forms/forms.css"))
       (fiveam:is (member lib paths :test #'string=) "bundle has lib ~A" lib)))
@@ -367,3 +368,284 @@ console.log(JSON.stringify({
           (fiveam:is (equalp #(#("sheet -has subtype-> pane" "pane -belongs to (N:1)-> application-frame"))
                              (gethash "paths" result))
                      "findPaths returns directed labelled hops: ~A" (json-string (gethash "paths" result)))))))
+
+(defparameter *ui-store-scale-harness* "
+const fs = require('fs'), vm = require('vm');
+const [dir] = process.argv.slice(1);
+globalThis.window = globalThis;
+const calls = [];
+let resolveExport = null, resolveGaps = null, resolveFull = null;
+const jsonlBase = [
+  JSON.stringify({record: 'cluster', id: 'nh', version: 3, imports: []}),
+  JSON.stringify({record: 'entity', qid: 'nh#excalibur', slug: 'excalibur', canonical_name: 'Excalibur', meta_kind: 'concept', type: 'artifact', is_stub: false}),
+  JSON.stringify({record: 'fact', id: 'f1', subject: 'nh#excalibur', predicate: 'weight', status: 'active', object: {literal: 40}})
+].join('\\n');
+const jsonlFull = jsonlBase + '\\n' + JSON.stringify({record: 'justification', id: 'j1', fact_id: 'f1', support: 'premise', antecedents: []});
+globalThis.fetch = function (url) {
+  calls.push(url);
+  const mkResp = (body) => ({ok: true, status: 200, text: () => Promise.resolve(body)});
+  if (url.includes('list_clusters')) {
+    return Promise.resolve(mkResp(JSON.stringify({clusters: [{id: 'nh', layer_kind: 'general', version: 3, imports: []}]})));
+  }
+  if (url.includes('justifications=false')) {
+    return new Promise((res) => { resolveExport = () => res(mkResp(jsonlBase)); });
+  }
+  if (url.includes('justifications=true')) {
+    return new Promise((res) => { resolveFull = () => res(mkResp(jsonlFull)); });
+  }
+  if (url.includes('get_gaps')) {
+    return new Promise((res) => { resolveGaps = () => res(mkResp(JSON.stringify({findings: [{kind: 'sample-gap', severity: 'advisory', subjects: ['nh#excalibur']}]}))); });
+  }
+  throw new Error('Unexpected fetch: ' + url);
+};
+for (const f of ['core/00-dom.js', 'core/10-api.js', 'core/20-store.js']) {
+  vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
+}
+(async () => {
+  const notifications = [];
+  Cart.store.subscribe((id, detail) => notifications.push({id, kind: detail && detail.kind, count: detail && detail.model ? detail.model.findings.length : null}));
+  const exportUrlPlain = Cart.api.exportUrl('nh', 'jsonl');
+  const loadP = Cart.store.cluster('nh');
+  await new Promise(r => setImmediate(r));
+  const gapsCalledBeforeExportResolved = calls.some(u => u.includes('get_gaps'));
+  const exportUrlCalled = calls.find(u => u.includes('/export?'));
+  resolveExport();
+  const model = await loadP;
+  const findingsBeforeGaps = model.findings.length;
+  const peekedMatches = Cart.store.peek('nh') === model;
+  await new Promise(r => setImmediate(r));
+  const gapsCalledAfterExportResolved = calls.some(u => u.includes('get_gaps'));
+  resolveGaps();
+  const waitedFindings = await Cart.store.findings('nh');
+  const findingsAfterGaps = model.findings.length;
+  const subjectFindings = (model.findingsBySubject.get('nh#excalibur') || []).length;
+  const justsBefore = model.justificationsLoaded;
+  const justP = Cart.store.loadJustifications('nh');
+  await new Promise(r => setImmediate(r));
+  const fullUrlCalled = calls.find(u => u.includes('justifications=true'));
+  resolveFull();
+  await justP;
+  console.log(JSON.stringify({
+    exportUrlPlain,
+    exportUrlCalled,
+    fullUrlCalled,
+    gapsCalledBeforeExportResolved,
+    gapsCalledAfterExportResolved,
+    findingsBeforeGaps,
+    findingsAfterGaps,
+    waitedFindingsLen: waitedFindings.length,
+    subjectFindings,
+    peekedMatches,
+    notifications,
+    justsBefore,
+    justsAfter: model.justificationsLoaded,
+    justCount: (model.justsByFact.get('f1') || []).length
+  }));
+})().catch(e => { console.error(e); process.exit(1); });
+")
+
+(fiveam:test ui-store-sequential-load-and-lightweight-export
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; sequential store load not checked")
+      (let* ((root (namestring (ui-source-root)))
+             (res (parse-json (uiop:run-program (list "node" "-e" *ui-store-scale-harness* root)
+                                                :output :string :error-output :string))))
+        (fiveam:is (equal "/api/clusters/nh/export?format=jsonl" (gethash "exportUrlPlain" res)))
+        (fiveam:is (equal "/api/clusters/nh/export?format=jsonl&justifications=false" (gethash "exportUrlCalled" res)))
+        (fiveam:is (equal "/api/clusters/nh/export?format=jsonl&justifications=true" (gethash "fullUrlCalled" res)))
+        (fiveam:is (null (gethash "gapsCalledBeforeExportResolved" res)) "get_gaps must not run concurrently with exportJsonl")
+        (fiveam:is-true (gethash "gapsCalledAfterExportResolved" res) "get_gaps runs sequentially after exportJsonl")
+        (fiveam:is (= 0 (gethash "findingsBeforeGaps" res)) "Model resolves immediately before findings arrive")
+        (fiveam:is-true (gethash "peekedMatches" res) "Model is cached immediately on exportJsonl resolve")
+        (fiveam:is (= 1 (gethash "findingsAfterGaps" res)))
+        (fiveam:is (= 1 (gethash "waitedFindingsLen" res)))
+        (fiveam:is (= 1 (gethash "subjectFindings" res)))
+        (let ((notes (coerce (gethash "notifications" res) 'list)))
+          (fiveam:is (= 1 (length notes)))
+          (fiveam:is (equal "nh" (gethash "id" (first notes))))
+          (fiveam:is (equal "findings" (gethash "kind" (first notes))))
+          (fiveam:is (= 1 (gethash "count" (first notes)))))
+        (fiveam:is (null (gethash "justsBefore" res)))
+        (fiveam:is-true (gethash "justsAfter" res))
+        (fiveam:is (= 1 (gethash "justCount" res))))))
+
+(defparameter *ui-scale-views-harness* "
+const fs = require('fs'), vm = require('vm');
+const [dir] = process.argv.slice(1);
+globalThis.window = globalThis;
+globalThis.Cart = {registerView: () => {}};
+for (const f of [
+  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js',
+  'lib/layout/attrs.js', 'lib/layout/common.js', 'lib/layout/relations.js',
+  'views/containment/view.js', 'views/graph/view.js', 'views/compass/view.js'
+]) {
+  vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
+}
+const C = 'nh';
+let fid = 0;
+const ent = (slug, type, meta) => ({qid: C + '#' + slug, slug, canonical_name: slug.replace(/-/g, ' '), meta_kind: meta || 'concept', type, is_stub: false});
+const fact = (s, p, o) => ({id: 'f' + (++fid), subject: C + '#' + s, predicate: p, status: 'active',
+  object: typeof o === 'string' && o.startsWith('#') ? {entity: C + o} : {literal: o}});
+
+// 1. Containment: large cluster (>40 unnested + 1 nested hierarchy)
+const ctEnts = [ent('dungeon', 'dungeon-branch'), ent('mines', 'dungeon-branch'), ent('sokoban', 'dungeon-branch')];
+for (let i = 0; i < 20; i++) ctEnts.push(ent('mon-' + i, 'monster'));
+for (let i = 0; i < 25; i++) ctEnts.push(ent('item-' + i, 'item'));
+for (let i = 0; i < 10; i++) ctEnts.push(ent('role-' + i, 'role'));
+const ctFacts = [fact('dungeon', 'contains', '#mines'), fact('dungeon', 'contains', '#sokoban')];
+const ctModel = new Cart.store.Model({cluster: {id: C, version: 1}, records: {entity: ctEnts, fact: ctFacts}}, {layer_kind: 'general'});
+const ctProj = Cart.lib.layout.relations.project(ctModel);
+const ctAuto = Cart.lib.layout.containment.buildForest(ctModel, ctProj, 'contain', null);
+const ctShown = Cart.lib.layout.containment.buildForest(ctModel, ctProj, 'contain', true);
+const ctSmallEnts = [ent('dungeon', 'dungeon-branch'), ent('mines', 'dungeon-branch'), ent('a', 'role'), ent('b', 'item')];
+const ctSmallModel = new Cart.store.Model({cluster: {id: C, version: 1}, records: {entity: ctSmallEnts, fact: [fact('dungeon', 'contains', '#mines')]}}, {layer_kind: 'general'});
+const ctSmallAuto = Cart.lib.layout.containment.buildForest(ctSmallModel, Cart.lib.layout.relations.project(ctSmallModel), 'contain', null);
+
+// 2. Graph: typeCounts & large-graph guard (>250 nodes)
+const gNodes = [];
+const gEdges = [];
+for (let i = 0; i < 8; i++) gNodes.push({qid: C + '#branch-' + i, degree: 4, e: ent('branch-' + i, 'dungeon-branch')});
+for (let i = 0; i < 7; i++) gEdges.push({s: C + '#branch-' + i, t: C + '#branch-' + (i + 1)});
+for (let i = 0; i < 12; i++) {
+  gNodes.push({qid: C + '#role-' + i, degree: 2, e: ent('role-' + i, 'role')});
+  gEdges.push({s: C + '#role-' + i, t: C + '#branch-' + (i % 8)});
+}
+for (let i = 0; i < 180; i++) {
+  const deg = i < 2 ? 12 : 1;
+  gNodes.push({qid: C + '#mon-' + i, degree: deg, e: ent('mon-' + i, 'monster')});
+  if (i < 2) {
+    for (let k = 0; k < 5; k++) gEdges.push({s: C + '#mon-' + i, t: C + '#branch-' + k});
+  } else {
+    gEdges.push({s: C + '#mon-' + i, t: C + '#branch-0'});
+  }
+}
+for (let i = 0; i < 160; i++) gNodes.push({qid: C + '#item-' + i, degree: 0, e: ent('item-' + i, 'item')});
+const G = Cart.lib.layout.graph;
+const gTypes = G.typeCounts(gNodes);
+const gGuardBackbone = G.applyLargeGraphGuard(gNodes, gEdges, {});
+const gGuardEgo = G.applyLargeGraphGuard(gNodes, gEdges, {selected: C + '#branch-3'});
+const gGuardByType = G.applyLargeGraphGuard(gNodes, gEdges, {typeFilter: 'monster'});
+const gGuardOverride = G.applyLargeGraphGuard(gNodes, gEdges, {showAllOverride: true});
+
+// 3. Compass inverse-pair folding + Cart.attrs classification
+const cpEnts = [ent('stoning', 'condition'), ent('acid-blob', 'monster'), ent('cockatrice', 'monster'), ent('amulet-of-life-saving', 'item')];
+const cpFacts = [
+  fact('acid-blob', 'cures-condition', '#stoning'),
+  fact('stoning', 'cured-by', '#acid-blob'),
+  fact('cockatrice', 'causes-condition', '#stoning'),
+  fact('stoning', 'prevented-by', '#amulet-of-life-saving'),
+  fact('acid-blob', 'weight', 30),
+  fact('acid-blob', 'cost', 0),
+  fact('acid-blob', 'ac-base', 8),
+  fact('acid-blob', 'burns', false),
+  fact('acid-blob', 'rots', false),
+  fact('acid-blob', 'corrodes', true),
+  fact('acid-blob', 'rusts', 'false'),
+  fact('acid-blob', 'monster-flag', 'acid'),
+  fact('acid-blob', 'monster-flag', 'amorphous'),
+  fact('acid-blob', 'monster-flag', 'mindless'),
+  fact('acid-blob', 'monster-flag', 'unsolid'),
+  fact('acid-blob', 'anchored-in', 'nh:src/monst.c'),
+  fact('acid-blob', 'statement', 'Acid blobs are passive creatures whose corpse cures petrification when eaten.')
+];
+const cpModel = new Cart.store.Model({cluster: {id: C, version: 1}, records: {entity: cpEnts, fact: cpFacts}}, {layer_kind: 'general'});
+const cpProj = Cart.lib.layout.relations.project(cpModel);
+const cpFolded = Cart.lib.layout.compass.collectZones(cpModel, cpProj, C + '#stoning', {foldInverses: true});
+const cpUnfolded = Cart.lib.layout.compass.collectZones(cpModel, cpProj, C + '#stoning', {foldInverses: false});
+const foldedAcid = cpFolded.right.find(g => g.q === C + '#acid-blob');
+const classified = Cart.attrs.classify(Cart.attrs.literalFactsOf(cpModel, C + '#acid-blob'));
+
+console.log(JSON.stringify({
+  containment: {
+    autoShowLoose: ctAuto.showLoose,
+    autoLooseCount: ctAuto.looseCount,
+    autoRootIds: ctAuto.roots.map(r => r.id),
+    shownLabels: ctShown.roots.filter(r => r.synthetic).map(r => r.label).sort(),
+    smallAutoShowLoose: ctSmallAuto.showLoose,
+    autoHideZeroNested: Cart.lib.layout.containment.shouldAutoHideUnnested(50, 0)
+  },
+  graph: {
+    types: gTypes,
+    backboneMode: gGuardBackbone.guard && gGuardBackbone.guard.mode,
+    backboneTotal: gGuardBackbone.guard && gGuardBackbone.guard.total,
+    backboneCount: gGuardBackbone.nodes.length,
+    backboneHasAllBranches: gGuardBackbone.nodes.filter(n => n.e.type === 'dungeon-branch').length,
+    backboneHasAllRoles: gGuardBackbone.nodes.filter(n => n.e.type === 'role').length,
+    backboneHasHubMonsters: gGuardBackbone.nodes.filter(n => n.qid === C + '#mon-0' || n.qid === C + '#mon-1').length,
+    egoMode: gGuardEgo.guard && gGuardEgo.guard.mode,
+    egoCenter: gGuardEgo.guard && gGuardEgo.guard.center,
+    egoHasBranch3: gGuardEgo.nodes.some(n => n.qid === C + '#branch-3'),
+    egoUnderCap: gGuardEgo.nodes.length < 30,
+    byTypeGuarded: !!gGuardByType.guard,
+    overrideGuarded: !!gGuardOverride.guard
+  },
+  compass: {
+    foldedCount: cpFolded.foldedCount,
+    foldedLeft: cpFolded.left.map(g => g.q.split('#')[1]).sort(),
+    foldedRight: cpFolded.right.map(g => g.q.split('#')[1]).sort(),
+    acidBidir: !!(foldedAcid && foldedAcid.bidirectional),
+    acidPill: foldedAcid ? Cart.lib.layout.compass.pillLabel(foldedAcid) : null,
+    unfoldedLeft: cpUnfolded.left.map(g => g.q.split('#')[1]).sort(),
+    unfoldedRight: cpUnfolded.right.map(g => g.q.split('#')[1]).sort()
+  },
+  attrs: {
+    scalars: classified.scalars.map(x => x.predicate),
+    bools: classified.bools.map(x => [x.predicate, x.value]),
+    tags: classified.tags.map(x => [x.predicate, x.facts.length]),
+    prose: classified.prose.map(x => x.predicate),
+    compactCount: classified.compactCount
+  }
+}));
+")
+
+(fiveam:test ui-scale-views-containment-graph-compass-and-attrs
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; UI scale helpers not checked")
+      (let* ((root (namestring (ui-source-root)))
+             (res (parse-json (uiop:run-program (list "node" "-e" *ui-scale-views-harness* root)
+                                                :output :string :error-output :string)))
+             (ct (gethash "containment" res))
+             (gr (gethash "graph" res))
+             (cp (gethash "compass" res))
+             (at (gethash "attrs" res)))
+        ;; Containment
+        (fiveam:is (null (gethash "autoShowLoose" ct)) "unnested defaults OFF when >40 unnested and >=1 nested hierarchy")
+        (fiveam:is (= 55 (gethash "autoLooseCount" ct)))
+        (fiveam:is (equal '("nh#dungeon") (coerce (gethash "autoRootIds" ct) 'list)))
+        (fiveam:is (equal '("Unnested item" "Unnested monster" "Unnested role")
+                          (coerce (gethash "shownLabels" ct) 'list))
+                   "unnested entities on large clusters group by entity.type")
+        (fiveam:is-true (gethash "smallAutoShowLoose" ct) "small clusters keep unnested ON by default")
+        (fiveam:is (null (gethash "autoHideZeroNested" ct)) "zero nested hierarchies does not auto-hide unnested")
+        ;; Graph
+        (let ((types (coerce (gethash "types" gr) 'list)))
+          (fiveam:is (equal '("dungeon-branch" "role" "item" "monster")
+                            (mapcar (lambda (x) (gethash "type" x)) types)))
+          (fiveam:is (equal '(8 12 160 180)
+                            (mapcar (lambda (x) (gethash "count" x)) types))))
+        (fiveam:is (equal "backbone" (gethash "backboneMode" gr)))
+        (fiveam:is (= 360 (gethash "backboneTotal" gr)))
+        (fiveam:is (<= (gethash "backboneCount" gr) 120))
+        (fiveam:is (= 8 (gethash "backboneHasAllBranches" gr)))
+        (fiveam:is (= 12 (gethash "backboneHasAllRoles" gr)))
+        (fiveam:is (= 2 (gethash "backboneHasHubMonsters" gr)))
+        (fiveam:is (equal "ego" (gethash "egoMode" gr)))
+        (fiveam:is (equal "nh#branch-3" (gethash "egoCenter" gr)))
+        (fiveam:is-true (gethash "egoHasBranch3" gr))
+        (fiveam:is-true (gethash "egoUnderCap" gr))
+        (fiveam:is (null (gethash "byTypeGuarded" gr)))
+        (fiveam:is (null (gethash "overrideGuarded" gr)))
+        ;; Compass
+        (fiveam:is (= 1 (gethash "foldedCount" cp)))
+        (fiveam:is (equal '("cockatrice") (coerce (gethash "foldedLeft" cp) 'list)))
+        (fiveam:is (equal '("acid-blob" "amulet-of-life-saving") (coerce (gethash "foldedRight" cp) 'list)))
+        (fiveam:is-true (gethash "acidBidir" cp))
+        (fiveam:is (equal "cured by / cures condition" (gethash "acidPill" cp)))
+        (fiveam:is (equal '("acid-blob" "cockatrice") (coerce (gethash "unfoldedLeft" cp) 'list)))
+        (fiveam:is (equal '("acid-blob" "amulet-of-life-saving") (coerce (gethash "unfoldedRight" cp) 'list)))
+        ;; Attributes classifier (Compass / Inspector / Cards)
+        (fiveam:is (equal '("ac-base" "cost" "weight") (coerce (gethash "scalars" at) 'list)))
+        (fiveam:is (equalp #(#("burns" nil) #("corrodes" t) #("rots" nil) #("rusts" nil)) (gethash "bools" at)))
+        (fiveam:is (equalp #(#("monster-flag" 4)) (gethash "tags" at)))
+        (fiveam:is (equal '("statement") (coerce (gethash "prose" at) 'list)))
+        (fiveam:is (= 8 (gethash "compactCount" at))))))

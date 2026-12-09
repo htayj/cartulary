@@ -323,7 +323,8 @@ unless ALLOW-DRAFT-IMPORTS. → (:cluster cluster)."
     (list :events events
           :next-since (or (and events (event-created-at (car (last events)))) :null))))
 
-(defun export-cluster-text (kb cluster-id format)
+(defun export-cluster-text (kb cluster-id format &key (include-justifications t))
   (with-output-to-string (out)
     (export-cluster (kb-backend kb) (check-cluster-id cluster-id)
-                    (as-vocab 'export-format format "format") out)))
+                    (as-vocab 'export-format format "format") out
+                    :include-justifications include-justifications)))

@@ -16,6 +16,7 @@
 [data-view="cards"] .pline.missing .pres{font-style:italic;color:var(--mut)}
 [data-view="cards"] .pline.other{font-size:13px;color:var(--mut)}
 [data-view="cards"] .pline.links,[data-view="cards"] .pline.anchors{font-size:13px;font-family:var(--sans)}
+[data-view="cards"] .ecard-attrs{margin:4px 0}
 [data-view="cards"] .lit{font-style:italic}
 [data-view="cards"] .relprose{margin:4px 0;padding:3px 0 3px 8px;border-left:2px solid var(--line);font-size:13px}
 [data-view="cards"] .rp-gh{font-family:var(--sans);font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin-top:2px}

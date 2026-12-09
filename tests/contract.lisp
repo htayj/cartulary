@@ -46,13 +46,13 @@
     (backend-close (backend))
     (backend-reset (backend))
     (list-cluster-records (backend &key layer))
-    (load-cluster-snapshot (backend cluster-id))
+    (load-cluster-snapshot (backend cluster-id &key include-justifications))
     (commit-changeset (backend changeset))
     (ensure-competency-pack (backend pack))
     (list-events (backend &key since cluster-id limit))
     (store-entity-vectors (backend cluster-id model rows))
     (load-entity-vectors (backend cluster-id model))
-    (export-cluster (backend cluster-id format stream))
+    (export-cluster (backend cluster-id format stream &key include-justifications))
     (resolver-name (resolver))
     (index-cluster (resolver backend snapshot))
     (note-entities (resolver backend cluster-id entities))
@@ -306,6 +306,25 @@
                                                :key #'fact-predicate :test #'string=)))))
     (signals-validation ("surprise")
       (jsonl->snapshot (substitute #\" #\' (format nil "{'record':'cluster','id':'x','layer_kind':'general','gate_status':'draft','version':1}~%{'record':'entity','qid':'x#a','cluster':'x','slug':'a','meta_kind':'general','surprise':1}~%"))))))
+
+(fiveam:test snapshot-jsonl-without-justifications-and-record-json-parity
+  (let* ((snap (sample-snapshot))
+         (full (snapshot->jsonl-string snap))
+         (trimmed (snapshot->jsonl-string snap :include-justifications nil))
+         (trimmed-lines (remove "" (uiop:split-string trimmed :separator '(#\Newline)) :test #'string=))
+         (reread (jsonl->snapshot trimmed)))
+    (fiveam:is (= 1 (length (snapshot-justifications snap))))
+    (fiveam:is (null (snapshot-justifications reread)))
+    (fiveam:is (= 13 (length trimmed-lines)))
+    (fiveam:is (not (member "justification"
+                            (mapcar (lambda (line) (gethash "record" (parse-json line))) trimmed-lines)
+                            :test #'string=)))
+    (fiveam:is (string= trimmed (with-output-to-string (out)
+                                  (write-snapshot :jsonl snap out :include-justifications nil))))
+    (fiveam:is (string= full (snapshot->jsonl-string snap :include-justifications t)))
+    (dolist (record (cons (snapshot-cluster snap) (snapshot-records snap)))
+      (fiveam:is (string= (json-string (wire-form record)) (json-string record))
+                 "Direct record streaming must match wire-form for ~A" (record-wire-name record)))))
 
 ;;; Conditions
 

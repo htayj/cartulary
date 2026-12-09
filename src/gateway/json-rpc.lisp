@@ -123,6 +123,18 @@
           (hunchentoot:log-message* :error "JSON-RPC handler failed: ~A" e)
           (reply "error" (json-object "code" -32603 "message" "Internal error") 500))))))
 
+(defun utf-8-flexi-stream (binary-stream)
+  (flexi-streams:make-flexi-stream
+   binary-stream
+   :external-format (flexi-streams:make-external-format :utf-8 :eol-style :lf)))
+
+(defun stream-json-response (value)
+  "Stream VALUE as compact canonical UTF-8 JSON directly to Hunchentoot's output stream."
+  (let ((stream (utf-8-flexi-stream (hunchentoot:send-headers))))
+    (write-json value stream)
+    (finish-output stream)
+    nil))
+
 (defun serve-rpc (dispatcher &key mcp-p)
   (handler-case
       (let ((request (read-json-body)))
@@ -134,7 +146,7 @@
                   (values (and responses (coerce responses 'vector)) (if responses 200 202)))
                 (dispatch-rpc request dispatcher mcp-p))
           (setf (hunchentoot:return-code*) status)
-          (if response (json-string response) "")))
+          (if response (stream-json-response response) "")))
     (rpc-fault (e)
       (setf (hunchentoot:return-code*) (fault-status e))
       (json-string (rpc-envelope 'null "error" (fault-object e))))))

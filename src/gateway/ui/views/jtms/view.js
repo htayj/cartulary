@@ -483,6 +483,22 @@ function mountJtms(el, ctx) {
       h('div', {'class': 'jstage'}, svg, empty),
       whatIf)));
 
+  var unmounted = false;
+
+  function ensureJustifications() {
+    if (!m.facts.size || m.justificationsLoaded || !S.loadJustifications) return;
+    setStatus('Loading justifications…');
+    S.loadJustifications(ctx.cluster).then(function (nm) {
+      if (unmounted || nm !== m) return;
+      prepare();
+      if (!rootId || !m.facts.has(rootId)) rootId = pickDefault();
+      renderList(); renderHead(); renderWhatIf();
+      relayout();
+    }, function (e) {
+      if (!unmounted) setStatus('Could not load justifications: ' + (e && e.message ? e.message : String(e)));
+    });
+  }
+
   function start() {
     prepare();
     renderBanner();
@@ -494,10 +510,11 @@ function mountJtms(el, ctx) {
     }
     var f = ctx.focus;
     if (f && f.type === 'fact' && m.facts.has(f.obj.id)) rootId = f.obj.id;
-    else if (f && Cart.presentation.isa(f.type, 'entity') && m.entity(f.obj)) { renderWhatIf(); focusEntity(f.obj); return; }
+    else if (f && Cart.presentation.isa(f.type, 'entity') && m.entity(f.obj)) { renderWhatIf(); focusEntity(f.obj); ensureJustifications(); return; }
     if (!rootId) rootId = pickDefault();
     renderList(); renderHead(); renderWhatIf();
     relayout();
+    ensureJustifications();
   }
   start();
 
@@ -520,8 +537,10 @@ function mountJtms(el, ctx) {
       if (rootId && !m.facts.has(rootId)) rootId = pickDefault();
       renderBanner(); renderList(); renderHead(); renderWhatIf();
       relayout();
+      ensureJustifications();
     },
     unmount: function () {
+      unmounted = true;
       if (job) job.cancel();
       pz.destroy();
       if (live.instance === api) live.instance = null;

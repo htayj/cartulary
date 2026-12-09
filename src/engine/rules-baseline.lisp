@@ -36,13 +36,25 @@
                                               (vocab-string (entity-meta-kind entity))
                                               'null))))))
 
+(alexandria:define-constant +taxonomy-parent-predicates+ '("supertype" "is-a")
+  :test #'equal
+  :documentation "Predicates linking a subtype to its taxonomy parent. A taxonomy root that
+children point to via one of these predicates is not flagged as missing it.")
+
+(defun expected-facet-satisfied-p (wm qid predicate)
+  (or (wm-facts-about wm qid predicate)
+      (and (member predicate +taxonomy-parent-predicates+ :test #'string=)
+           (some (lambda (fact) (string= (fact-predicate fact) predicate))
+                 (wm-facts-referencing wm qid)))))
+
 (define-finding-rule missing-expected-facets (wm)
   "Defined entities lacking live facts for predicates their type's schema-card closure expects."
   (loop for entity being the hash-values of (wm-entities wm)
         for type = (entity-type-slug entity)
         when (and type (not (entity-stub-p entity)))
           append (let* ((qid (entity-qid entity))
-                        (missing (remove-if (lambda (predicate) (wm-facts-about wm qid predicate))
+                        (missing (remove-if (lambda (predicate)
+                                              (expected-facet-satisfied-p wm qid predicate))
                                             (wm-expected-predicates wm type))))
                    (when missing
                      (list (make-finding* :missing-expected-facet (wm-cluster-id wm) (list qid)

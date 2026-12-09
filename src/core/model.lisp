@@ -19,14 +19,16 @@
   (name nil :type symbol)
   (wire-name "" :type string)
   (key-slots '() :type list)
-  (fields '() :type list))
+  (fields '() :type list)
+  (sorted-fields '() :type list))
 
 (defvar *record-specs* (make-hash-table :test 'eq))
 (defvar *record-specs-by-wire-name* (make-hash-table :test 'equal))
 
 (defun register-record-spec (class-name wire-name key-slots fields)
   (let ((spec (make-record-spec :name class-name :wire-name wire-name
-                                :key-slots key-slots :fields fields)))
+                                :key-slots key-slots :fields fields
+                                :sorted-fields (sort (copy-list fields) #'string< :key #'field-wire-key))))
     (setf (gethash class-name *record-specs*) spec
           (gethash wire-name *record-specs-by-wire-name*) spec)))
 

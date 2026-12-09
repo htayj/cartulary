@@ -16,7 +16,7 @@
 (defgeneric list-cluster-records (backend &key layer)
   (:documentation "→ list of CLUSTER, optionally restricted to LAYER (a layer-kind)."))
 
-(defgeneric load-cluster-snapshot (backend cluster-id)
+(defgeneric load-cluster-snapshot (backend cluster-id &key include-justifications)
   (:documentation "→ CLUSTER-SNAPSHOT, or signal CLUSTER-NOT-FOUND."))
 
 (defgeneric commit-changeset (backend changeset)
@@ -35,16 +35,19 @@
 (defgeneric load-entity-vectors (backend cluster-id model)
   (:documentation "→ (values qids matrix text-hashes): MATRIX is a row-major (simple-array single-float (*)) of n×dimension; TEXT-HASHES is a sequence of the stored text-hash strings, parallel to QIDS."))
 
-(defgeneric export-cluster (backend cluster-id format stream)
+(defgeneric export-cluster (backend cluster-id format stream &key include-justifications)
   (:documentation "Write cluster CLUSTER-ID to STREAM as FORMAT (:jsonl or :trig)."))
 
-(defgeneric write-snapshot (format snapshot stream)
+(defgeneric write-snapshot (format snapshot stream &key include-justifications)
   (:documentation "Serialize SNAPSHOT. Core provides :jsonl and :trig."))
 
-(defmethod export-cluster ((backend storage-backend) cluster-id format stream)
+(defmethod export-cluster ((backend storage-backend) cluster-id format stream
+                           &key (include-justifications t))
   (write-snapshot (check-vocab 'export-format format :field "format")
-                  (load-cluster-snapshot backend cluster-id)
-                  stream))
+                  (load-cluster-snapshot backend cluster-id
+                                         :include-justifications include-justifications)
+                  stream
+                  :include-justifications include-justifications))
 
 ;;; entity-resolver (ACTION_PLAN §2.2)
 

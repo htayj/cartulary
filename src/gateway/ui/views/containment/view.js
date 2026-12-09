@@ -5,10 +5,15 @@ var VIEW = 'containment';
 var HEAD_H = 24, PAD = 10, GAP = 10, TOP_GAP = 26;
 var LEAF_H = 40, LEAF_MINW = 112, LEAF_MAXW = 220, CHAR_W = 6.7;
 var FALLBACK_MIN_EDGES = 2, FALLBACK_MIN_SHARE = 0.05;
+var UNNESTED_AUTO_HIDE = 40;
 var ALL_ARROWS_MAX = 300, ALL_PILLS_MAX = 80;
 var MODES = [['contain', 'Containment & Ownership'], ['taxonomy', 'Taxonomy (is-a)'], ['type', 'By Type / Meta-kind']];
 var live = {instance: null};
 var markerSeq = 0;
+
+function shouldAutoHideUnnested(looseCount, nestedRoots) {
+  return looseCount > UNNESTED_AUTO_HIDE && nestedRoots >= 1;
+}
 
 function nestingEdges(proj, mode) {
   var kinds = mode === 'taxonomy' ? {taxonomy: 1} : {contains: 1, owns: 1};
@@ -47,7 +52,7 @@ function buildForest(m, proj, mode, showLoose) {
       });
       roots.push(g);
     });
-    return {roots: roots, nodes: nodes, used: used};
+    return {roots: roots, nodes: nodes, used: used, looseCount: 0, nestedRoots: roots.length, showLoose: true};
   }
   var edges = nestingEdges(proj, mode).slice().sort(function (a, b) {
     return (R.KIND_RANK[a.kind] - R.KIND_RANK[b.kind]) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -60,22 +65,44 @@ function buildForest(m, proj, mode, showLoose) {
     c.via = e;
     used.add(e.id);
   });
-  var loose = new Map();
+  var looseList = [];
   nodes.forEach(function (n) {
     if (n.parent) return;
     if (n.children.length) { roots.push(n); return; }
-    var mk = n.e.meta_kind || 'entity';
-    if (!loose.has(mk)) loose.set(mk, []);
-    loose.get(mk).push(n);
+    looseList.push(n);
   });
-  if (showLoose) {
-    Array.from(loose.keys()).sort().forEach(function (mk) {
-      var g = group('loose:' + mk, 'Unnested ' + mk, 'loose k-' + L.kindOf({meta_kind: mk}));
-      loose.get(mk).forEach(function (n) { n.parent = g; g.children.push(n); });
+  var nestedRoots = roots.length;
+  var looseCount = looseList.length;
+  var actualShowLoose = (showLoose === null || showLoose === undefined)
+    ? !shouldAutoHideUnnested(looseCount, nestedRoots)
+    : !!showLoose;
+  if (actualShowLoose && looseCount) {
+    var byType = looseCount > UNNESTED_AUTO_HIDE;
+    var loose = new Map();
+    looseList.forEach(function (n) {
+      var mk = n.e.meta_kind || 'entity';
+      var t = byType && n.e.type ? n.e.type : null;
+      var key = t ? ('type:' + t) : ('meta:' + mk);
+      var entry = loose.get(key);
+      if (!entry) {
+        loose.set(key, entry = {
+          id: 'loose:' + (t || mk),
+          label: 'Unnested ' + (t || mk),
+          kind: 'loose k-' + L.kindOf({meta_kind: mk}),
+          items: []
+        });
+      }
+      entry.items.push(n);
+    });
+    Array.from(loose.values()).sort(function (a, b) {
+      return a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
+    }).forEach(function (entry) {
+      var g = group(entry.id, entry.label, entry.kind);
+      entry.items.forEach(function (n) { n.parent = g; g.children.push(n); });
       roots.push(g);
     });
   }
-  return {roots: roots, nodes: nodes, used: used};
+  return {roots: roots, nodes: nodes, used: used, looseCount: looseCount, nestedRoots: nestedRoots, showLoose: actualShowLoose};
 }
 
 function countLeaves(n) {
@@ -141,7 +168,7 @@ function mountContainment(el, ctx) {
   var mid = 'ct-mk-' + (++markerSeq);
   var proj = R.project(m);
   var prefKey = L.storageKey(VIEW, ctx.cluster, 'prefs');
-  var prefs = Object.assign({mode: null, arrows: 'selected', loose: true}, d.storeJson(prefKey) || {});
+  var prefs = Object.assign({mode: null, arrows: 'selected', loose: null}, d.storeJson(prefKey) || {});
   var forest = null, selected = null, hovered = null, allCross = [], hits = [], hitIdx = -1, banner = null, lastBox = null;
   var boxEls = new Map();
 
@@ -151,7 +178,8 @@ function mountContainment(el, ctx) {
     var total = 0;
     m.entities.forEach(function (e) { if (!e.is_stub && !proj.hidden.has(e.qid)) total++; });
     var share = total ? inner.size / total : 0;
-    if (nest.length < FALLBACK_MIN_EDGES || share < FALLBACK_MIN_SHARE) {
+    var hasLargeHierarchy = total > UNNESTED_AUTO_HIDE && inner.size >= FALLBACK_MIN_EDGES;
+    if (nest.length < FALLBACK_MIN_EDGES || (share < FALLBACK_MIN_SHARE && !hasLargeHierarchy)) {
       banner = 'This cluster has ' + nest.length + ' containment/ownership edge' + (nest.length === 1 ? '' : 's') + ', nesting ' + inner.size +
         ' of ' + total + ' entities (' + Math.round(share * 100) + '%), so the boxes are grouped by type / meta-kind. ' +
         'Choose "Containment & Ownership" to nest them anyway.';
@@ -189,6 +217,7 @@ function mountContainment(el, ctx) {
   var arrowSel = d.select([['selected', 'Selected + hover'], ['all', 'All'], ['off', 'Off']], prefs.arrows, {'aria-label': 'Cross-cutting relations',
     onchange: function (ev) { prefs.arrows = ev.target.value; save(); drawArrows(); }});
   var looseCb = h('input', {type: 'checkbox', checked: prefs.loose !== false, onchange: function () { prefs.loose = looseCb.checked; save(); rebuild(true); }});
+  var looseLabel = h('span', {'class': 'ct-loose-lbl'}, ' unnested');
   var search = h('input', {type: 'search', size: 18, placeholder: 'filter / highlight…', 'aria-label': 'Filter boxes'});
   search.addEventListener('input', d.debounce(function () { runSearch(); }, 150));
   search.addEventListener('keydown', function (ev) {
@@ -201,7 +230,7 @@ function mountContainment(el, ctx) {
 
   var controls = h('div', {'class': 'bar ct-controls'},
     d.field('Group', modeSel), d.field('Relations', arrowSel),
-    h('label', {'class': 'field', title: 'Show entities that are not nested in any container'}, looseCb, ' unnested'),
+    h('label', {'class': 'field', title: 'Show entities that are not nested in any container'}, looseCb, looseLabel),
     search,
     d.button('−', function () { pz.zoom(1.25); }, {'aria-label': 'Zoom out'}),
     d.button('+', function () { pz.zoom(0.8); }, {'aria-label': 'Zoom in'}),
@@ -238,9 +267,23 @@ function mountContainment(el, ctx) {
     return g;
   }
 
+  function syncLooseToggle() {
+    if (!forest) return;
+    looseCb.checked = !!forest.showLoose;
+    looseCb.disabled = mode === 'type';
+    if (mode === 'type' || !forest.looseCount) {
+      d.replace(looseLabel, ' unnested');
+    } else if (!forest.showLoose) {
+      d.replace(looseLabel, ' unnested (' + forest.looseCount.toLocaleString() + ' hidden)');
+    } else {
+      d.replace(looseLabel, ' unnested (' + forest.looseCount.toLocaleString() + ')');
+    }
+  }
+
   function rebuild(refit) {
     proj = R.project(m);
-    forest = buildForest(m, proj, mode, prefs.loose !== false);
+    forest = buildForest(m, proj, mode, prefs.loose);
+    syncLooseToggle();
     d.clear(gBoxes); boxEls = new Map();
     info.hidden = !(banner && mode === 'type');
     d.replace(info, banner || '');
@@ -267,8 +310,8 @@ function mountContainment(el, ctx) {
     function emit(n) { gBoxes.appendChild(boxEl(n)); n.children.forEach(emit); }
     roots.forEach(emit);
     lastBox = {x: -10, y: -10, w: s.w + 20, h: s.h + 20};
-    if (selected && !forest.nodes.has(selected)) selected = null;
-    if (hovered && !forest.nodes.has(hovered)) hovered = null;
+    if (selected && !boxEls.has(selected)) selected = null;
+    if (hovered && !boxEls.has(hovered)) hovered = null;
     allCross = crossEdges();
     applyClasses();
     drawArrows();
@@ -279,7 +322,11 @@ function mountContainment(el, ctx) {
   function updateBadge() {
     var nested = 0;
     if (forest) forest.nodes.forEach(function (n) { if (n.parent && !n.parent.synthetic) nested++; });
-    d.replace(badge, (forest ? forest.nodes.size : 0) + ' entities · ' + (mode === 'type' ? 'grouped by type' : nested + ' nested via ' + forest.used.size + ' edges'));
+    var total = forest ? forest.nodes.size : 0;
+    var hidden = forest && !forest.showLoose ? forest.looseCount : 0;
+    var shown = total - hidden;
+    d.replace(badge, (hidden ? shown + ' / ' + total : String(total)) + ' entities · ' +
+      (mode === 'type' ? 'grouped by type' : nested + ' nested via ' + (forest ? forest.used.size : 0) + ' edges'));
   }
 
   function fit(user) { if (lastBox) pz.fit(lastBox, 20, user); }
@@ -392,7 +439,7 @@ function mountContainment(el, ctx) {
     var v = search.value.trim().toLowerCase();
     hits = []; hitIdx = -1;
     if (v && forest) forest.nodes.forEach(function (n) {
-      if (n.label.toLowerCase().indexOf(v) >= 0 || n.qid.toLowerCase().indexOf(v) >= 0) hits.push(n.id);
+      if (boxEls.has(n.id) && (n.label.toLowerCase().indexOf(v) >= 0 || n.qid.toLowerCase().indexOf(v) >= 0)) hits.push(n.id);
     });
     applyClasses();
     d.replace(badge, v ? hits.length + ' match(es); Enter jumps' : '');
@@ -427,7 +474,7 @@ function mountContainment(el, ctx) {
 
   function select(q, opts) {
     opts = opts || {};
-    selected = q && forest && forest.nodes.has(q) ? q : null;
+    selected = q && forest && forest.nodes.has(q) && boxEls.has(q) ? q : null;
     applyClasses();
     drawArrows();
     renderStrip();
@@ -445,7 +492,7 @@ function mountContainment(el, ctx) {
 
   rebuild(true);
   requestAnimationFrame(function () { fit(false); });
-  if (ctx.focus && Cart.presentation.isa(ctx.focus.type, 'entity') && forest.nodes.has(ctx.focus.obj)) select(ctx.focus.obj, {center: true, silent: true});
+  if (ctx.focus && Cart.presentation.isa(ctx.focus.type, 'entity') && boxEls.has(ctx.focus.obj)) select(ctx.focus.obj, {center: true, silent: true});
 
   var api = {
     has: function (q) { return !!(forest && forest.nodes.has(q) && boxEls.has(q)); },
@@ -463,6 +510,12 @@ function mountContainment(el, ctx) {
     unmount: function () { pz.destroy(); if (live.instance === api) live.instance = null; }
   };
 }
+
+L.containment = {
+  UNNESTED_AUTO_HIDE: UNNESTED_AUTO_HIDE,
+  shouldAutoHideUnnested: shouldAutoHideUnnested,
+  buildForest: buildForest
+};
 
 L.registerView({
   id: VIEW, label: 'Containment', group: 'explore', order: 36, needs: ['jsonl'],

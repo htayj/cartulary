@@ -63,7 +63,12 @@
 [data-view="compass"] .cp-more rect{fill:var(--bg);stroke:var(--line);stroke-dasharray:4 3}
 [data-view="compass"] .cp-more:hover rect,[data-view="compass"] .cp-more:focus rect{stroke:var(--fg)}
 [data-view="compass"] .cp-arrow{opacity:.9}
+[data-view="compass"] .cp-arrow.cp-bidir{stroke-width:1.8}
 [data-view="compass"] .cp-ztitle{font:11px var(--sans);fill:var(--mut);letter-spacing:.03em}
+[data-view="compass"] .cp-attrs{border:1px solid var(--line);border-radius:var(--radius);background:var(--card);padding:6px 10px;font-size:12px;max-height:220px;overflow:auto}
+[data-view="compass"] .cp-attrs[hidden]{display:none}
+[data-view="compass"] .cp-ahead{display:flex;gap:6px;align-items:center;margin-bottom:4px}
+[data-view="compass"] .cp-atoggle{margin-left:auto;font-size:11px;padding:1px 7px}
 [data-view="compass"] .cp-detail{border:1px solid var(--line);border-radius:var(--radius);background:var(--card);padding:6px 10px;font-size:13px}
 [data-view="compass"] .cp-detail[hidden]{display:none}
 [data-view="compass"] .cp-dhead{display:flex;gap:6px;align-items:baseline;border-bottom:1px solid var(--line);padding-bottom:4px;margin-bottom:4px}
@@ -72,7 +77,7 @@
 [data-view="compass"] .cp-dkind{font:11px var(--mono);padding:0 4px;border:1px solid var(--line);border-radius:var(--radius)}
 [data-view="compass"] .cp-dverb{font-family:var(--mono);font-size:12px}
 [data-view="compass"] .cp-dmut{font-size:12px;margin-left:16px}
-html[data-theme^=genera] [data-view="compass"] .cpsvg,html[data-theme^=genera] [data-view="compass"] .cp-detail,html[data-theme^=genera] [data-view="compass"] .cp-pathbar,html[data-theme^=genera] [data-view="compass"] .cp-chain{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg)}
+html[data-theme^=genera] [data-view="compass"] .cpsvg,html[data-theme^=genera] [data-view="compass"] .cp-attrs,html[data-theme^=genera] [data-view="compass"] .cp-detail,html[data-theme^=genera] [data-view="compass"] .cp-pathbar,html[data-theme^=genera] [data-view="compass"] .cp-chain{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg)}
 html[data-theme^=genera] [data-view="compass"] .cp-cbox{fill:var(--g-bg);stroke-width:2;rx:0;ry:0}
 html[data-theme^=genera] [data-view="compass"] .cp-nbox,html[data-theme^=genera] [data-view="compass"] .cp-btn rect,html[data-theme^=genera] [data-view="compass"] .cp-more rect{fill:var(--g-bg);stroke:var(--g-fg);rx:0;ry:0}
 html[data-theme^=genera] [data-view="compass"] .cp-cname,html[data-theme^=genera] [data-view="compass"] .cp-csum,html[data-theme^=genera] [data-view="compass"] .cp-nname,html[data-theme^=genera] [data-view="compass"] .cp-btxt{fill:var(--g-fg);font-family:var(--mono)}

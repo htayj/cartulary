@@ -305,17 +305,12 @@ value for a single-valued predicate disputes itself and every active value it co
   (some (lambda (justification) (member (justification-support justification) '(:rule :derivation)))
         (gethash (fact-id fact) (wm-justifications-by-fact wm))))
 
-(defun pattern-candidates (wm subject predicate object include-retracted)
-  "Facts that can match: live facts via the narrowest index, plus every non-live fact
-(:blocked always, :retracted when INCLUDE-RETRACTED)."
-  (append (cond (subject (wm-facts-about wm subject predicate))
-                ((and object (entity-object-p object)) (wm-facts-referencing wm (object-qid object)))
-                (predicate (wm-facts-with-predicate wm predicate))
-                (t (wm-live-facts wm)))
-          (loop for fact being the hash-values of (wm-facts wm)
-                when (and (not (live-fact-p fact))
-                          (or include-retracted (not (eq (fact-status fact) :retracted))))
-                  collect fact)))
+(defun live-pattern-candidates (wm subject predicate object)
+  "Live facts that can match via the narrowest working-memory index."
+  (cond (subject (wm-facts-about wm subject predicate))
+        ((and object (entity-object-p object)) (wm-facts-referencing wm (object-qid object)))
+        (predicate (wm-facts-with-predicate wm predicate))
+        (t (wm-live-facts wm))))
 
 (defmethod ask ((kb knowledge-base) (cluster cluster) pattern
                 &key (include-inferred t) (include-subtypes t) include-retracted limit)
@@ -324,37 +319,42 @@ value for a single-valued predicate disputes itself and every active value it co
       (invalid "limit" "~S is not a positive integer." limit)))
   (with-read-state (state kb cluster)
     (let ((wm (state-wm state))
-         (pattern (parse-pattern pattern (cluster-id cluster))))
+          (pattern (parse-pattern pattern (cluster-id cluster))))
       (destructuring-bind (&key subject predicate object subject-type) pattern
         (let* ((types (and subject-type
                            (if include-subtypes (wm-type-descendants wm subject-type) (list subject-type))))
                (object-key (and object (object-ref-key object)))
-               (facts (remove-duplicates
-                       (remove-if-not
-                        (lambda (fact)
-                          (and (or (null subject) (string= subject (fact-subject fact)))
-                               (or (null predicate) (string= predicate (fact-predicate fact)))
-                               (or (null object-key) (string= object-key (fact-object-key fact)))
-                               (or (null types)
-                                   (let ((entity (wm-entity wm (fact-subject fact))))
-                                     (and entity (member (entity-type-slug entity) types :test #'equal))))
-                               (or include-inferred (not (inferred-fact-p wm fact)))))
-                        (pattern-candidates wm subject predicate object include-retracted))
-                       :test #'eq))
-               (sorted (sort facts (lambda (a b)
-                                     (or (string< (fact-subject a) (fact-subject b))
-                                         (and (string= (fact-subject a) (fact-subject b))
-                                              (string< (fact-id a) (fact-id b)))))))
-               (total (length sorted)))
-          (list :facts (if (and limit (< limit total)) (subseq sorted 0 limit) sorted)
-                :total total))))))
+               (facts '()))
+          (flet ((matches-p (fact)
+                   (and (or (null subject) (string= subject (fact-subject fact)))
+                        (or (null predicate) (string= predicate (fact-predicate fact)))
+                        (or (null object-key) (string= object-key (fact-object-key fact)))
+                        (or (null types)
+                            (let ((entity (wm-entity wm (fact-subject fact))))
+                              (and entity (member (entity-type-slug entity) types :test #'equal))))
+                        (or include-inferred (not (inferred-fact-p wm fact))))))
+            (dolist (fact (live-pattern-candidates wm subject predicate object))
+              (when (matches-p fact)
+                (push fact facts)))
+            (dolist (fact (wm-non-live-facts wm))
+              (when (and (or include-retracted (not (eq (fact-status fact) :retracted)))
+                         (matches-p fact))
+                (push fact facts))))
+          (let* ((sorted (sort facts (lambda (a b)
+                                       (or (string< (fact-subject a) (fact-subject b))
+                                           (and (string= (fact-subject a) (fact-subject b))
+                                                (string< (fact-id a) (fact-id b)))))))
+                 (total (length sorted)))
+            (list :facts (if (and limit (< limit total)) (subseq sorted 0 limit) sorted)
+                  :total total)))))))
 
 ;;; list-all
 
 (defun missing-facets (wm entity)
   (let ((type (entity-type-slug entity)))
     (and type
-         (remove-if (lambda (predicate) (wm-facts-about wm (entity-qid entity) predicate))
+         (remove-if (lambda (predicate)
+                      (expected-facet-satisfied-p wm (entity-qid entity) predicate))
                     (wm-expected-predicates wm type)))))
 
 (defmethod list-all ((kb knowledge-base) (cluster cluster) type-slug &key (include-subtypes t) only-incomplete)

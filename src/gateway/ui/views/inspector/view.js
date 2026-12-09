@@ -28,11 +28,13 @@ function kv(rows) {
 
 function metaBadge(kind) { return h('span', {'class': 'meta meta-' + kind}, kind); }
 
-function valueNode(f) {
+function valueNode(f, opts) {
+  opts = opts || {};
   var q = S.objectQid(f);
   var cls = (f.pending ? 'pending ' : '') + (S.isLive(f) || f.pending ? '' : 'retracted ') + (f.status === 'disputed' ? 'disputed ' : '') +
     (live.modify && f.id && S.isLive(f) ? 'modifiable' : '');
-  var val = q ? P(q, 'entity') : P(f.object.literal, 'literal', {label: d.literalText(f.object.literal)});
+  var litLabel = opts.unquoted && Cart.attrs ? Cart.attrs.formatScalar(f.object.literal) : d.literalText(f.object.literal);
+  var val = q ? P(q, 'entity') : P(f.object.literal, 'literal', {label: litLabel});
   var handle = f.id ? P(f, 'fact', {label: '•', title: 'fact ' + d.shortId(f.id) + ' (' + f.status + ')', 'class': 'fact-handle'}) : h('span', {'class': 'mut'}, '(pending)');
   return h('span', {'class': 'val ' + cls}, val, ' ', handle, f.status && f.status !== 'active' && !f.pending ? h('span', {'class': 'mut'}, ' ' + f.status) : null);
 }
@@ -70,7 +72,21 @@ function inspectEntity(m, qid, cluster) {
   var pending = own ? Cart.cmd.pendingFacts(cluster, qid) : [];
   var pendingRetract = Cart.cmd.pendingRetractions(cluster);
   if (live.showRetracted) facts = facts.concat(src.retractedBySubject.get(qid) || []);
-  var rows = factsByPredicate(facts.concat(pending)).map(function (pair) {
+  var allFacts = facts.concat(pending);
+  var classified = Cart.attrs ? Cart.attrs.classify(allFacts) : null;
+  var useCompact = !!(classified && (classified.compactCount >= 2 || classified.tags.length > 0 || classified.bools.length > 0));
+  var compactNode = useCompact ? Cart.attrs.render(classified, {
+    m: m, showCardinality: true, includeProse: false,
+    renderValue: function (f) {
+      var n = valueNode(f, {unquoted: true});
+      if (f.id && pendingRetract.has(f.id)) n.classList.add('pending', 'retracted');
+      return n;
+    }
+  }) : null;
+  var tableFacts = useCompact ? allFacts.filter(function (f) {
+    return S.objectQid(f) !== null || !classified.compactPredicates.has(f.predicate);
+  }) : allFacts;
+  var rows = factsByPredicate(tableFacts).map(function (pair) {
     var def = m.predicateDef(pair[0]);
     return h('tr', null, h('td', null, P(pair[0], 'predicate'), def && def.cardinality === 'single' ? h('span', {'class': 'mut'}, ' ¹') : null),
       h('td', null, fold(pair[1], function (f) {
@@ -79,7 +95,10 @@ function inspectEntity(m, qid, cluster) {
         return n;
       })));
   });
-  out.push(section('Facts', rows.length ? h('table', {'class': 'grid facts'}, h('tbody', null, rows)) : h('p', {'class': 'mut'}, 'No live facts.'), facts.length));
+  var factsBody = (compactNode || rows.length)
+    ? h('div', {'class': 'ifacts-wrap'}, compactNode, rows.length ? h('table', {'class': 'grid facts'}, h('tbody', null, rows)) : null)
+    : h('p', {'class': 'mut'}, 'No live facts.');
+  out.push(section('Facts', factsBody, facts.length));
   var rel = e && Cart.relprose ? Cart.relprose.prose(src, qid) : null;
   if (rel && rel.node) out.push(section('Relations (reading)', h('div', {'class': 'irel'}, rel.node), rel.lines.length || undefined));
   if (own && e) {

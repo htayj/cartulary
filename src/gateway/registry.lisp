@@ -41,9 +41,15 @@ It returns a domain result plist or a JSON object. CONTEXT is passed to START-SE
     (let ((result (funcall handler (server-context server) arguments mode agent)))
       (if (hash-table-p result) result (result->json result)))))
 
+(defvar *defer-record-json* nil
+  "When true during HTTP/RPC tool dispatch, handlers may embed RECORD instances
+directly inside JSON containers so WRITE-JSON streams them without allocating
+intermediate per-record hash tables.")
+
 (defun call-tool (name arguments mode &key (on-domain-error #'error))
   "Schema and visibility failures are request errors. Only invocation errors reach ON-DOMAIN-ERROR."
-  (let ((server hunchentoot:*acceptor*))
+  (let ((server hunchentoot:*acceptor*)
+        (*defer-record-json* t))
     (multiple-value-bind (handler tool) (lookup-handler name mode (server-registry server))
       (unless tool (invalid "name" "Unknown tool ~S in mode ~A." name (vocab-string mode)))
       (validate-arguments (tool-input-schema tool mode) arguments)

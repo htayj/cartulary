@@ -14,6 +14,9 @@
 [data-view="inspector"] .isec{margin-top:10px}
 [data-view="inspector"] .isec-h{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin-bottom:3px}
 [data-view="inspector"] .grid.facts td:first-child{width:28%;white-space:nowrap}
+[data-view="inspector"] .ifacts-wrap{display:flex;flex-direction:column;gap:6px}
+[data-view="inspector"] .ifacts-wrap .attr-block{margin:0}
+[data-view="inspector"] .ifacts-wrap .attr-bool .fact-handle{padding:0 1px}
 [data-view="inspector"] .fact-handle{color:var(--mut);padding:0 3px}
 [data-view="inspector"] .irel .rp-gh{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin-top:3px}
 [data-view="inspector"] .irel .rp-line{padding-left:8px;line-height:1.45}

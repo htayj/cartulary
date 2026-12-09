@@ -4,15 +4,17 @@
 (fiveam:in-suite gateway-wire)
 
 (defclass wire-backend (storage-backend)
-  ((ready :initarg :ready :initform t :reader wire-ready-p)))
+  ((ready :initarg :ready :initform t :reader wire-ready-p)
+   (last-include-justifications :initform :unset :accessor wire-last-include-justifications)))
 
 (defmethod list-cluster-records ((backend wire-backend) &key layer)
   (declare (ignore layer))
   (unless (wire-ready-p backend) (error 'backend-error :backend "probe" :cause "offline"))
   nil)
 
-(defmethod export-cluster ((backend wire-backend) id format stream)
-  (format stream "~A ~A~%" id format))
+(defmethod export-cluster ((backend wire-backend) id format stream &key (include-justifications t))
+  (setf (wire-last-include-justifications backend) include-justifications)
+  (format stream "~A ~A~:[ NO-JUST~;~]~%" id format include-justifications))
 
 (defparameter *wire-conditions*
   '((duplicate-entity -32602 400 :field "slug" :existing-qid "a#b")
@@ -226,6 +228,20 @@
           do (fiveam:is (equal (format nil "source/a ~A~%" (string-upcase format))
                                (wire-request (format nil "/api/clusters/source%2Fa/export?format=~A" format)
                                              :type type :method :get))))
+    (dolist (param '("false" "FALSE" "0" "no" "No"))
+      (fiveam:is (equal "source/a JSONL NO-JUST
+"
+                        (wire-request (format nil "/api/clusters/source%2Fa/export?format=jsonl&justifications=~A" param)
+                                      :type "application/x-ndjson" :method :get))))
+    (dolist (param '("true" "1" "yes"))
+      (fiveam:is (equal "source/a JSONL
+"
+                        (wire-request (format nil "/api/clusters/source%2Fa/export?format=jsonl&justifications=~A" param)
+                                      :type "application/x-ndjson" :method :get))))
+    (fiveam:is (search "<!DOCTYPE html>"
+                       (wire-request "/ui/" :method :get :type "text/html")))
+    (fiveam:is (equal "" (wire-request "/ui/" :method :head :type "text/html")))
+    (wire-request "/ui/" :method :post :status 405)
     (wire-request "/api/clusters/export" :method :get :status 404)
     (wire-request "/api/clusters/a/export?format=other" :method :get :status 400)
     (wire-request "/api/review-feed" :status 405)

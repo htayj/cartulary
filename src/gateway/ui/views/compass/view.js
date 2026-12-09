@@ -39,12 +39,88 @@ function zoneOf(m, x) {
   }
 }
 
+function collectZones(m, pj, q, opts) {
+  opts = opts || {};
+  var foldInverses = opts.foldInverses !== false;
+  var groups = {top: new Map(), bottom: new Map(), left: new Map(), right: new Map()};
+  R.incident(pj, q).forEach(function (x) {
+    var z = zoneOf(m, x);
+    var hp = z.incoming ? R.hop(x.edge, x.other) : R.hop(x.edge, q);
+    var key = x.other;
+    var g = groups[z.zone].get(key);
+    if (!g) groups[z.zone].set(key, g = {q: x.other, zone: z.zone, incoming: !!z.incoming, bidirectional: false, hops: []});
+    g.hops.push({hop: hp, reverse: !!z.reverse, edge: x.edge, incoming: !!z.incoming});
+  });
+  var foldedCount = 0;
+  if (foldInverses) {
+    Array.from(groups.right.keys()).forEach(function (other) {
+      if (!groups.left.has(other)) return;
+      var rg = groups.right.get(other);
+      var lg = groups.left.get(other);
+      groups.left.delete(other);
+      rg.bidirectional = true;
+      rg.outHops = rg.hops.slice();
+      rg.inHops = lg.hops.slice();
+      rg.hops = rg.outHops.concat(rg.inHops);
+      foldedCount++;
+    });
+  }
+  var byRankLabel = function (a, b) {
+    return (R.KIND_RANK[a.edge.kind] - R.KIND_RANK[b.edge.kind]) || (a.hop.label < b.hop.label ? -1 : a.hop.label > b.hop.label ? 1 : 0);
+  };
+  var out = {foldedCount: foldedCount};
+  ZONES.forEach(function (zn) {
+    var list = Array.from(groups[zn].values());
+    list.forEach(function (g) {
+      if (g.bidirectional) {
+        g.outHops.sort(byRankLabel);
+        g.inHops.sort(byRankLabel);
+        g.hops = g.outHops.concat(g.inHops);
+        g.kind = g.outHops[0].edge.kind;
+      } else {
+        g.hops.sort(byRankLabel);
+        g.kind = g.hops[0].edge.kind;
+      }
+    });
+    list.sort(function (a, b) {
+      return (R.KIND_RANK[a.kind] - R.KIND_RANK[b.kind]) || (m.label(a.q).toLowerCase() < m.label(b.q).toLowerCase() ? -1 : 1);
+    });
+    out[zn] = list;
+  });
+  return out;
+}
+
+function pillLabelFor(g) {
+  function uniq(hops) {
+    var labels = [];
+    hops.forEach(function (x) { if (labels.indexOf(x.hop.label) < 0) labels.push(x.hop.label); });
+    return labels;
+  }
+  if (g.bidirectional && g.outHops && g.inHops) {
+    var outL = uniq(g.outHops).join(' · ');
+    var inL = uniq(g.inHops).join(' · ');
+    if (outL === inL) return R.clip(outL + ' ⇄', 38);
+    return R.clip(outL + ' / ' + inL, 38);
+  }
+  return R.clip(uniq(g.hops).join(' · '), 30);
+}
+
+function revMarkers(prefix) {
+  return R.KINDS.map(function (k) {
+    return d.svg('marker', {id: prefix + '-rev-' + k, viewBox: '0 -4 8 8', refX: 7.5, refY: 0, markerWidth: 9, markerHeight: 9,
+      markerUnits: 'userSpaceOnUse', orient: 'auto-start-reverse', 'class': 'sem-marker rk-' + k},
+    d.svg('path', {d: 'M0,-4L8,0L0,4Z', 'class': 'sem-mk-fill'}));
+  });
+}
+
 function mountCompass(el, ctx) {
   var m = ctx.model;
   var mid = 'cp-mk-' + (++markerSeq);
   var proj = R.project(m), projRaw = null;
   var center = null, trail = [], expanded = {}, selectedHop = null;
   var paths = null, pathMsg = '';
+  var foldInverses = d.store('cart.compass.foldInverses') !== '0';
+  var attrsOpen = d.store('cart.compass.attrsOpen') !== '0';
   var centerKey = L.storageKey(VIEW, ctx.cluster, 'center');
 
   function projFor(q) {
@@ -68,10 +144,11 @@ function mountCompass(el, ctx) {
   var svg = d.svg('svg', {'class': 'cpsvg', role: 'img', 'aria-label': 'Relation compass of ' + m.id, preserveAspectRatio: 'xMidYMid meet'});
   var gArrows = d.svg('g', {'class': 'cp-arrows'}), gCards = d.svg('g', {'class': 'cp-cards'}), gPills = d.svg('g', {'class': 'cp-pills'});
   var gZones = d.svg('g', {'class': 'cp-zones'});
-  d.add(svg, d.svg('defs', null, R.edgeMarkers(mid)), gZones, gArrows, gCards, gPills);
+  d.add(svg, d.svg('defs', null, R.edgeMarkers(mid), revMarkers(mid)), gZones, gArrows, gCards, gPills);
   var pz = L.panZoom(svg, {maxFitScale: 1.3});
 
   var crumbs = h('nav', {'class': 'cp-trail', 'aria-label': 'Compass trail'});
+  var attrsPanel = h('div', {'class': 'cp-attrs', hidden: true, 'aria-label': 'Focused entity attributes'});
   var detail = h('div', {'class': 'cp-detail', hidden: true, 'aria-live': 'polite'});
   var empty = h('div', {'class': 'cp-empty mut', hidden: true});
   var pathOut = h('div', {'class': 'cp-paths', 'aria-live': 'polite'});
@@ -125,8 +202,18 @@ function mountCompass(el, ctx) {
     return P(q, 'entity', {'class': 'cp-chip k-' + L.kindOf(e), label: m.label(q)});
   }
 
+  var foldCb = h('input', {type: 'checkbox', checked: foldInverses, onchange: function () {
+    foldInverses = foldCb.checked;
+    d.store('cart.compass.foldInverses', foldInverses ? '1' : '0');
+    selectedHop = null;
+    detail.hidden = true;
+    draw();
+    fit(false);
+  }});
+
   var controls = h('div', {'class': 'cp-controls'},
     h('div', {'class': 'bar'}, picker.el,
+      h('label', {'class': 'field', title: 'Merge neighbors appearing on both Incoming (left) and Outgoing (right) into one bidirectional card'}, foldCb, ' Fold inverses'),
       d.button('−', function () { pz.zoom(1.25); }, {'aria-label': 'Zoom out'}),
       d.button('+', function () { pz.zoom(0.8); }, {'aria-label': 'Zoom in'}),
       d.button('Fit', function () { fit(true); }),
@@ -141,7 +228,7 @@ function mountCompass(el, ctx) {
       }, {title: 'Swap from and to', 'aria-label': 'Swap from and to'})),
     pathOut, crumbs);
 
-  d.replace(el, h('div', {'class': 'compassview'}, controls, h('div', {'class': 'cp-stage'}, svg, empty), detail));
+  d.replace(el, h('div', {'class': 'compassview'}, controls, h('div', {'class': 'cp-stage'}, svg, empty), attrsPanel, detail));
 
   function renderTrail() {
     var items = trail.slice(-TRAIL_MAX);
@@ -154,29 +241,26 @@ function mountCompass(el, ctx) {
   }
 
   function collect(q) {
-    var pj = projFor(q);
-    var groups = {top: new Map(), bottom: new Map(), left: new Map(), right: new Map()};
-    R.incident(pj, q).forEach(function (x) {
-      var z = zoneOf(m, x);
-      var hp = z.incoming ? R.hop(x.edge, x.other) : R.hop(x.edge, q);
-      var key = x.other;
-      var g = groups[z.zone].get(key);
-      if (!g) groups[z.zone].set(key, g = {q: x.other, zone: z.zone, incoming: !!z.incoming, hops: []});
-      g.hops.push({hop: hp, reverse: !!z.reverse, edge: x.edge});
-    });
-    var out = {};
-    ZONES.forEach(function (zn) {
-      var list = Array.from(groups[zn].values());
-      list.forEach(function (g) {
-        g.hops.sort(function (a, b) { return (R.KIND_RANK[a.edge.kind] - R.KIND_RANK[b.edge.kind]) || (a.hop.label < b.hop.label ? -1 : 1); });
-        g.kind = g.hops[0].edge.kind;
-      });
-      list.sort(function (a, b) {
-        return (R.KIND_RANK[a.kind] - R.KIND_RANK[b.kind]) || (m.label(a.q).toLowerCase() < m.label(b.q).toLowerCase() ? -1 : 1);
-      });
-      out[zn] = list;
-    });
-    return out;
+    return collectZones(m, projFor(q), q, {foldInverses: foldInverses});
+  }
+
+  function renderAttrs() {
+    if (!center || !Cart.attrs) { attrsPanel.hidden = true; d.clear(attrsPanel); return; }
+    var litFacts = Cart.attrs.literalFactsOf(m, center);
+    if (!litFacts.length) { attrsPanel.hidden = true; d.clear(attrsPanel); return; }
+    var classified = Cart.attrs.classify(litFacts);
+    var body = attrsOpen ? Cart.attrs.render(classified, {m: m, dense: true, includeProse: true}) : null;
+    attrsPanel.hidden = false;
+    d.replace(attrsPanel,
+      h('div', {'class': 'cp-ahead'},
+        h('strong', null, 'Attributes'), ' ',
+        h('span', {'class': 'mut'}, '(' + litFacts.length + ' on ' + m.label(center) + ')'),
+        d.button(attrsOpen ? 'Hide' : 'Show', function () {
+          attrsOpen = !attrsOpen;
+          d.store('cart.compass.attrsOpen', attrsOpen ? '1' : '0');
+          renderAttrs();
+        }, {'class': 'act cp-atoggle', 'aria-expanded': String(attrsOpen)})),
+      body);
   }
 
   function svgText(x, y, text, cls, anchor) {
@@ -243,11 +327,7 @@ function mountCompass(el, ctx) {
     return b;
   }
 
-  function pillLabel(g) {
-    var labels = [];
-    g.hops.forEach(function (x) { if (labels.indexOf(x.hop.label) < 0) labels.push(x.hop.label); });
-    return R.clip(labels.join(' · '), 30);
-  }
+  function pillLabel(g) { return pillLabelFor(g); }
 
   function arrowFor(g, card, ch, slot) {
     var x = card.x, y = card.y, path, pill;
@@ -280,6 +360,7 @@ function mountCompass(el, ctx) {
     if (!center) {
       empty.hidden = false;
       d.replace(empty, m.entities.size ? 'Pick an entity to center the Compass on.' : 'This cluster has no entities yet.');
+      renderAttrs();
       return;
     }
     empty.hidden = true;
@@ -328,12 +409,13 @@ function mountCompass(el, ctx) {
         var slot = shown.length === 1 ? 0 : -spread / 2 + spread * k / (shown.length - 1);
         var geo = arrowFor(g, p, ch, slot);
         var first = g.hops[0];
-        var path = d.svg('path', {'class': 'cp-arrow sem-edge rk-' + g.kind, d: g.incoming ? reversePath(geo.d) : geo.d});
+        var path = d.svg('path', {'class': 'cp-arrow sem-edge rk-' + g.kind + (g.bidirectional ? ' cp-bidir' : ''), d: g.incoming ? reversePath(geo.d) : geo.d});
         R.markEdge(path, mid, g.kind, {reverse: first.reverse});
+        if (g.bidirectional) path.setAttribute('marker-start', 'url(#' + mid + '-rev-' + g.kind + ')');
         gArrows.appendChild(path);
         gCards.appendChild(neighborCard(g, p.x, p.y));
         var text = pillLabel(g);
-        var pg = P(first.edge, 'semantic-edge', {svg: true, tag: 'g', 'class': 'cp-pill'});
+        var pg = P(first.edge, 'semantic-edge', {svg: true, tag: 'g', 'class': 'cp-pill' + (g.bidirectional ? ' cp-bidir' : '')});
         R.pill(text, g.kind, pg);
         var px = geo.pill.x;
         if (geo.pill.anchorSide) px = geo.pill.x - geo.pill.anchorSide * pg.__w / 2;
@@ -346,7 +428,10 @@ function mountCompass(el, ctx) {
     });
     if (!total) gZones.appendChild(svgText(0, ch / 2 + 40, 'No semantic relations touch this entity.', 'cp-ztitle'));
     lastBox = {x: box.x0, y: box.y0, w: box.x1 - box.x0, h: box.y1 - box.y0};
-    d.replace(status, total + ' related entit' + (total === 1 ? 'y' : 'ies') + (proj.hidden.has(center) ? ' · relator shown uncollapsed' : ''));
+    d.replace(status, total + ' related entit' + (total === 1 ? 'y' : 'ies') +
+      (zones.foldedCount ? ' (' + zones.foldedCount + ' inverse pair' + (zones.foldedCount === 1 ? '' : 's') + ' folded)' : '') +
+      (proj.hidden.has(center) ? ' · relator shown uncollapsed' : ''));
+    renderAttrs();
   }
 
   var lastBox = null;
@@ -372,11 +457,13 @@ function mountCompass(el, ctx) {
   function showGroup(g) {
     selectedHop = {q: g.q, zone: g.zone};
     detail.hidden = false;
-    d.replace(detail, h('div', {'class': 'cp-dhead'}, h('strong', null, P(g.q, 'entity')), ' ', h('span', {'class': 'mut'}, g.zone + ' zone'),
+    d.replace(detail, h('div', {'class': 'cp-dhead'}, h('strong', null, P(g.q, 'entity')), ' ',
+      h('span', {'class': 'mut'}, g.bidirectional ? 'bidirectional (outgoing & incoming)' : g.zone + ' zone'),
       d.button('×', function () { selectedHop = null; detail.hidden = true; draw(); }, {'class': 'act cp-dx', 'aria-label': 'Close'})),
     h('ul', {'class': 'plain cp-dlist'}, g.hops.map(function (x) {
       var e = x.edge, meta = R.KIND_META[e.kind];
-      var from = g.incoming ? g.q : center, to = g.incoming ? center : g.q;
+      var isIn = x.incoming !== undefined ? x.incoming : g.incoming;
+      var from = isIn ? g.q : center, to = isIn ? center : g.q;
       return h('li', null, h('span', {'class': 'cp-dkind rk-' + e.kind, title: meta.title}, meta.glyph + ' ' + e.kind), ' ',
         P(from, 'entity'), ' ', P(e, 'semantic-edge', {label: '—' + x.hop.label + '→', 'class': 'cp-dverb'}), ' ', P(to, 'entity'),
         e.relator ? h('span', {'class': 'mut'}, ' via ', P(e.relator, 'entity', {label: e.name})) : null,
@@ -435,6 +522,11 @@ function mountCompass(el, ctx) {
     }
   };
 }
+
+L.compass = {
+  collectZones: collectZones,
+  pillLabel: pillLabelFor
+};
 
 L.registerView({
   id: VIEW, label: 'Compass', group: 'explore', order: 28, needs: ['jsonl'],

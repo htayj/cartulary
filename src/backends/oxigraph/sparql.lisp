@@ -38,10 +38,13 @@
                (return (values cluster (decode-records quads id)))))
         finally (error 'backend-error :backend "oxigraph" :message "Snapshot changed during 12 consecutive reads.")))
 
-(defmethod load-cluster-snapshot ((backend oxigraph-backend) cluster-id)
+(defmethod load-cluster-snapshot ((backend oxigraph-backend) cluster-id &key (include-justifications t))
   (multiple-value-bind (cluster records) (load-state backend cluster-id)
     (unless cluster (error 'cluster-not-found :id cluster-id))
-    (records-snapshot cluster records)))
+    (records-snapshot cluster
+                      (if include-justifications
+                          records
+                          (remove-if (lambda (r) (typep r 'justification)) records)))))
 
 (defun check-owner (record id)
   (let* ((spec (record-spec-for record))

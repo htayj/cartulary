@@ -39,8 +39,9 @@
 (defun snapshot-cluster-id (snapshot)
   (cluster-id (snapshot-cluster snapshot)))
 
-(defun snapshot-records (snapshot)
+(defun snapshot-records (snapshot &key (include-justifications t))
   "All records except the cluster, grouped in canonical order and sorted by key within each group."
-  (loop for (nil . slot) in +snapshot-record-slots+
-        append (stable-sort (copy-list (slot-value snapshot slot)) #'string<
-                            :key #'record-sort-key)))
+  (loop for (class-name . slot) in +snapshot-record-slots+
+        unless (and (not include-justifications) (eq class-name 'justification))
+          append (stable-sort (copy-list (slot-value snapshot slot)) #'string<
+                              :key #'record-sort-key)))

@@ -41,6 +41,9 @@ function Model(snap, info) {
   m.profiles = (R['synthesis-profile'] || []).slice();
   m.imports = new Map();
   m.findings = []; m.findingsBySubject = new Map(); m.findingsError = null;
+  m.findingsLoading = false; m.findingsPromise = null;
+  m.justificationsLoaded = !!(R['justification'] && R['justification'].length);
+  m.justificationsPromise = null;
   m.memo = {};
   (R['entity'] || []).forEach(function (e) { m.entities.set(e.qid, e); });
   (R['fact'] || []).forEach(function (f) {
@@ -70,6 +73,18 @@ Model.prototype.setFindings = function (findings, error) {
   m.findingsError = error || null;
   m.findingsBySubject = new Map();
   m.findings.forEach(function (f) { (f.subjects || []).forEach(function (q) { push(m.findingsBySubject, q, f); }); });
+};
+
+Model.prototype.mergeJustifications = function (snap) {
+  var m = this;
+  var R = (snap && snap.records) || {};
+  m.justsByFact = new Map();
+  m.consequents = new Map();
+  (R['justification'] || []).forEach(function (j) {
+    push(m.justsByFact, j.fact_id, j);
+    (j.antecedents || []).forEach(function (a) { push(m.consequents, a, j.fact_id); });
+  });
+  m.justificationsLoaded = true;
 };
 
 Model.prototype.entity = function (qid) {
@@ -259,25 +274,50 @@ function info(id) {
   return clusters().then(function (list) { return list.filter(function (c) { return c.id === id; })[0] || null; });
 }
 
+function notify(id, detail) {
+  listeners.slice().forEach(function (fn) { try { fn(id || null, detail || null); } catch (e) { setTimeout(function () { throw e; }); } });
+}
+
 function findings(id, mode) {
   return A.tool('get_gaps', mode, {cluster: id}).then(function (r) { return r.findings || []; });
 }
 
-function load(id, depth) {
+function startFindings(id, mode, m, isCurrent) {
+  m.findingsLoading = true;
+  m.findingsPromise = Promise.resolve().then(function () {
+    if (!isCurrent()) { m.findingsLoading = false; return m.findings; }
+    return findings(id, mode).then(function (f) {
+      m.findingsLoading = false;
+      m.setFindings(f || [], null);
+      if (isCurrent()) notify(id, {kind: 'findings', model: m});
+      return m.findings;
+    }, function (e) {
+      m.findingsLoading = false;
+      m.setFindings([], e || null);
+      if (isCurrent()) notify(id, {kind: 'findings', model: m, error: e});
+      return m.findings;
+    });
+  });
+  return m.findingsPromise;
+}
+
+function load(id, depth, isCurrent) {
   return info(id).then(function (inf) {
     if (!inf) throw new Error('Unknown cluster ' + id);
     var mode = A.MODE_FOR[inf.layer_kind] || 'general';
-    return Promise.all([
-      A.exportJsonl(id),
-      findings(id, mode).then(function (f) { return {ok: f}; }, function (e) { return {err: e}; })
-    ]).then(function (rs) {
-      var m = new Model(rs[0], inf);
-      m.setFindings(rs[1].ok || [], rs[1].err || null);
+    return A.exportJsonl(id).then(function (snap) {
+      var m = new Model(snap, inf);
       var imports = (m.cluster.imports || inf.imports || []);
-      if (!imports.length || depth > 0) return m;
-      return Promise.all(imports.map(function (imp) {
-        return cluster(imp, depth + 1).then(function (im) { m.imports.set(imp, im); }, function () { return null; });
-      })).then(function () { return m; });
+      var ready = (!imports.length || depth > 0) ? Promise.resolve(m)
+        : imports.reduce(function (p, imp) {
+          return p.then(function () {
+            return cluster(imp, depth + 1).then(function (im) { m.imports.set(imp, im); }, function () { return null; });
+          });
+        }, Promise.resolve()).then(function () { return m; });
+      return ready.then(function () {
+        if (depth === 0) startFindings(id, mode, m, isCurrent);
+        return m;
+      });
     });
   });
 }
@@ -286,10 +326,28 @@ function cluster(id, depth) {
   if (!id) return Promise.reject(new Error('No cluster selected.'));
   var hit = cache.get(id);
   if (hit) return hit;
-  var p = load(id, depth || 0);
+  var p = null;
+  var isCurrent = function () { return cache.get(id) === p; };
+  p = load(id, depth || 0, isCurrent);
   p.then(function (v) { p.settled = true; p.value = v; }, function () { if (cache.get(id) === p) cache.delete(id); });
   cache.set(id, p);
   return p;
+}
+
+function loadJustifications(id) {
+  return cluster(id, 0).then(function (m) {
+    if (m.justificationsLoaded) return m;
+    if (!m.justificationsPromise) {
+      m.justificationsPromise = A.exportFullJsonl(id).then(function (snap) {
+        m.mergeJustifications(snap);
+        return m;
+      }, function (e) {
+        m.justificationsPromise = null;
+        throw e;
+      });
+    }
+    return m.justificationsPromise;
+  });
 }
 
 function peek(id) {
@@ -305,7 +363,7 @@ function invalidate(id) {
     if (v && id && v.imports.has(id)) cache.delete(key);
   });
   clusterList = null;
-  listeners.slice().forEach(function (fn) { try { fn(id || null); } catch (e) { setTimeout(function () { throw e; }); } });
+  notify(id || null, {kind: 'invalidate'});
 }
 
 function subscribe(fn) {
@@ -314,9 +372,13 @@ function subscribe(fn) {
 }
 
 Cart.store = {
-  clusters: clusters, info: info, cluster: function (id) { return cluster(id, 0); }, findings: function (id) {
-    return cluster(id, 0).then(function (m) { return m.findings; });
+  clusters: clusters, info: info, cluster: function (id) { return cluster(id, 0); },
+  findings: function (id) {
+    return cluster(id, 0).then(function (m) {
+      return (m.findingsPromise || Promise.resolve()).then(function () { return m.findings; });
+    });
   },
+  loadJustifications: loadJustifications,
   peek: peek, invalidate: invalidate, subscribe: subscribe,
   Model: Model, PILLAR_FACETS: PILLAR_FACETS, PILLARS: PILLARS, isLive: isLive, objectQid: objectQid, factValue: factValue
 };

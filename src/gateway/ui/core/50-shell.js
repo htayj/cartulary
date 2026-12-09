@@ -298,8 +298,26 @@ function refreshAll() {
   }).catch(function (e) { Cart.toast('Refresh failed', d.fail(e), 'bad'); });
 }
 
+var FINDINGS_VIEWS = {cards: 1, inspector: 1, wiki: 1, alignment: 1};
 var scheduled = null;
-function onInvalidate(id) {
+function onInvalidate(id, detail) {
+  if (detail && detail.kind === 'findings') {
+    if (id === state.clusterId && state.model === detail.model) {
+      panes.forEach(function (p) {
+        if (!FINDINGS_VIEWS[p.viewId]) return;
+        if (p.mounted && p.mounted.refresh) {
+          p.model = state.model;
+          p.ctx.model = state.model;
+          try { p.mounted.refresh(state.model, p.ctx); } catch (e) { setTimeout(function () { throw e; }); }
+        } else {
+          p.cleanups.forEach(function (fn) { fn(); });
+          p.cleanups = [];
+          mountPane(p);
+        }
+      });
+    }
+    return;
+  }
   if (id && id !== state.clusterId && !(state.model && state.model.imports.has(id))) {
     S.clusters(true).then(function (list) { state.clusters = list; renderHeader(); });
     return;

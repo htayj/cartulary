@@ -415,9 +415,9 @@
         (fiveam:is (typep matrix '(simple-array single-float (384)))))
       (fiveam:is (= 1 (snapshot-version (load-cluster-snapshot backend id)))))))
 
-(defun conformance-export (backend id format)
+(defun conformance-export (backend id format &key (include-justifications t))
   (with-output-to-string (stream)
-    (export-cluster backend id format stream)))
+    (export-cluster backend id format stream :include-justifications include-justifications)))
 
 (fiveam:test storage-export-determinism
   (fiveam:with-fixture conformance-store ()
@@ -426,10 +426,18 @@
       (conformance-changes backend id 0 :cluster (conformance-cluster id :layer :source-catalog)
                           :inserts records)
       (let ((jsonl (conformance-export backend id :jsonl))
-            (snapshot (load-cluster-snapshot backend id)))
+            (jsonl-no-just (conformance-export backend id :jsonl :include-justifications nil))
+            (snapshot (load-cluster-snapshot backend id))
+            (snapshot-no-just (load-cluster-snapshot backend id :include-justifications nil)))
         (fiveam:is (plusp (length jsonl)))
         (fiveam:is (string= jsonl (conformance-export backend id :jsonl)))
         (assert-conformance-records records (snapshot-records (jsonl->snapshot jsonl)))
+        (fiveam:is (= 1 (length (snapshot-justifications snapshot))))
+        (fiveam:is (null (snapshot-justifications snapshot-no-just)))
+        (fiveam:is (string= jsonl-no-just (snapshot->jsonl-string snapshot :include-justifications nil)))
+        (fiveam:is (null (snapshot-justifications (jsonl->snapshot jsonl-no-just))))
+        (assert-conformance-records (remove-if (lambda (r) (typep r 'justification)) records)
+                                    (snapshot-records snapshot-no-just))
         ;; The Oxigraph codec can supply TriG export even for other stores.
         (with-output-to-string (stream)
           (when (or (equal (uiop:getenv "BACKEND") "oxigraph")

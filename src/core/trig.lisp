@@ -203,14 +203,16 @@
   (and (stringp name) (plusp (length name)) (pn-base-p (char name 0))
        (not (eql #\. (char name (1- (length name))))) (every #'blank-char-p name)))
 
-(defun snapshot->trig (snapshot stream)
+(defun snapshot->trig (snapshot stream &key (include-justifications t))
   "Write main, provenance, workflow, then this cluster's restore metadata."
   (let* ((cluster (snapshot-cluster snapshot)) (id (cluster-id cluster))
          (ns (cat (entity-iri id) "#"))
          (requested (cluster-prefix cluster))
          (prefix (if (turtle-prefix-p requested) requested "e"))
          (quads (alexandria:hash-table-keys
-                 (quad-set (cons cluster (snapshot-records snapshot)) cluster))))
+                 (quad-set (cons cluster (snapshot-records snapshot
+                                                           :include-justifications include-justifications))
+                           cluster))))
     (format stream "@prefix ~A: <~A> .~%~%" prefix ns)
     (dolist (graph (list (main-graph cluster) (prov-graph id) (work-graph id) +meta+))
       (let ((triples (loop for (g . spo) in quads when (equal g graph) collect spo)))
@@ -222,5 +224,5 @@
           (write-line "}" stream))))
     snapshot))
 
-(defmethod write-snapshot ((format (eql :trig)) snapshot stream)
-  (snapshot->trig snapshot stream))
+(defmethod write-snapshot ((format (eql :trig)) snapshot stream &key (include-justifications t))
+  (snapshot->trig snapshot stream :include-justifications include-justifications))

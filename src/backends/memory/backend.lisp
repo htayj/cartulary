@@ -75,17 +75,18 @@ commit is all-or-nothing under one lock."))
            when (or (null layer) (eq layer (cluster-layer-kind cluster)))
              collect (copy-record cluster)))))
 
-(defmethod load-cluster-snapshot ((backend memory-backend) cluster-id)
+(defmethod load-cluster-snapshot ((backend memory-backend) cluster-id &key (include-justifications t))
   (with-backend-lock (backend)
     (let ((store (find-store backend cluster-id)))
       (apply #'make-cluster-snapshot
              :cluster (copy-record (cs-cluster store))
              (loop for (class-name . slot) in +snapshot-record-slots+
-                   append (list (alexandria:make-keyword slot)
-                                (sort-by-key
-                                 (loop for record being the hash-values
-                                         of (cluster-table store class-name)
-                                       collect (copy-record record)))))))))
+                   unless (and (not include-justifications) (eq class-name 'justification))
+                     append (list (alexandria:make-keyword slot)
+                                  (sort-by-key
+                                   (loop for record being the hash-values
+                                           of (cluster-table store class-name)
+                                         collect (copy-record record)))))))))
 
 ;;; Commit
 

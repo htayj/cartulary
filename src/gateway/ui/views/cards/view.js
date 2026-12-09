@@ -251,6 +251,13 @@ function quickAssertBar(m, e, ctx) {
   return bar;
 }
 
+var PILLAR_KEEP = {
+  root: 1, supertype: 1, 'identity-basis': 1, 'lifetime-owner': 1, 'structural-relations': 1, 'state-facets': 1,
+  domain: 1, range: 1, cardinality: 1, mutability: 1, 'inverse-slug': 1,
+  'applies-to': 1, 'invariant-family': 1, statement: 1,
+  'typed-inputs': 1, mutates: 1, 'preserves-invariants': 1, 'failure-or-edge-cases': 1
+};
+
 function renderCard(m, e, ctx, opts) {
   opts = opts || {};
   var qid = e.qid;
@@ -261,6 +268,18 @@ function renderCard(m, e, ctx, opts) {
   var pending = Cart.cmd.pendingFacts(ctx.cluster, qid);
   var rel = relationProse(m, qid);
   var prose = pruneProse(m, qid, Cart.prose.facets(m, qid, {cluster: ctx.cluster}), rel);
+  var attrCandidates = [];
+  prose.forEach(function (s) {
+    if (s.missing || PILLAR_KEEP[s.facet]) return;
+    var fs = m.factsAbout(qid, s.facet);
+    if (fs.length && fs.every(function (f) { return S.objectQid(f) === null; })) attrCandidates = attrCandidates.concat(fs);
+  });
+  var classified = Cart.attrs && attrCandidates.length ? Cart.attrs.classify(attrCandidates) : null;
+  var useCompactAttrs = !!(classified && (classified.compactCount >= 2 || classified.tags.length > 0 || classified.bools.length > 0));
+  var attrsNode = useCompactAttrs ? Cart.attrs.render(classified, {m: m, dense: true, includeProse: false, maxTags: 16}) : null;
+  if (useCompactAttrs) {
+    prose = prose.filter(function (s) { return s.missing || PILLAR_KEEP[s.facet] || !classified.compactPredicates.has(s.facet); });
+  }
   incoming = incoming.filter(function (f) { return !rel.coveredSubjects[f.subject]; });
   var pinned = ctx.selection.has(qid);
   var qa = opts.compact ? null : quickAssertBar(m, e, ctx);
@@ -273,9 +292,10 @@ function renderCard(m, e, ctx, opts) {
         onclick: function () { ctx.select(qid, !ctx.selection.has(qid)); }}, pinned ? '◆' : '◇')),
     e.summary ? h('p', {'class': 'ecard-sum'}, e.summary) : null,
     (e.aliases || []).length ? h('p', {'class': 'mut ecard-alias'}, 'aka ' + e.aliases.join(', ')) : null,
-    h('div', {'class': 'ecard-prose'}, prose.map(function (s) {
+    prose.length ? h('div', {'class': 'ecard-prose'}, prose.map(function (s) {
       return h('div', {'class': 'pline' + (s.missing ? ' missing' : '') + (s.other ? ' other' : ''), 'data-facet': s.facet}, s.node);
-    })),
+    })) : null,
+    attrsNode ? h('div', {'class': 'ecard-attrs'}, attrsNode) : null,
     rel.node,
     pending.length ? h('div', {'class': 'pline pending'}, 'pending: ', pending.map(function (f, i) {
       return [i ? '; ' : '', f.predicate, ' ', f.object.entity ? P(f.object.entity, 'entity') : d.literalText(f.object.literal)];
