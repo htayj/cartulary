@@ -2133,3 +2133,311 @@ console.log(JSON.stringify({
         ;; Small cluster unchanged
         (fiveam:is (= 20 (gethash "smallRows" mx)))
         (fiveam:is (null (gethash "smallHasGuard" mx))))))
+
+(defparameter *ui-cycle7-manifests-harness* "
+const fs = require('fs'), vm = require('vm');
+const [dir] = process.argv.slice(1);
+
+class FakeNode {
+  constructor() { this.childNodes = []; this.parentNode = null; }
+  get firstChild() { return this.childNodes[0] || null; }
+  appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
+  removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) { this.childNodes.splice(i, 1); c.parentNode = null; } return c; }
+  get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
+}
+class FakeText extends FakeNode {
+  constructor(s) { super(); this._t = String(s); }
+  get textContent() { return this._t; }
+}
+class FakeEl extends FakeNode {
+  constructor(tag) {
+    super();
+    this.tagName = String(tag).toUpperCase();
+    this.attrs = {};
+    this.style = {};
+    this.dataset = {};
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.open = false;
+    this._listeners = {};
+    this.classList = {
+      add: (...cs) => { const set = new Set((this.attrs['class'] || '').split(/\\s+/).filter(Boolean)); cs.forEach(c => set.add(c)); this.attrs['class'] = Array.from(set).join(' '); },
+      remove: (...cs) => { const set = new Set((this.attrs['class'] || '').split(/\\s+/).filter(Boolean)); cs.forEach(c => set.delete(c)); this.attrs['class'] = Array.from(set).join(' '); },
+      toggle: (c, on) => { const has = this.classList.contains(c); const next = on === undefined ? !has : !!on; if (next) this.classList.add(c); else this.classList.remove(c); return next; },
+      contains: c => (this.attrs['class'] || '').split(/\\s+/).includes(c)
+    };
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'open') this.open = true; }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; if (k === 'open') this.open = false; }
+  addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+  removeEventListener() {}
+  fire(ev) { (this._listeners[ev] || []).forEach(fn => fn({currentTarget: this, target: this, preventDefault: () => {}, stopPropagation: () => {}})); }
+  click() { this.fire('click'); }
+  getBoundingClientRect() { return {width: 800, height: 600, left: 0, top: 0}; }
+  focus() {}
+  scrollIntoView() {}
+  get className() { return this.attrs['class'] || ''; }
+  set className(v) { this.attrs['class'] = String(v); }
+  walk(fn) { fn(this); this.childNodes.forEach(c => { if (c.walk) c.walk(fn); }); }
+  findAll(pred) { const out = []; this.walk(el => { if (pred(el)) out.push(el); }); return out; }
+  querySelectorAll(sel) {
+    if (sel.startsWith('.')) { const cls = sel.slice(1); return this.findAll(el => el.classList.contains(cls)); }
+    return this.findAll(el => el.tagName === sel.toUpperCase());
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+globalThis.Node = FakeNode;
+globalThis.document = {
+  createElement: tag => new FakeEl(tag),
+  createElementNS: (_ns, tag) => new FakeEl(tag),
+  createTextNode: s => new FakeText(s),
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  body: new FakeEl('body'),
+  documentElement: new FakeEl('html')
+};
+globalThis.window = globalThis;
+const registeredViews = {};
+globalThis.Cart = {
+  registerView: spec => { registeredViews[spec.id] = spec; },
+  state: {model: null, clusters: []},
+  shell: {focusKey: () => null, resolveFocus: () => null, isEnabled: () => true},
+  render: {findings: () => new FakeEl('div')}
+};
+for (const f of ['core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js', 'views/gaps/view.js']) {
+  vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
+}
+
+(async () => {
+  const G = Cart.gapsView;
+  const emptyModel = new Cart.store.Model({cluster: {id: 'empty', version: 1}, records: {entity: [], fact: [], 'source-anchor': []}}, {layer_kind: 'source-catalog'});
+  const emptyManifests = G.manifestCoverage(emptyModel);
+
+  // Multi-manifest model exercising prefix parsing, source_path fallback, (other), pct, and tie-breaking sort
+  const anchors = [
+    // objects.h: 4 total, 2 cataloged, 1 out-of-scope, 1 uncataloged -> 75%
+    {id: 'a1', anchor_key: 'objects.h:DAGGER', kind: 'symbol', locator: 'include/objects.h:10', coverage_status: 'cataloged'},
+    {id: 'a2', anchor_key: 'objects.h:LONG_SWORD', kind: 'symbol', locator: 'include/objects.h:12', coverage_status: 'cataloged'},
+    {id: 'a3', anchor_key: 'objects.h:DEBUG_OBJ', kind: 'symbol', locator: 'include/objects.h:99', coverage_status: 'out-of-scope'},
+    {id: 'a4', anchor_key: 'objects.h:AXE', kind: 'symbol', locator: 'include/objects.h:20', title: 'Battle axe', coverage_status: 'uncataloged'},
+    // src: 5 total, 2 cataloged, 0 out-of-scope, 3 uncataloged -> 40%
+    {id: 'a5', anchor_key: 'src:eat.c', kind: 'module', locator: 'src/eat.c', coverage_status: 'cataloged'},
+    {id: 'a6', anchor_key: 'src:do_wear.c', kind: 'module', locator: 'src/do_wear.c', coverage_status: 'cataloged'},
+    {id: 'a7', anchor_key: 'src:monmove.c', kind: 'module', locator: 'src/monmove.c', title: 'Monster movement', coverage_status: 'uncataloged'},
+    {id: 'a8', anchor_key: 'src:mhitu.c', kind: 'module', locator: 'src/mhitu.c', title: 'Monster attacks', coverage_status: 'uncataloged'},
+    {id: 'a9', anchor_key: 'src:uhitm.c', kind: 'module', locator: 'src/uhitm.c', title: 'Hero attacks', coverage_status: 'uncataloged'},
+    // dat: 3 total, 2 cataloged, 1 out-of-scope, 0 uncataloged -> 100%
+    {id: 'a10', anchor_key: 'dat:castle.lua', kind: 'level', locator: 'dat/castle.lua', coverage_status: 'cataloged'},
+    {id: 'a11', anchor_key: 'dat:medusa.lua', kind: 'level', locator: 'dat/medusa.lua', coverage_status: 'cataloged'},
+    {id: 'a12', anchor_key: 'dat:test.lua', kind: 'level', locator: 'dat/test.lua', coverage_status: 'out-of-scope'},
+    // monflag.h: 3 total, 3 cataloged, 0 out-of-scope, 0 uncataloged -> 100% (ties dat on uncat=0 & total=3, sorts after dat)
+    {id: 'a13', anchor_key: 'monflag.h:M3_COVETOUS', kind: 'flag', locator: 'include/monflag.h:1', coverage_status: 'cataloged'},
+    {id: 'a14', anchor_key: 'monflag.h:M3_WANTSAMUL', kind: 'flag', locator: 'include/monflag.h:2', coverage_status: 'cataloged'},
+    {id: 'a15', anchor_key: 'monflag.h:M3_INFRAVISIBLE', kind: 'flag', locator: 'include/monflag.h:3', coverage_status: 'cataloged'},
+    // Multi-colon key -> takes substring before first ':'
+    {id: 'a16', anchor_key: 'objclass.h:material:IRON', kind: 'symbol', locator: 'include/objclass.h:5', coverage_status: 'cataloged'},
+    // No colon -> falls back to source_path
+    {id: 'a17', anchor_key: 'STANDALONE_CFG', source_path: 'include/config.h', kind: 'symbol', coverage_status: 'cataloged'},
+    // No colon & no source_path -> falls back to (other)
+    {id: 'a18', anchor_key: 'ORPHAN_SYM', kind: 'symbol', coverage_status: 'uncataloged'}
+  ];
+  const m = new Cart.store.Model({cluster: {id: 'nh5', version: 1}, records: {entity: [], fact: [], 'source-anchor': anchors}}, {layer_kind: 'source-catalog'});
+  Cart.state.model = m;
+
+  const rows = G.manifestCoverage(m);
+
+  // Mount full Gaps & Gate view to verify manifest breakdown renders inside Gaps & Gate
+  const viewEl = new FakeEl('div');
+  registeredViews.gaps.mount(viewEl, {
+    cluster: 'nh5',
+    info: {id: 'nh5', layer_kind: 'source-catalog', gate_status: 'draft', version: 1},
+    model: m, mode: 'catalog', selection: new Set(),
+    api: {tool: () => Promise.resolve({findings: [], counts: {}, gate_status: 'draft', counters: {}, stubs: [], total: 0})},
+    store: Cart.store, isEnabled: () => true, onSelection: () => {},
+    navigate: () => {}, setFocus: () => {}, select: () => {}, refresh: () => {}
+  });
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const badgeText = viewEl.querySelector('.sc-mcount') ? viewEl.querySelector('.sc-mcount').textContent : '';
+  const manifestDetails = viewEl.querySelector('.sc-manifests');
+  const manifestTable = viewEl.querySelector('.sc-mtable');
+  const headerTexts = manifestTable ? manifestTable.querySelector('thead').querySelectorAll('th').map(th => th.textContent) : [];
+  const renderedOrder = manifestTable ? manifestTable.querySelector('tbody').querySelectorAll('tr').map(tr => tr.getAttribute('data-manifest')) : [];
+  const clickableManifests = viewEl.querySelectorAll('.sc-mbtn').map(b => b.getAttribute('data-manifest'));
+  const nonClickableManifests = viewEl.querySelectorAll('.sc-mname').map(s => s.textContent);
+
+  const uncatDetails = viewEl.querySelector('.sc-uncat');
+  const getUncatKeys = () => viewEl.querySelectorAll('.sc-uitem').map(li => li.querySelector('.pres-anchor') ? li.querySelector('.pres-anchor').textContent : li.textContent);
+  const getUncatCount = () => viewEl.querySelector('.sc-ucount') ? viewEl.querySelector('.sc-ucount').textContent : '';
+  const initUncatOpen = !!(uncatDetails && uncatDetails.getAttribute('open') !== null);
+  const initUncatCount = getUncatCount();
+  const initUncatKeys = getUncatKeys();
+
+  // Click 'src' manifest button -> opens uncataloged details and filters to 3 src:* anchors
+  const srcBtn = viewEl.querySelectorAll('.sc-mbtn').find(b => b.getAttribute('data-manifest') === 'src');
+  srcBtn.click();
+  const afterSrcOpen = !!(uncatDetails && uncatDetails.getAttribute('open') !== null);
+  const afterSrcCount = getUncatCount();
+  const afterSrcKeys = getUncatKeys();
+  const afterSrcChip = viewEl.querySelector('.sc-mchip') ? viewEl.querySelector('.sc-mchip').textContent : '';
+  const srcBtnActive = srcBtn.classList.contains('is-active') && srcBtn.getAttribute('aria-pressed') === 'true';
+
+  // Switch filter to 'objects.h'
+  const objBtn = viewEl.querySelectorAll('.sc-mbtn').find(b => b.getAttribute('data-manifest') === 'objects.h');
+  objBtn.click();
+  const afterObjCount = getUncatCount();
+  const afterObjKeys = getUncatKeys();
+  const afterObjChip = viewEl.querySelector('.sc-mchip') ? viewEl.querySelector('.sc-mchip').textContent : '';
+  const srcBtnInactiveAfterSwitch = !srcBtn.classList.contains('is-active');
+  const objBtnActive = objBtn.classList.contains('is-active');
+
+  // Click active-filter clear chip button
+  const clearChipBtn = viewEl.querySelector('.sc-mchip-clear');
+  if (clearChipBtn) clearChipBtn.click();
+  const afterClearChip = !!viewEl.querySelector('.sc-mchip');
+  const afterClearCount = getUncatCount();
+  const afterClearKeys = getUncatKeys();
+
+  // Click 'objects.h' twice to verify toggle-off behavior
+  objBtn.click();
+  objBtn.click();
+  const afterToggleKeys = getUncatKeys();
+  const afterToggleChip = !!viewEl.querySelector('.sc-mchip');
+
+  // > 8 manifests (10 manifests) ALL 100% -> collapsed <details> with summary 'Manifest breakdown (10 manifests)'
+  const tenAllCompleteAnchors = [];
+  for (let i = 1; i <= 10; i++) {
+    tenAllCompleteAnchors.push({id: 'c' + i, anchor_key: 'm' + String(i).padStart(2, '0') + '.h:SYM', kind: 'symbol', coverage_status: 'cataloged'});
+  }
+  const m10Complete = new Cart.store.Model({cluster: {id: 'ten100', version: 1}, records: {entity: [], fact: [], 'source-anchor': tenAllCompleteAnchors}}, {layer_kind: 'source-catalog'});
+  const sc10Complete = G.renderScorecard(m10Complete, []);
+  const det10Complete = sc10Complete.querySelector('.sc-manifests');
+  const det10CompleteOpen = !!(det10Complete && det10Complete.getAttribute('open') !== null);
+  const det10CompleteSummary = det10Complete && det10Complete.querySelector('summary') ? det10Complete.querySelector('summary').textContent : '';
+  const det10CompleteRows = det10Complete ? det10Complete.querySelector('tbody').querySelectorAll('tr').length : 0;
+
+  // > 8 manifests (10 manifests) with 1 incomplete -> OPEN <details> by default, incomplete manifest sorted first
+  const tenWithGapAnchors = tenAllCompleteAnchors.slice();
+  tenWithGapAnchors[7] = {id: 'c8', anchor_key: 'm08.h:SYM', kind: 'symbol', coverage_status: 'uncataloged'};
+  const m10Gap = new Cart.store.Model({cluster: {id: 'tengap', version: 1}, records: {entity: [], fact: [], 'source-anchor': tenWithGapAnchors}}, {layer_kind: 'source-catalog'});
+  const sc10Gap = G.renderScorecard(m10Gap, []);
+  const det10Gap = sc10Gap.querySelector('.sc-manifests');
+  const det10GapOpen = !!(det10Gap && det10Gap.getAttribute('open') !== null);
+  const det10GapFirstManifest = det10Gap ? det10Gap.querySelector('tbody').querySelectorAll('tr')[0].getAttribute('data-manifest') : null;
+
+  console.log(JSON.stringify({
+    sameExport: Cart.gaps.manifestCoverage === Cart.gapsView.manifestCoverage,
+    emptyLen: emptyManifests.length,
+    rows,
+    badgeText,
+    manifestDetailsOpen: !!(manifestDetails && manifestDetails.getAttribute('open') !== null),
+    headerTexts,
+    renderedOrder,
+    clickableManifests,
+    nonClickableManifests,
+    initUncatOpen,
+    initUncatCount,
+    initUncatKeys,
+    afterSrcOpen,
+    afterSrcCount,
+    afterSrcKeys,
+    afterSrcChip,
+    srcBtnActive,
+    afterObjCount,
+    afterObjKeys,
+    afterObjChip,
+    srcBtnInactiveAfterSwitch,
+    objBtnActive,
+    afterClearChip,
+    afterClearCount,
+    afterClearKeys,
+    afterToggleKeys,
+    afterToggleChip,
+    det10CompleteOpen,
+    det10CompleteSummary,
+    det10CompleteRows,
+    det10GapOpen,
+    det10GapFirstManifest
+  }));
+})().catch(e => { console.error(e); process.exit(1); });
+")
+
+(fiveam:test ui-cycle7-manifest-coverage-breakdown
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; Cycle 7 manifest coverage not checked")
+      (let* ((root (namestring (ui-source-root)))
+             (res (parse-json (uiop:run-program (list "node" "-e" *ui-cycle7-manifests-harness* root)
+                                                :output :string :error-output :string)))
+             (rows (coerce (gethash "rows" res) 'list)))
+        (fiveam:is-true (gethash "sameExport" res))
+        (fiveam:is (= 0 (gethash "emptyLen" res)))
+        ;; Manifest grouping, counts, pct, and sort order (uncataloged DESC, total DESC, manifest ASC)
+        (fiveam:is (equal '("src" "objects.h" "(other)" "dat" "monflag.h" "include/config.h" "objclass.h")
+                          (mapcar (lambda (r) (gethash "manifest" r)) rows)))
+        (flet ((mrow (name) (find-if (lambda (r) (equal name (gethash "manifest" r))) rows)))
+          (let ((src (mrow "src"))
+                (obj (mrow "objects.h"))
+                (dat (mrow "dat"))
+                (oth (mrow "(other)")))
+            (fiveam:is (= 5 (gethash "total" src)))
+            (fiveam:is (= 2 (gethash "cataloged" src)))
+            (fiveam:is (= 0 (gethash "outOfScope" src)))
+            (fiveam:is (= 3 (gethash "uncataloged" src)))
+            (fiveam:is (= 40 (gethash "pct" src)))
+            (fiveam:is (= 4 (gethash "total" obj)))
+            (fiveam:is (= 2 (gethash "cataloged" obj)))
+            (fiveam:is (= 1 (gethash "outOfScope" obj)))
+            (fiveam:is (= 1 (gethash "uncataloged" obj)))
+            (fiveam:is (= 75 (gethash "pct" obj)))
+            (fiveam:is (= 3 (gethash "total" dat)))
+            (fiveam:is (= 2 (gethash "cataloged" dat)))
+            (fiveam:is (= 1 (gethash "outOfScope" dat)))
+            (fiveam:is (= 0 (gethash "uncataloged" dat)))
+            (fiveam:is (= 100 (gethash "pct" dat)))
+            (fiveam:is (= 1 (gethash "total" oth)))
+            (fiveam:is (= 1 (gethash "uncataloged" oth)))
+            (fiveam:is (= 0 (gethash "pct" oth)))))
+        ;; Rendered manifest breakdown table & summary badge inside Gaps & Gate
+        (fiveam:is (equal "7 manifests" (gethash "badgeText" res)))
+        (fiveam:is-true (gethash "manifestDetailsOpen" res))
+        (fiveam:is (equal '("Manifest" "Total" "Cataloged" "Out of Scope" "Uncataloged" "% Coverage")
+                          (coerce (gethash "headerTexts" res) 'list)))
+        (fiveam:is (equal '("src" "objects.h" "(other)" "dat" "monflag.h" "include/config.h" "objclass.h")
+                          (coerce (gethash "renderedOrder" res) 'list)))
+        (fiveam:is (equal '("src" "objects.h" "(other)")
+                          (coerce (gethash "clickableManifests" res) 'list)))
+        (fiveam:is (equal '("dat" "monflag.h" "include/config.h" "objclass.h")
+                          (coerce (gethash "nonClickableManifests" res) 'list)))
+        ;; Clicking incomplete manifest filters uncataloged anchors & expands details
+        (fiveam:is (null (gethash "initUncatOpen" res)))
+        (fiveam:is (equal "5 of 5 uncataloged" (gethash "initUncatCount" res)))
+        (fiveam:is (= 5 (length (gethash "initUncatKeys" res))))
+        (fiveam:is-true (gethash "afterSrcOpen" res))
+        (fiveam:is (equal "3 of 5 uncataloged" (gethash "afterSrcCount" res)))
+        (fiveam:is (equal '("src:mhitu.c" "src:monmove.c" "src:uhitm.c")
+                          (coerce (gethash "afterSrcKeys" res) 'list)))
+        (fiveam:is (search "src" (gethash "afterSrcChip" res)))
+        (fiveam:is-true (gethash "srcBtnActive" res))
+        ;; Switching to another incomplete manifest updates filter & active chip
+        (fiveam:is (equal "1 of 5 uncataloged" (gethash "afterObjCount" res)))
+        (fiveam:is (equal '("objects.h:AXE") (coerce (gethash "afterObjKeys" res) 'list)))
+        (fiveam:is (search "objects.h" (gethash "afterObjChip" res)))
+        (fiveam:is-true (gethash "srcBtnInactiveAfterSwitch" res))
+        (fiveam:is-true (gethash "objBtnActive" res))
+        ;; Clicking clear chip restores full uncataloged list
+        (fiveam:is (null (gethash "afterClearChip" res)))
+        (fiveam:is (equal "5 of 5 uncataloged" (gethash "afterClearCount" res)))
+        (fiveam:is (= 5 (length (gethash "afterClearKeys" res))))
+        ;; Clicking same manifest button twice toggles filter off
+        (fiveam:is (= 5 (length (gethash "afterToggleKeys" res))))
+        (fiveam:is (null (gethash "afterToggleChip" res)))
+        ;; > 8 manifests collapsible <details> behavior
+        (fiveam:is (null (gethash "det10CompleteOpen" res)) ">8 manifests all 100% collapses by default")
+        (fiveam:is (search "Manifest breakdown (10 manifests)" (gethash "det10CompleteSummary" res)))
+        (fiveam:is (= 10 (gethash "det10CompleteRows" res)))
+        (fiveam:is-true (gethash "det10GapOpen" res) ">8 manifests with any uncataloged opens by default")
+        (fiveam:is (equal "m08.h" (gethash "det10GapFirstManifest" res))))))

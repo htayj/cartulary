@@ -6,6 +6,49 @@ function fmtPct(pct) {
   return (pct === Math.floor(pct) ? String(pct) : pct.toFixed(1)) + '%';
 }
 
+function pctClass(pct) {
+  if (pct === null || pct === undefined) return 'mut';
+  if (pct >= 100) return 'sc-ok';
+  if (pct <= 0) return 'sc-bad';
+  return 'sc-warn';
+}
+
+function anchorManifest(a) {
+  var key = a && a.anchor_key ? String(a.anchor_key) : '';
+  var idx = key.indexOf(':');
+  if (idx > 0) return key.slice(0, idx);
+  if (a && a.source_path && String(a.source_path).trim()) return String(a.source_path).trim();
+  return '(other)';
+}
+
+function manifestCoverage(m) {
+  if (!m || !m.anchors || !m.anchors.size) return [];
+  var byManifest = new Map();
+  m.anchors.forEach(function (a) {
+    var name = anchorManifest(a);
+    var row = byManifest.get(name);
+    if (!row) {
+      row = {manifest: name, total: 0, cataloged: 0, outOfScope: 0, uncataloged: 0, pct: 100};
+      byManifest.set(name, row);
+    }
+    row.total++;
+    if (a.coverage_status === 'cataloged') row.cataloged++;
+    else if (a.coverage_status === 'out-of-scope') row.outOfScope++;
+    else row.uncataloged++;
+  });
+  var rows = [];
+  byManifest.forEach(function (row) {
+    row.pct = row.total ? Math.round(((row.cataloged + row.outOfScope) / row.total) * 100) : 100;
+    rows.push(row);
+  });
+  rows.sort(function (a, b) {
+    if (b.uncataloged !== a.uncataloged) return b.uncataloged - a.uncataloged;
+    if (b.total !== a.total) return b.total - a.total;
+    return a.manifest < b.manifest ? -1 : a.manifest > b.manifest ? 1 : 0;
+  });
+  return rows;
+}
+
 function symbolCoverage(m) {
   if (!m || !m.anchors || !m.anchors.size) return null;
   var cataloged = 0, outOfScope = 0, uncataloged = [];
@@ -112,6 +155,7 @@ function contradictionFindings(findings) {
 function computeScorecard(m, findings) {
   return {
     symbols: symbolCoverage(m),
+    manifests: manifestCoverage(m),
     facets: schemaFacetCompleteness(m),
     contradictions: contradictionFindings(findings)
   };
@@ -141,11 +185,33 @@ function renderContradictions(contra) {
     }, h('ul', {'class': 'plain sc-clist'})));
 }
 
-function renderSymbolCoverage(sym) {
+function renderSymbolCoverage(sym, manifests) {
   if (!sym) return null;
+  manifests = manifests || [];
   var catW = sym.total > 0 ? ((sym.cataloged / sym.total) * 100).toFixed(2) + '%' : '0%';
   var oosW = sym.total > 0 ? ((sym.outOfScope / sym.total) * 100).toFixed(2) + '%' : '0%';
+  var manifestLabel = manifests.length + ' manifest' + (manifests.length === 1 ? '' : 's');
+  var activeManifest = null;
+  var manifestBtns = [];
   var uncatNode = null;
+  var uncatSummary = null;
+  var drawUncat = null;
+
+  function setManifestFilter(manifest) {
+    activeManifest = manifest || null;
+    manifestBtns.forEach(function (entry) {
+      var on = activeManifest === entry.manifest;
+      entry.btn.classList.toggle('is-active', on);
+      entry.btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      entry.tr.classList.toggle('sc-mactive', on);
+    });
+    if (activeManifest && uncatNode) {
+      uncatNode.open = true;
+      uncatNode.setAttribute('open', '');
+    }
+    if (drawUncat) drawUncat();
+  }
+
   if (sym.uncatalogedCount > 0) {
     var kinds = {};
     sym.uncataloged.forEach(function (a) { if (a.kind) kinds[a.kind] = 1; });
@@ -154,17 +220,39 @@ function renderSymbolCoverage(sym) {
     var kindSel = kindKeys.length > 1
       ? d.select([['', 'all kinds']].concat(kindKeys.map(function (k) { return [k, k]; })), '', {'aria-label': 'Anchor kind'})
       : null;
+    var chipHost = h('span', {'class': 'sc-mchip-host'});
     var countEl = h('span', {'class': 'mut sc-ucount'});
     var listHost = h('div', {'class': 'sc-ulist'});
-    function drawUncat() {
+    uncatSummary = h('summary', null, 'Uncataloged anchors (' + sym.uncatalogedCount + ')');
+    drawUncat = function () {
       var needle = qIn.value.trim().toLowerCase();
       var k = kindSel ? kindSel.value : '';
       var matched = sym.uncataloged.filter(function (a) {
+        if (activeManifest && anchorManifest(a) !== activeManifest) return false;
         if (k && a.kind !== k) return false;
         if (!needle) return true;
         var hay = [a.anchor_key, a.kind, a.locator, a.title].filter(Boolean).join(' ').toLowerCase();
         return hay.indexOf(needle) >= 0;
       });
+      if (activeManifest) {
+        d.replace(chipHost,
+          h('span', {'class': 'sc-mchip', 'data-manifest': activeManifest},
+            'manifest: ',
+            h('code', null, activeManifest),
+            ' ',
+            h('button', {
+              type: 'button',
+              'class': 'sc-mchip-clear',
+              'aria-label': 'Clear manifest filter',
+              title: 'Clear manifest filter',
+              onclick: function () { setManifestFilter(null); }
+            }, '×')));
+      } else {
+        d.clear(chipHost);
+      }
+      d.replace(uncatSummary, activeManifest
+        ? 'Uncataloged anchors (' + sym.uncatalogedCount + ' — manifest: ' + activeManifest + ')'
+        : 'Uncataloged anchors (' + sym.uncatalogedCount + ')');
       d.replace(countEl, matched.length + ' of ' + sym.uncatalogedCount + ' uncataloged');
       d.replace(listHost, matched.length
         ? d.more(matched, 50, function (a) {
@@ -175,19 +263,70 @@ function renderSymbolCoverage(sym) {
             a.title && a.title !== a.anchor_key ? [' ', h('span', {'class': 'mut'}, '— ' + a.title)] : null);
         }, h('ul', {'class': 'plain'}))
         : h('p', {'class': 'mut'}, 'No uncataloged anchors match this filter.'));
-    }
+    };
     qIn.addEventListener('input', d.debounce(drawUncat, 120));
     if (kindSel) kindSel.addEventListener('change', drawUncat);
     drawUncat();
     uncatNode = h('details', {'class': 'sc-uncat'},
-      h('summary', null, 'Uncataloged anchors (' + sym.uncatalogedCount + ')'),
-      h('div', {'class': 'bar sc-ubar'}, qIn, kindSel, countEl),
+      uncatSummary,
+      h('div', {'class': 'bar sc-ubar'}, qIn, kindSel, chipHost, countEl),
       listHost);
   }
+
+  var manifestNode = null;
+  if (manifests.length > 0) {
+    var hasIncompleteManifest = manifests.some(function (r) { return r.uncataloged > 0; });
+    var collapseDefault = manifests.length > 8 && !hasIncompleteManifest;
+    var mTable = h('div', {'class': 'sc-mwrap'},
+      h('table', {'class': 'grid sc-table sc-mtable', 'aria-label': 'By Manifest'},
+        h('thead', null, h('tr', null,
+          h('th', null, 'Manifest'),
+          h('th', {'class': 'sc-num'}, 'Total'),
+          h('th', {'class': 'sc-num'}, 'Cataloged'),
+          h('th', {'class': 'sc-num'}, 'Out of Scope'),
+          h('th', {'class': 'sc-num'}, 'Uncataloged'),
+          h('th', {'class': 'sc-num'}, '% Coverage'))),
+        h('tbody', null, manifests.map(function (r) {
+          var pCls = pctClass(r.pct);
+          var btn = null;
+          var nameCell = null;
+          if (r.uncataloged > 0) {
+            btn = h('button', {
+              type: 'button',
+              'class': 'sc-mbtn',
+              'data-manifest': r.manifest,
+              'aria-pressed': 'false',
+              title: 'Filter uncataloged anchors to ' + r.manifest,
+              onclick: function () { setManifestFilter(activeManifest === r.manifest ? null : r.manifest); }
+            }, r.manifest);
+            nameCell = btn;
+          } else {
+            nameCell = h('span', {'class': 'sc-mname'}, r.manifest);
+          }
+          var tr = h('tr', {'data-manifest': r.manifest},
+            h('td', {'class': 'sc-manifest'}, nameCell),
+            h('td', {'class': 'sc-num'}, String(r.total)),
+            h('td', {'class': 'sc-num'}, String(r.cataloged)),
+            h('td', {'class': 'sc-num' + (r.outOfScope ? '' : ' mut')}, String(r.outOfScope)),
+            h('td', {'class': 'sc-num' + (r.uncataloged ? ' sc-warn' : ' mut')}, String(r.uncataloged)),
+            h('td', {'class': 'sc-num sc-pct-cell ' + pCls},
+              h('span', null, fmtPct(r.pct)),
+              h('span', {'class': 'sc-mini', 'aria-hidden': 'true'},
+                h('span', {'class': 'sc-mini-fill ' + pCls, style: {width: r.pct + '%'}}))));
+          if (btn) manifestBtns.push({manifest: r.manifest, btn: btn, tr: tr});
+          return tr;
+        }))));
+    var mSummary = collapseDefault
+      ? h('summary', null, 'Manifest breakdown (' + manifestLabel + ') ', d.pill('100%', 'ok'))
+      : h('summary', null, 'By Manifest (' + manifestLabel + ')');
+    manifestNode = h('details', {'class': 'sc-manifests', open: !collapseDefault}, mSummary, mTable);
+  }
+
   return h('div', {'class': 'sc-sec sc-symbols'},
     h('div', {'class': 'sc-sh'},
       h('strong', null, 'Symbol Enumeration Coverage'),
       h('span', {'class': 'sc-pct'},
+        manifests.length ? [d.pill(manifestLabel, 'sc-mcount'), ' '] : null,
         h('span', {'class': 'mut'}, sym.covered + ' / ' + sym.total + ' '),
         d.pill(fmtPct(sym.pct), sym.pct >= 100 ? 'ok' : 'advisory'))),
     h('div', {'class': 'sc-bar', role: 'progressbar', 'aria-label': 'Symbol enumeration coverage',
@@ -203,6 +342,7 @@ function renderSymbolCoverage(sym) {
       h('span', {'class': 'sc-stat' + (sym.uncatalogedCount ? ' sc-warn' : '')},
         h('span', {'class': 'sc-sw sc-sw-unc', 'aria-hidden': 'true'}),
         h('span', {'class': 'mut'}, 'Uncataloged '), h('strong', null, String(sym.uncatalogedCount)))),
+    manifestNode,
     uncatNode);
 }
 
@@ -214,13 +354,6 @@ function renderSchemaFacets(facets) {
     ? h('input', {type: 'checkbox', 'aria-label': 'Show only incomplete facet rows'})
     : null;
   var host = h('div', {'class': 'sc-fwrap'});
-
-  function pctClass(pct) {
-    if (pct === null) return 'mut';
-    if (pct >= 100) return 'sc-ok';
-    if (pct <= 0) return 'sc-bad';
-    return 'sc-warn';
-  }
 
   function rootNote(n) {
     if (!n) return null;
@@ -292,17 +425,20 @@ function renderScorecard(m, findings) {
           ? d.pill(sc.contradictions.total + ' contradiction' + (sc.contradictions.total === 1 ? '' : 's'), 'blocking')
           : d.pill('0 contradictions', 'ok'))),
     renderContradictions(sc.contradictions),
-    renderSymbolCoverage(sc.symbols),
+    renderSymbolCoverage(sc.symbols, sc.manifests),
     renderSchemaFacets(sc.facets));
 }
 
 Cart.gaps = {
+  anchorManifest: anchorManifest,
+  manifestCoverage: manifestCoverage,
   symbolCoverage: symbolCoverage,
   schemaFacetCompleteness: schemaFacetCompleteness,
   contradictionFindings: contradictionFindings,
   computeScorecard: computeScorecard,
   renderScorecard: renderScorecard
 };
+Cart.gapsView = Cart.gaps;
 
 Cart.registerView({
   id: 'gaps', label: 'Gaps & Gate', order: 30, needs: ['jsonl'],
