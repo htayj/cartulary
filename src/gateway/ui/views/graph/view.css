@@ -13,7 +13,7 @@
 [data-view="graph"] .gsubset-pill{display:inline-flex;align-items:center;gap:6px;border-color:var(--acc);color:var(--acc);background:var(--sel);padding:1px 8px}
 [data-view="graph"] .gsubset-btn{font-size:11px;padding:0 6px;border-color:var(--acc);color:var(--acc);background:var(--card)}
 [data-view="graph"] .gfilters{font-size:12px}
-[data-view="graph"] .gpill{font:inherit;font-size:12px;display:inline-flex;align-items:center;gap:2px;padding:0 7px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+[data-view="graph"] .gpill{font:inherit;font-size:12px;display:inline-flex;align-items:center;gap:2px;padding:0 7px;border-radius:var(--radius-pill);border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 [data-view="graph"] .gpill.off{opacity:.45;text-decoration:line-through}
 [data-view="graph"] .gswatch{vertical-align:middle}
 [data-view="graph"] .gpreds{position:relative}
@@ -94,24 +94,13 @@
 [data-view="graph"] .gd-facts th{text-align:left;font-weight:normal;color:var(--mut);width:38%;vertical-align:top}
 [data-view="graph"] .gd-anchors{font-size:12px;margin:4px 0;overflow-wrap:anywhere}
 [data-view="graph"] .rubber{stroke:var(--warn);stroke-width:2;stroke-dasharray:5 3;pointer-events:none}
-html[data-theme^=genera] [data-view="graph"] .gsvg,html[data-theme^=genera] [data-view="graph"] .gdrawer{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg)}
 html[data-theme^=genera] [data-view="graph"] .gn .shape{stroke:var(--g-fg);stroke-width:1.2}
-html[data-theme^=genera] [data-view="graph"] .k-stub .shape{fill:var(--g-bg);stroke-dasharray:2 2}
-html[data-theme^=genera] [data-view="graph"] .gn.imported .shape{stroke-dasharray:3 2}
-html[data-theme^=genera] [data-view="graph"] .ring-complete .ring{stroke:var(--g-ok)}
-html[data-theme^=genera] [data-view="graph"] .ring-partial .ring{stroke:var(--g-warn)}
 html[data-theme^=genera] [data-view="graph"] .gn .ring-bg{stroke:var(--g-sub)}
 html[data-theme^=genera] [data-view="graph"] .gn.selected .shape{stroke:var(--g-fg);stroke-width:3}
 html[data-theme^=genera] [data-view="graph"] .gn.hit .shape{stroke:var(--g-warn);stroke-width:3}
-html[data-theme^=genera] [data-view="graph"] .glabel{fill:var(--g-fg);stroke:var(--g-bg);font-family:var(--mono)}
-html[data-theme^=genera] [data-view="graph"] .gd-kind{border:1px solid var(--g-fg);border-radius:0}
 html[data-theme^=genera] [data-view="graph"] .ge.f-synthesis{stroke:var(--g-rel)}
 html[data-theme^=genera] [data-view="graph"] .ge.disputed{stroke:var(--g-bad);stroke-width:2.5;stroke-dasharray:1 2}
-html[data-theme^=genera] [data-view="graph"] .ge.pending,html[data-theme^=genera] [data-view="graph"] .rubber{stroke:var(--g-warn)}
-html[data-theme^=genera] [data-view="graph"] .gpill,html[data-theme^=genera] [data-view="graph"] .gpreds>summary,html[data-theme^=genera] [data-view="graph"] .gpreds-body{border:1px solid var(--g-fg);border-radius:0;color:var(--g-fg);background:var(--g-bg);box-shadow:none}
 html[data-theme^=genera] [data-view="graph"] .gpill[aria-pressed=true]{background:var(--g-fg);color:var(--g-bg)}
 html[data-theme^=genera] [data-view="graph"] .gpill[aria-pressed=true] .shape{stroke:var(--g-bg)}
 html[data-theme^=genera] [data-view="graph"] .gnotice{color:var(--g-warn);font-weight:bold}
-html[data-theme^=genera] [data-view="graph"] .gguard-pill{border:1px solid var(--g-warn);border-radius:0;color:var(--g-warn);background:var(--g-bg)}
-html[data-theme^=genera] [data-view="graph"] .gsubset-pill{border:1px solid var(--g-acc);border-radius:0;color:var(--g-acc);background:var(--g-tint)}
-html[data-theme^=genera] [data-view="graph"] .gsubset-btn{border:1px solid var(--g-acc);border-radius:0;color:var(--g-acc);background:var(--g-bg)}
+html[data-theme^=genera] [data-view="graph"] .gguard-pill{background:var(--g-bg)}

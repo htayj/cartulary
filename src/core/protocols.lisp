@@ -91,34 +91,23 @@ IF-EXISTS is :error or :replace. Returns the persisted cluster version."))
     (notify-cluster-change cluster-id version :action "replace_snapshot")
     version))
 
-(defmethod export-cluster ((backend storage-backend) cluster-id format stream
-                           &key (include-justifications t include-justifications-p)
-                                status encoding subgraph (hops 0) (closed t)
-                                since-revision dedup-anchors justifications
-                                profile mode tms)
+(defmethod export-cluster ((backend storage-backend) cluster-id format stream &rest options)
   (let* ((fmt (check-vocab 'export-format format :field "format"))
+         (justifications (getf options :justifications))
+         (since-revision (getf options :since-revision))
+         (inc-prop (nth-value 2 (get-properties options '(:include-justifications))))
          (load-justs (cond ((eq justifications :false) nil)
                            ((member justifications '(:true :auto)) t)
-                           (include-justifications-p include-justifications)
+                           (inc-prop (getf options :include-justifications))
                            (t t)))
          (*export-events* (when since-revision
                             (list-events backend :cluster-id cluster-id))))
-    (write-snapshot fmt
-                    (load-cluster-snapshot backend cluster-id
-                                           :include-justifications load-justs)
-                    stream
-                    :include-justifications load-justs
-                    :status status
-                    :encoding encoding
-                    :subgraph subgraph
-                    :hops hops
-                    :closed closed
-                    :since-revision since-revision
-                    :dedup-anchors dedup-anchors
-                    :justifications justifications
-                    :profile profile
-                    :mode mode
-                    :tms tms)))
+    (apply #'write-snapshot fmt
+           (load-cluster-snapshot backend cluster-id
+                                  :include-justifications load-justs)
+           stream
+           :include-justifications load-justs
+           (alexandria:remove-from-plist options :include-justifications))))
 
 ;;; entity-resolver (ACTION_PLAN §2.2)
 

@@ -475,7 +475,7 @@ function mountHierarchy(el, ctx) {
     var kids = (G.out.get(n.id) || []).length, parents = (G.parents.get(n.id) || new Set()).size;
     var e = n.kind === 'entity' ? m.entity(n.id) : null;
     d.replace(detail,
-      P(n.obj, n.ptype), ' ', h('span', {'class': 'meta meta-' + n.meta}, n.meta), ' ',
+      P(n.obj, n.ptype), ' ', d.metaBadge(n.meta), ' ',
       h('span', {'class': 'mut'}, parents + ' parent(s) · ' + kids + ' child(ren)' + (n.imported ? ' · imported' : '')), ' ',
       e && e.summary ? h('span', {'class': 'hsum'}, e.summary.length > 120 ? e.summary.slice(0, 119) + '…' : e.summary) : null, ' ',
       canAddChild(n.id) ? d.button('+ child', function () { addChild(n.id); }, {'class': 'act primary', title: 'Tell a new child edge under this node'}) : null,

@@ -52,11 +52,8 @@
 [data-view="frame"] .ftgrid tr.added td{background:color-mix(in srgb,var(--ok) 8%,transparent)}
 [data-view="frame"] .ftgrid tr.inherited td{font-style:italic}
 [data-view="frame"] .fents{margin-top:10px;font-size:13px}
-html[data-theme^=genera] [data-view="frame"] .ftab{border:1px solid var(--g-fg);color:var(--g-fg);border-radius:0}
+html[data-theme^=genera] [data-view="frame"] .ftab{color:var(--g-fg)}
 html[data-theme^=genera] [data-view="frame"] .ftab[aria-selected=true]{background:var(--g-fg);color:var(--g-bg);box-shadow:none}
-html[data-theme^=genera] [data-view="frame"] .fgroup,html[data-theme^=genera] [data-view="frame"] .ftypes-list{border:1px solid var(--g-fg);border-radius:0}
-html[data-theme^=genera] [data-view="frame"] .fslot{border-bottom:1px dotted var(--g-fg)}
-html[data-theme^=genera] [data-view="frame"] .falt.chosen{color:var(--g-fg)}
 html[data-theme^=genera] [data-view="frame"] .freq,html[data-theme^=genera] [data-view="frame"] .fqueue,html[data-theme^=genera] [data-view="frame"] .comp-complete,html[data-theme^=genera] [data-view="frame"] .comp-partial,html[data-theme^=genera] [data-view="frame"] .comp-empty,html[data-theme^=genera] [data-view="frame"] .comp-stub{color:var(--g-fg)}
 html[data-theme^=genera] [data-view="frame"] .ftype.active{background:var(--g-fg);color:var(--g-bg);box-shadow:none}
 html[data-theme^=genera] [data-view="frame"] .ftype.active .pres,html[data-theme^=genera] [data-view="frame"] .ftype.active .mut,html[data-theme^=genera] [data-view="frame"] .ftype.active .meta{color:var(--g-bg);border-color:var(--g-bg)}

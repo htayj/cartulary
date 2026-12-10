@@ -4,6 +4,10 @@
   :test #'string=
   :documentation "Version of the frozen ACTION_PLAN §2 contract. Bump on any contract change.")
 
+(alexandria:define-constant +embedding-dimension+ 384
+  :test #'=
+  :documentation "Dimension of entity embedding vectors.")
+
 (defvar *vocabularies* (make-hash-table :test 'eq)
   "Closed vocabulary name → list of member keywords.")
 

@@ -3,7 +3,7 @@
   (:local-nicknames (#:jzon #:com.inuoe.jzon))
   (:export
    ;; vocab
-   #:+contract-version+
+   #:+contract-version+ #:+embedding-dimension+
    #:layer-kind #:+layer-kinds+ #:meta-kind #:+meta-kinds+
    #:fact-status #:+fact-statuses+ #:+live-fact-statuses+ #:fact-live-p
    #:derivation-operator #:+derivation-operators+
@@ -62,6 +62,8 @@
    #:record #:define-record #:validate-record #:kebab->snake
    #:record-spec-for #:record-spec-named #:record-spec-by-wire-name #:record-wire-name
    #:record-sort-key
+   #:copy-field-value #:copy-record #:copy-record-with
+   #:record-cluster-id #:check-record-cluster
    #:record-spec-name #:record-spec-wire-name #:record-spec-key-slots #:record-spec-fields
    #:field-slot #:field-accessor #:field-wire-key #:field-kind #:field-required
    ;; object refs
@@ -133,8 +135,9 @@
    #:changeset-commit-id #:changeset-agent-id #:changeset-created-at
    #:changeset-cluster-record #:changeset-inserts #:changeset-upserts #:changeset-updates
    #:changeset-empty-p #:changeset-insert #:changeset-upsert #:changeset-update
+   #:check-entity-rename-bounds #:apply-entity-rename-to-record
    ;; snapshot
-   #:+snapshot-record-slots+ #:cluster-snapshot #:make-cluster-snapshot
+   #:+snapshot-record-slots+ #:snapshot-record-slot #:cluster-snapshot #:make-cluster-snapshot
    #:snapshot-cluster #:snapshot-entities #:snapshot-facts #:snapshot-justifications
    #:snapshot-schema-cards #:snapshot-predicate-defs #:snapshot-anchors
    #:snapshot-cq-resolutions #:snapshot-alignments #:snapshot-profiles
@@ -163,14 +166,16 @@
    ;; wire / json
    #:*json-escape-non-ascii*
    #:wire-form #:result->json
-   #:json-object #:parse-json #:json-null-p #:write-json #:json-string #:snake->kebab
+   #:json-object #:parse-json #:json-null-p #:write-json #:write-object-ref-json #:json-string #:snake->kebab
    #:encode-field-value #:decode-field-value #:record->json #:json->record
    ;; normalize & export
    #:*export-events* #:*rdf-escape-non-ascii*
-   #:normalize-term #:slugify
+   #:nfkc-lowercase #:normalize-term #:slugify
    #:encode-export-string #:prepare-export-snapshot
    #:snapshot->jsonl #:snapshot->jsonl-string #:jsonl->snapshot
-   #:read-sexp-forms #:statice-dump->snapshot #:parse-joshua-derivations
+   #:read-sexp-forms #:lisp-string-literal #:lisp-single-float-literal
+   #:classify-literal-object #:sort-facts-canonically
+   #:statice-dump->snapshot #:parse-joshua-derivations
    #:snapshot->statice #:snapshot->joshua
    ;; rdf terms & trig
    #:+meta+ #:+rdf+ #:+xsd+ #:cat #:cy #:rdf #:xsd #:entity-iri #:predicate-iri #:cluster-iri

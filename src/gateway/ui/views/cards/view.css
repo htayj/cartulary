@@ -37,11 +37,8 @@
 [data-view="cards"] .compare td,[data-view="cards"] .compare th{font-size:12px}
 [data-view="cards"] .compare tr.differs td:first-child{font-weight:700}
 [data-view="cards"] .compare td.missing{color:var(--mut);font-style:italic}
-html[data-theme^=genera] [data-view="cards"] .ecard{border:1px solid var(--g-fg);border-radius:0;font-family:var(--mono);font-size:13px}
-html[data-theme^=genera] [data-view="cards"] .ecard.pinned{box-shadow:3px 3px 0 0 var(--g-fg)}
+html[data-theme^=genera] [data-view="cards"] .ecard{font-size:13px}
+html[data-theme^=genera] [data-view="cards"] .ecard.pinned{box-shadow:var(--shadow-pop)}
 html[data-theme^=genera] [data-view="cards"] .ecard.focused{outline:2px solid var(--g-acc);box-shadow:none}
 html[data-theme^=genera] [data-view="cards"] .ecard.has-findings{border-left:4px double var(--g-warn)}
-html[data-theme^=genera] [data-view="cards"] .disputes{border:1px solid var(--g-bad);border-radius:0}
-html[data-theme^=genera] [data-view="cards"] .pin{color:var(--g-acc)}
 html[data-theme^=genera] [data-view="cards"] .relprose{border-left:2px solid var(--g-acc)}
-html[data-theme^=genera] [data-view="cards"] .rp-glyph{color:var(--g-acc)}

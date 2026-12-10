@@ -366,6 +366,84 @@ Model.prototype.sortedEntities = function () {
   return list.sort(function (a, b) { return a.qid < b.qid ? -1 : a.qid > b.qid ? 1 : 0; });
 };
 
+function computeTypeCounts(m, opts) {
+  opts = opts || {};
+  var counts = new Map();
+  var total = 0;
+  var untyped = 0;
+  var includeAncestors = opts.includeAncestors !== false;
+  if (opts.includeZeroSchema && m && m.schema) {
+    m.schema.forEach(function (_card, t) { if (t) counts.set(t, 0); });
+  }
+  var iter = opts.items || (m && m.entities) || [];
+  if (iter && typeof iter.forEach === 'function') {
+    iter.forEach(function (item) {
+      var e = item && item.e !== undefined ? item.e : item;
+      if (!e) return;
+      if (opts.excludeStubs && e.is_stub) return;
+      if (opts.meta && e.meta_kind !== opts.meta) return;
+      total++;
+      if (!e.type) { untyped++; return; }
+      var seen = {};
+      var lineage = includeAncestors && m && m.typeAncestors ? m.typeAncestors(e.type) : [e.type];
+      lineage.forEach(function (t) {
+        if (!t || seen[t]) return;
+        seen[t] = 1;
+        counts.set(t, (counts.get(t) || 0) + 1);
+      });
+    });
+  }
+  var list = [];
+  counts.forEach(function (count, type) { list.push({type: type, count: count}); });
+  var desc = opts.sort === 'desc';
+  list.sort(function (a, b) {
+    var diff = desc ? (b.count - a.count) : (a.count - b.count);
+    return diff || (a.type < b.type ? -1 : a.type > b.type ? 1 : 0);
+  });
+  if (opts.includeUntyped && untyped > 0) {
+    list.push({type: '__untyped__', label: '(untyped)', count: untyped});
+  }
+  return {total: total, types: list};
+}
+
+Model.prototype.typeCounts = function (opts) {
+  return computeTypeCounts(this, opts);
+};
+
+Model.prototype.anchorKeysFor = function (qids, opts) {
+  var m = this, keys = [];
+  opts = opts || {};
+  (qids || []).forEach(function (q) {
+    if (!q) return;
+    if (opts.firstMatch && keys.length) return;
+    if (opts.ownOnly && !m.entities.has(q)) return;
+    m.anchorsOfEntity(q).forEach(function (a) {
+      if (!a.missing && keys.indexOf(a.anchor_key) < 0) keys.push(a.anchor_key);
+    });
+  });
+  return keys;
+};
+
+Model.prototype.resolveRef = function (text, opts) {
+  opts = opts || {};
+  var v = String(text || '').trim();
+  if (!v) return opts.fallbackRaw ? v : null;
+  if (this.entity(v)) return v;
+  if (v.indexOf('#') < 0 && this.entity(this.id + '#' + v)) return this.id + '#' + v;
+  var lower = v.toLowerCase(), hit = null;
+  this.entities.forEach(function (e) {
+    if (hit) return;
+    if ((e.canonical_name || '').toLowerCase() === lower ||
+        e.slug === v ||
+        (e.aliases || []).some(function (a) { return String(a).toLowerCase() === lower; })) {
+      hit = e.qid;
+    }
+  });
+  if (hit) return hit;
+  if (opts.allowUnknownQid && v.indexOf('#') > 0) return v;
+  return opts.fallbackRaw ? v : null;
+};
+
 var listeners = [];
 var cache = new Map();
 var clusterList = null;
@@ -489,6 +567,6 @@ Cart.store = {
   },
   loadJustifications: loadJustifications,
   peek: peek, invalidate: invalidate, subscribe: subscribe,
-  Model: Model, PILLAR_FACETS: PILLAR_FACETS, PILLARS: PILLARS, TAXONOMY_PARENT_PREDS: TAXONOMY_PARENT_PREDS,
+  Model: Model, typeCounts: computeTypeCounts, PILLAR_FACETS: PILLAR_FACETS, PILLARS: PILLARS, TAXONOMY_PARENT_PREDS: TAXONOMY_PARENT_PREDS,
   isLive: isLive, isAbsent: isAbsent, isAbsentFact: isAbsentFact, objectQid: objectQid, factValue: factValue
 };

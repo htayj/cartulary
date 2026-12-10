@@ -1,9 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(design-clusters-importing sync-design-gate-premises synthesis-target-changes
-            impacted-design-entities)))
-
 ;;; Layer 3 meets the synthesis revisions: a design cluster pins one revision, so a reweight never
 ;;; touches it, but the design needs to hear which of its traced targets moved, and its facts follow
 ;;; the pinned revision's gate through the JTMS gate:<rev> premise.
@@ -25,15 +21,10 @@ statuses its flip implies (:blocked while the gate is not ready, :active again o
         (with-cluster-lock (kb design-id)
           (refresh-cluster-state kb design-id)
           (with-cluster-transaction (kb design-id state)
-            (let* ((wm (state-wm state))
-                   (updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id)))
-                                           (cartulary.jtms:status-updates (state-jtms state)))))
-              (when updates
-                (let ((changeset (make-changeset :cluster-id design-id :expected-version (state-version state))))
-                  (dolist (update updates)
-                    (apply #'changeset-update changeset :fact-status update))
-                  (commit-to-state kb state changeset)
-                  (push design-id changed))))))))
+            (let ((changeset (make-changeset :cluster-id design-id :expected-version (state-version state))))
+              (when (apply-jtms-retractions changeset (state-wm state) (state-jtms state) (now-timestamp) :settle nil)
+                (commit-to-state kb state changeset)
+                (push design-id changed)))))))
     (sort changed #'string<)))
 
 ;;; What moved between two revisions, as seen from a design that traced the older one

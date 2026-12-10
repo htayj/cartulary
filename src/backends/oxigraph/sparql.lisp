@@ -47,13 +47,6 @@
                           records
                           (remove-if (lambda (r) (typep r 'justification)) records)))))
 
-(defun check-owner (record id)
-  (let* ((spec (record-spec-for record))
-         (field (find-if (lambda (f) (member (field-wire-key f) '("cluster" "synth_cluster") :test #'equal))
-                         (record-spec-fields spec))))
-    (when (and field (not (equal id (slot-value record (field-slot field)))))
-      (invalid "cluster" "Record ~A belongs to a different cluster." (record-sort-key record)))))
-
 (defun update-record (update table cluster)
   (destructuring-bind (op &rest args) update
     (flet ((arg (key) (getf args key))
@@ -73,7 +66,7 @@
          (let* ((s (entity-iri (arg :qid))) (new (arg :entity)))
            (row s 'entity)
            (unless (equal (entity-qid new) (arg :qid)) (invalid "qid" "Entity definition changes its QID."))
-           (setf (gethash s table) (json->record 'entity (wire-form new)))))
+           (setf (gethash s table) (copy-record new))))
         (:entity-aliases
          (setf (entity-aliases (row (entity-iri (arg :qid)) 'entity)) (arg :aliases)))
         (:entity-tombstone
@@ -86,44 +79,19 @@
                 (old-iri (entity-iri old-qid))
                 (new-iri (entity-iri new-qid))
                 (old-ent (row old-iri 'entity)))
-           (unless (and (string= (qid-cluster-id old-qid) cid)
-                        (string= (qid-cluster-id new-qid) cid)
-                        (string= new-qid (make-qid cid new-slug)))
-             (invalid "new_slug" "Rename must stay within cluster ~A." cid))
+           (check-entity-rename-bounds cid old-qid new-qid new-slug)
            (when (gethash new-iri table)
              (error 'duplicate-entity :field "new_slug" :existing-qid new-qid
                                       :message (format nil "Entity ~A already exists." new-qid)))
            (remhash old-iri table)
            (setf (gethash new-iri table)
-                 (make-entity :cluster-id cid :slug new-slug
-                              :canonical-name (entity-canonical-name old-ent)
-                              :aliases (copy-list (arg :aliases))
-                              :summary (entity-summary old-ent)
-                              :type-slug (entity-type-slug old-ent)
-                              :meta-kind (entity-meta-kind old-ent)
-                              :stub-p (entity-stub-p old-ent)
-                              :tombstoned-p (entity-tombstoned-p old-ent)
-                              :created-by (entity-created-by old-ent)
-                              :created-at (entity-created-at old-ent)))
-           (maphash (lambda (k r)
-                      (declare (ignore k))
-                      (typecase r
-                        (fact
-                         (when (string= (fact-subject r) old-qid)
-                           (setf (fact-subject r) new-qid))
-                         (when (and (entity-object-p (fact-object r))
-                                    (string= (object-qid (fact-object r)) old-qid))
-                           (setf (fact-object r) (make-entity-object new-qid))))
-                        (alignment
-                         (when (string= (alignment-left-qid r) old-qid)
-                           (setf (alignment-left-qid r) new-qid))
-                         (when (string= (alignment-right-qid r) old-qid)
-                           (setf (alignment-right-qid r) new-qid))
-                         (when (member old-qid (alignment-distinguishing-invariant-qids r) :test #'string=)
-                           (setf (alignment-distinguishing-invariant-qids r)
-                                 (mapcar (lambda (q) (if (string= q old-qid) new-qid q))
-                                         (alignment-distinguishing-invariant-qids r)))))))
-                    table)))
+                 (apply-entity-rename-to-record old-ent old-qid new-qid
+                                                :new-slug new-slug :aliases (arg :aliases)))
+           (dolist (k (alexandria:hash-table-keys table))
+             (multiple-value-bind (updated changed)
+                 (apply-entity-rename-to-record (gethash k table) old-qid new-qid)
+               (when changed
+                 (setf (gethash k table) updated))))))
         (:anchor-coverage
          (let ((r (row (cat "anchor:" (arg :anchor-id)) 'source-anchor)))
            (setf (source-anchor-coverage-status r) (arg :status))
@@ -153,7 +121,7 @@
       (setf (gethash (resource r id) table) r)
       (when (typep r 'source-anchor) (setf (gethash (source-anchor-anchor-key r) anchor-keys) t)))
     (dolist (r (changeset-inserts cs))
-      (check-owner r id)
+      (check-record-cluster r id)
       (let ((s (resource r id)))
         (when (gethash s table)
           (if (typep r 'entity)
@@ -164,14 +132,14 @@
             (when (gethash key anchor-keys) (invalid "anchor_key" "Duplicate anchor ~A." key))
             (setf (gethash key anchor-keys) t)))
         ;; UPDATEs in this changeset must not mutate the caller's insert records.
-        (setf (gethash s table) (json->record (record-spec-name (record-spec-for r)) (wire-form r)))))
+        (setf (gethash s table) (copy-record r))))
     (dolist (r (changeset-inserts cs))
       (when (and (typep r 'justification) (not (gethash (cat "fact:" (justification-fact-id r)) table)))
         (error 'backend-error :backend "oxigraph" :cause "missing fact"
                :message (format nil "Justification ~A references missing fact ~A."
                                 (justification-id r) (justification-fact-id r)))))
     (dolist (r (changeset-upserts cs))
-      (check-owner r id)
+      (check-record-cluster r id)
       (setf (gethash (resource r id) table) r))
     (dolist (op (changeset-updates cs)) (update-record op table cluster))
     (alexandria:hash-table-values table)))
@@ -268,7 +236,7 @@
         (error 'stale-cluster-version :expected expected :actual (if old (cluster-version old) 0)))
       (let* ((records (when old (commit-inputs backend cs old)))
              (before (quad-set (if old (cons old records) nil) old))
-             (cluster (json->record 'cluster (wire-form (or (changeset-cluster-record cs) old))))
+             (cluster (copy-record (or (changeset-cluster-record cs) old)))
              (updated (apply-changes cs cluster records))
              (guard (if old
                         (format nil "GRAPH <~A> { ~A <~A> ?v . FILTER(?v = ~D) ~A }"
@@ -322,7 +290,7 @@
   (check-cluster-id cluster-id)
   (check-vocab 'import-if-exists if-exists :field "if_exists")
   (bt:with-lock-held ((writer-lock cluster-id))
-    (let* ((cluster (json->record 'cluster (wire-form (snapshot-cluster snapshot))))
+    (let* ((cluster (copy-record (snapshot-cluster snapshot)))
            (old (read-cluster backend cluster-id)))
       (unless (string= (cluster-id cluster) cluster-id)
         (invalid "cluster" "Snapshot cluster ~A does not match target cluster ~A."
@@ -334,7 +302,7 @@
       (let* ((records (snapshot-records snapshot :include-justifications t))
              (after (quad-set (cons cluster records) cluster))
              (empty (make-hash-table :test 'equal)))
-        (dolist (r records) (check-owner r cluster-id))
+        (dolist (r records) (check-record-cluster r cluster-id))
         (check-justification-targets snapshot)
         ;; Single atomic SPARQL Update: preserve review_events in prov-graph (never DROP prov-graph!)
         ;; while clearing old cluster graphs and inserting the new snapshot.
@@ -385,18 +353,19 @@
               (if (string= ta tb) (string< (event-id a) (event-id b)) (string< ta tb)))))))
 
 (defun pack-vector (vector)
-  (unless (typep vector '(simple-array single-float (384)))
-    (invalid "embedding" "Expected 384 single-floats."))
-  (let ((bytes (make-array 1536 :element-type '(unsigned-byte 8))))
-    (dotimes (i 384)
+  (unless (typep vector `(simple-array single-float (,+embedding-dimension+)))
+    (invalid "embedding" "Expected ~D single-floats." +embedding-dimension+))
+  (let ((bytes (make-array (* 4 +embedding-dimension+) :element-type '(unsigned-byte 8))))
+    (dotimes (i +embedding-dimension+)
       (let ((bits (sb-kernel:single-float-bits (aref vector i))))
         (dotimes (j 4) (setf (aref bytes (+ (* i 4) j)) (ldb (byte 8 (* j 8)) bits)))))
     (base64:usb8-array-to-base64-string bytes)))
 
 (defun unpack-vector (text matrix offset)
-  (let ((bytes (base64:base64-string-to-usb8-array text)))
-    (unless (= (length bytes) 1536) (error "Invalid cy:f32vec byte length ~D" (length bytes)))
-    (dotimes (i 384)
+  (let ((bytes (base64:base64-string-to-usb8-array text))
+        (expected (* 4 +embedding-dimension+)))
+    (unless (= (length bytes) expected) (error "Invalid cy:f32vec byte length ~D" (length bytes)))
+    (dotimes (i +embedding-dimension+)
       (let ((bits 0))
         (dotimes (j 4) (setf (ldb (byte 8 (* j 8)) bits) (aref bytes (+ (* i 4) j))))
         (setf (aref matrix (+ offset i))
@@ -429,9 +398,9 @@
                               GRAPH <~A> { ?row cy:entity ?e ; cy:embeddingModel ~A ; cy:embedding ?v ; cy:textHash ?hash }
                             } ORDER BY ?e" (vec-graph (check-cluster-id cluster-id)) (term-text (literal model))))
          (rows (gethash "bindings" (gethash "results" (parse-json (query-store backend query)))))
-         (matrix (make-array (* 384 (length rows)) :element-type 'single-float)))
+         (matrix (make-array (* +embedding-dimension+ (length rows)) :element-type 'single-float)))
     (values
-     (loop for row across rows for offset from 0 by 384
+     (loop for row across rows for offset from 0 by +embedding-dimension+
            do (unpack-vector (gethash "value" (gethash "v" row)) matrix offset)
            collect (strip-prefix "urn:cartulary:e:" (gethash "value" (gethash "e" row))))
      matrix

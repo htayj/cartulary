@@ -1,6 +1,6 @@
 (defpackage #:cartulary.oxigraph
   (:use #:cl #:cartulary.core)
-  (:export #:oxigraph-backend #:make-oxigraph-backend #:snapshot->trig #:parse-n-quads))
+  (:export #:oxigraph-backend #:make-oxigraph-backend #:parse-n-quads))
 
 (in-package #:cartulary.oxigraph)
 

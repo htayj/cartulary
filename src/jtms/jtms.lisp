@@ -5,6 +5,7 @@
    #:ensure-node #:add-fact-node #:add-justification #:add-justification-record #:add-premise
    #:set-premise #:retract-node #:disable-justification #:relabel
    #:node-in-p #:node-unknown-p #:node-label #:node-known-p #:node-permanently-retracted-p
+   #:node-support-info
    #:jtms-node-count #:jtms-justification-count #:jtms-has-out-antecedents-p
    #:in-node-ids #:out-node-ids #:unknown-node-ids #:projected-status
    #:status-updates #:note-status-updates #:explain-tree))
@@ -29,7 +30,6 @@
   (in nil)
   (was-in nil)
   (current-label :out :type keyword)
-  (was-label :out :type keyword)
   (support nil)
   (justifications '() :type list)
   (consequences '() :type list))
@@ -51,6 +51,7 @@
   ((nodes :initform (make-hash-table :test 'equal) :reader jtms-nodes)
    (node-vector :initform (make-array 64 :adjustable t :fill-pointer 0) :reader jtms-node-vector)
    (link-vector :initform (make-array 64 :adjustable t :fill-pointer 0) :reader jtms-link-vector)
+   (links-by-id :initform (make-hash-table :test 'equal) :reader jtms-links-by-id)
    (has-out-antecedents-p :initform nil :accessor jtms-has-out-antecedents-p)))
 
 (defun make-jtms ()
@@ -103,6 +104,8 @@
     (dolist (antecedent antecedents)
       (push link (node-consequences antecedent)))
     (vector-push-extend link (jtms-link-vector jtms))
+    (when id
+      (setf (gethash id (jtms-links-by-id jtms)) link))
     link))
 
 (defun justification-record-source (justification fact-node)
@@ -170,17 +173,30 @@
                      (push consequence stack))))))
     in-bits))
 
+(defun reset-nodes-for-relabel (nodes)
+  "Snapshot prior IN state and clear current labels/supports before relabeling."
+  (loop for node across nodes
+        do (setf (node-was-in node) (node-in node)
+                 (node-in node) nil
+                 (node-current-label node) :out
+                 (node-support node) nil)))
+
+(defun collect-label-deltas (nodes)
+  "Collect sorted (values went-in-ids went-out-ids) comparing current IN state to prior."
+  (let ((went-in '()) (went-out '()))
+    (loop for node across nodes
+          unless (eq (node-in node) (node-was-in node))
+            do (if (node-in node)
+                   (push (node-id node) went-in)
+                   (push (node-id node) went-out)))
+    (values (sort went-in #'string<) (sort went-out #'string<))))
+
 (defun relabel-well-founded (jtms)
   "3-valued well-founded labeling (:in, :out, :unknown) via Van Gelder alternating fixpoint."
   (let* ((nodes (jtms-node-vector jtms))
          (links (jtms-link-vector jtms))
          (n (length nodes)))
-    (loop for node across nodes
-          do (setf (node-was-in node) (node-in node)
-                   (node-was-label node) (node-current-label node)
-                   (node-in node) nil
-                   (node-current-label node) :out
-                   (node-support node) nil))
+    (reset-nodes-for-relabel nodes)
     (let ((definitely-in (make-array n :element-type 'bit :initial-element 0))
           (possibly-in nil))
       (loop
@@ -203,13 +219,7 @@
                       (setf (node-in node) nil
                             (node-current-label node) :out
                             (node-support node) nil)))))
-    (let ((went-in '()) (went-out '()))
-      (loop for node across nodes
-            unless (eq (node-in node) (node-was-in node))
-              do (if (node-in node)
-                     (push (node-id node) went-in)
-                     (push (node-id node) went-out)))
-      (values (sort went-in #'string<) (sort went-out #'string<)))))
+    (collect-label-deltas nodes)))
 
 (defun relabel (jtms)
   "Recompute the well-founded labeling. → (values went-in-ids went-out-ids)."
@@ -218,12 +228,7 @@
   (let ((nodes (jtms-node-vector jtms))
         (links (jtms-link-vector jtms))
         (stack '()))
-    (loop for node across nodes
-          do (setf (node-was-in node) (node-in node)
-                   (node-was-label node) (node-current-label node)
-                   (node-in node) nil
-                   (node-current-label node) :out
-                   (node-support node) nil))
+    (reset-nodes-for-relabel nodes)
     (loop for link across links
           do (setf (link-out-count link) (link-antecedent-count link))
              (when (and (link-enabled link) (zerop (link-antecedent-count link)))
@@ -239,13 +244,7 @@
                    (when (and (zerop (decf (link-out-count consequence)))
                               (link-enabled consequence))
                      (push consequence stack))))))
-    (let ((went-in '()) (went-out '()))
-      (loop for node across nodes
-            unless (eq (node-in node) (node-was-in node))
-              do (if (node-in node)
-                     (push (node-id node) went-in)
-                     (push (node-id node) went-out)))
-      (values (sort went-in #'string<) (sort went-out #'string<)))))
+    (collect-label-deltas nodes)))
 
 (defun node-in-p (jtms id)
   (let ((node (find-node jtms id)))
@@ -262,6 +261,18 @@
 (defun node-permanently-retracted-p (jtms id)
   (let ((node (find-node jtms id)))
     (and node (node-retracted-p node) t)))
+
+(defun node-support-info (jtms id)
+  "Return (values antecedent-ids rule-name link-id support out-antecedent-ids) for the
+active supporting justification of node ID, or NIL if ID has no active support."
+  (let* ((node (find-node jtms id))
+         (link (and node (node-support node))))
+    (when link
+      (values (mapcar #'node-id (link-antecedents link))
+              (link-rule-name link)
+              (link-id link)
+              (link-support link)
+              (mapcar #'node-id (link-out-antecedents link))))))
 
 (defun fact-node-ids (jtms predicate)
   (sort (loop for node across (jtms-node-vector jtms)
@@ -293,8 +304,8 @@
                  went-out))))
 
 (defun find-link (jtms justification-id)
-  (loop for link across (jtms-link-vector jtms)
-        when (equal (link-id link) justification-id) return link))
+  (when justification-id
+    (gethash justification-id (jtms-links-by-id jtms))))
 
 (defun disable-justification (jtms justification-id)
   "Disable one justification link WITHOUT marking its consequent permanently retracted, then relabel.

@@ -1,8 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(+gate-finding-kinds+ uncataloged-anchors concept-ancestors signature-stub-meta-kinds)))
-
 ;;; Layer 1 rule pack: anchor coverage, four-pillar completeness, behavioral coverage of
 ;;; concepts and competency questions. Together with the baseline frontier these are the
 ;;; four catalog gate counters.

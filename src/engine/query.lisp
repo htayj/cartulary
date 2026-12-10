@@ -1,8 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(logic-var-name *backward-rule-evaluator*)))
-
 ;;; Unified Multi-Triple ?var Query Engine (Wave B1)
 ;;; Continuation-passing core over wm-index (plus wm-imports when :include-imports t),
 ;;; index-aware dynamic join ordering, full Statice/Joshua filter vocabulary,
@@ -285,12 +282,8 @@
     (list :filter vname op val val-present pred)))
 
 (defun parse-clause-list (raw cluster-id)
-  (let ((items (cond ((null raw) nil)
-                     ((and (vectorp raw) (not (stringp raw))) (coerce raw 'list))
-                     ((hash-table-p raw) (list raw))
-                     ((and (consp raw) (keywordp (first raw))) (list raw))
-                     ((consp raw) raw)
-                     (t (invalid "clauses" "Expected a clause or array of clauses, got ~S." raw)))))
+  (let ((items (as-item-list raw :field "clauses"
+                             :error-message (format nil "Expected a clause or array of clauses, got ~S." raw))))
     (mapcar (lambda (item) (parse-query-clause item cluster-id)) items)))
 
 (defun parse-query-clause (raw cluster-id)
@@ -602,8 +595,9 @@
       (multiple-value-bind (ov og) (env-resolve obj env)
         (let* ((types (when stype (qctx-type-descendants ctx stype (qctx-include-subtypes ctx))))
                (seen-triples (make-hash-table :test 'equal))
+               (seen-fact-ids (make-hash-table :test 'equal))
                (collect-p (qctx-collect-proofs ctx)))
-          (flet ((emit-fact (fact proof-step)
+          (flet ((emit-fact (fact proof-step &optional dedup-by-id)
                    (when (and (qctx-entity-visible-p ctx (fact-subject fact))
                               (or (not (entity-object-p (fact-object fact)))
                                   (qctx-entity-visible-p ctx (object-qid (fact-object fact))))
@@ -614,11 +608,17 @@
                            (when m2
                              (multiple-value-bind (e3 m3) (unify-object-slot obj (fact-object fact) e2)
                                (when m3
-                                 (let ((tkey (list (fact-subject fact) (fact-predicate fact)
+                                 (let ((fid (fact-id fact))
+                                       (tkey (list (fact-subject fact) (fact-predicate fact)
                                                    (fact-object-key fact))))
-                                   (unless (gethash tkey seen-triples)
-                                     (setf (gethash tkey seen-triples) t)
-                                     (funcall cont e3 (if collect-p (cons proof-step proof) proof)))))))))))))
+                                   (if dedup-by-id
+                                       (unless (gethash fid seen-fact-ids)
+                                         (setf (gethash fid seen-fact-ids) t)
+                                         (funcall cont e3 (if collect-p (cons proof-step proof) proof)))
+                                       (unless (gethash tkey seen-triples)
+                                         (setf (gethash tkey seen-triples) t
+                                               (gethash fid seen-fact-ids) t)
+                                         (funcall cont e3 (if collect-p (cons proof-step proof) proof))))))))))))))
             ;; 1. Stored & materialized live facts across active WMs
             (dolist (w (qctx-wms ctx))
               (dolist (fact (wm-triple-candidates w sv sg pv pg ov og))
@@ -628,7 +628,7 @@
               (when (qctx-include-retracted ctx)
                 (dolist (fact (wm-non-live-facts w))
                   (when (or (qctx-include-inferred ctx) (not (inferred-fact-p w fact)))
-                    (emit-fact fact (list :fact fact)))))
+                    (emit-fact fact (list :fact fact) t))))
               ;; 2. Synthesized inverse-predicate facts when include-inferred
               (when (and (qctx-include-inferred ctx)
                          (plusp (hash-table-count (wm-inverse-predicates w))))
@@ -738,19 +738,30 @@
 
 ;;; Proof serialization
 
-(defun proof-collect-fact-ids (steps table)
+(defun walk-proof-steps (steps fn)
+  "Recursively walk proof STEPS (descending into :backward-rule sub-proofs), calling FN on each step."
   (dolist (step steps)
-    (case (first step)
-      (:fact (setf (gethash (fact-id (second step)) table) t))
-      (:inverse (setf (gethash (fact-id (third step)) table) t))
-      (:backward-rule (proof-collect-fact-ids (sixth step) table)))))
+    (when (consp step)
+      (funcall fn step)
+      (when (eq (first step) :backward-rule)
+        (walk-proof-steps (sixth step) fn)))))
+
+(defun proof-collect-fact-ids (steps table)
+  (walk-proof-steps
+   steps
+   (lambda (step)
+     (case (first step)
+       (:fact (setf (gethash (fact-id (second step)) table) t))
+       (:inverse (setf (gethash (fact-id (third step)) table) t))))))
 
 (defun proof-collect-facts (steps table)
-  (dolist (step steps)
-    (case (first step)
-      (:fact (let ((f (second step))) (setf (gethash (fact-id f) table) f)))
-      (:inverse (let ((f (second step))) (setf (gethash (fact-id f) table) f)))
-      (:backward-rule (proof-collect-facts (sixth step) table)))))
+  (walk-proof-steps
+   steps
+   (lambda (step)
+     (case (first step)
+       ((:fact :inverse)
+        (let ((f (second step)))
+          (setf (gethash (fact-id f) table) f)))))))
 
 (defun proof-step->json (step)
   (ecase (first step)
@@ -792,13 +803,8 @@
 
 (defun parse-order-by (order-by)
   "Parse ORDER-BY into a list of (var-name . :asc|:desc)."
-  (let ((items (cond ((null order-by) nil)
-                     ((stringp order-by) (list order-by))
-                     ((and (vectorp order-by) (not (stringp order-by))) (coerce order-by 'list))
-                     ((hash-table-p order-by) (list order-by))
-                     ((and (consp order-by) (keywordp (first order-by))) (list order-by))
-                     ((consp order-by) order-by)
-                     (t (invalid "order_by" "Invalid order_by ~S." order-by)))))
+  (let ((items (as-item-list order-by :field "order_by" :allow-string t
+                             :error-message (format nil "Invalid order_by ~S." order-by))))
     (mapcar (lambda (item)
               (cond ((or (stringp item) (symbolp item))
                      (let ((v (logic-var-name item)))
@@ -890,6 +896,54 @@
                    do-backward-rules include-tombstoned))
   (apply #'query kb (find-cluster kb cluster) arguments))
 
+(defun run-query-clauses (wm goal select-vars
+                          &key order-specs limit (offset 0) count-only
+                               (include-inferred t) (include-subtypes t) (include-imports nil)
+                               (include-retracted nil) (include-tombstoned nil)
+                               (include-proofs nil) (do-backward-rules t) collect-facts-p)
+  "Evaluate compiled GOAL over WM and return (values bindings total collected-facts).
+Used by both QUERY and multi-clause ASK."
+  (let* ((ctx (make-query-context wm
+                                  :include-inferred include-inferred
+                                  :include-subtypes include-subtypes
+                                  :include-imports include-imports
+                                  :include-retracted include-retracted
+                                  :include-tombstoned include-tombstoned
+                                  :do-backward-rules do-backward-rules
+                                  :collect-proofs (or include-proofs collect-facts-p)))
+         (seen (make-hash-table :test 'equal))
+         (fact-table (when collect-facts-p (make-hash-table :test 'equal)))
+         (rows '()))
+    (eval-clause ctx goal '() '()
+                 (lambda (env proof)
+                   (let* ((projected (project-env-json env select-vars))
+                          (key (json-string projected)))
+                     (when fact-table (proof-collect-facts proof fact-table))
+                     (unless (gethash key seen)
+                       (setf (gethash key seen) t)
+                       (push (list env key proof projected) rows)))))
+    (let* ((sorted (sort rows (lambda (a b) (compare-query-rows a b order-specs))))
+           (total (length sorted))
+           (facts (when fact-table
+                    (sort (alexandria:hash-table-values fact-table)
+                          (lambda (a b)
+                            (or (string< (fact-subject a) (fact-subject b))
+                                (and (string= (fact-subject a) (fact-subject b))
+                                     (string< (fact-id a) (fact-id b)))))))))
+      (if count-only
+          (values '() total facts)
+          (let* ((start (min offset total))
+                 (end (if limit (min total (+ start limit)) total))
+                 (sliced (subseq sorted start end))
+                 (bindings
+                   (mapcar (lambda (row)
+                             (let ((obj (fourth row)))
+                               (when include-proofs
+                                 (setf (gethash "_proof" obj) (proof->json (third row))))
+                               obj))
+                           sliced)))
+            (values bindings total facts))))))
+
 (defmethod query ((kb knowledge-base) (cluster cluster)
                   &key clauses where select order-by limit (offset 0) count-only
                        (include-inferred t) (include-subtypes t) (include-imports nil)
@@ -917,41 +971,17 @@
          (order-specs (parse-order-by order-by)))
     (when (null compiled-clauses)
       (invalid "clauses" "query requires clauses or where."))
-    (with-cluster-lock (kb cluster-id)
-      (let* ((state (ensure-cluster-state kb cluster-id))
-             (wm (state-wm state))
-             (ctx (make-query-context wm
-                                      :include-inferred include-inferred
-                                      :include-subtypes include-subtypes
-                                      :include-imports include-imports
-                                      :include-tombstoned include-tombstoned
-                                      :do-backward-rules do-backward-rules
-                                      :collect-proofs include-proofs))
-             (seen (make-hash-table :test 'equal))
-             (rows '()))
-        (eval-clause ctx goal '() '()
-                     (lambda (env proof)
-                       (let* ((projected (project-env-json env select-vars))
-                              (key (json-string projected)))
-                         (unless (gethash key seen)
-                           (setf (gethash key seen) t)
-                           (push (list env key proof projected) rows)))))
-        (let* ((sorted (sort rows (lambda (a b) (compare-query-rows a b order-specs))))
-               (total (length sorted)))
-          (if count-only
-              (list :bindings '()
-                    :total total
-                    :variables select-vars)
-              (let* ((start (min offset total))
-                     (end (if limit (min total (+ start limit)) total))
-                     (sliced (subseq sorted start end))
-                     (bindings
-                       (mapcar (lambda (row)
-                                 (let ((obj (fourth row)))
-                                   (when include-proofs
-                                     (setf (gethash "_proof" obj) (proof->json (third row))))
-                                   obj))
-                               sliced)))
-                (list :bindings bindings
-                      :total total
-                      :variables select-vars))))))))
+    (with-read-state (state kb cluster-id)
+      (multiple-value-bind (bindings total)
+          (run-query-clauses (state-wm state) goal select-vars
+                             :order-specs order-specs
+                             :limit limit :offset offset :count-only count-only
+                             :include-inferred include-inferred
+                             :include-subtypes include-subtypes
+                             :include-imports include-imports
+                             :include-tombstoned include-tombstoned
+                             :include-proofs include-proofs
+                             :do-backward-rules do-backward-rules)
+        (list :bindings bindings
+              :total total
+              :variables select-vars)))))

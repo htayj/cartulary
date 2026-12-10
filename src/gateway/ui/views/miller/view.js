@@ -6,13 +6,6 @@ var GATE_GLYPH = {ready: '✓', blocked: '✗', draft: '·', 'stale-under-reweig
 var ROW_LIMIT = 400;
 var live = {instance: null, memory: {}};
 
-function metaBadge(kind) { return h('span', {'class': 'meta meta-' + kind}, kind); }
-
-function isTyping(el) {
-  var t = el && el.tagName;
-  return t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT';
-}
-
 function col2Items(m) {
   var items = [];
   var all = 0, stubs = 0, metas = {};
@@ -46,7 +39,7 @@ function matchesCol2(m, e, key) {
 }
 
 Cart.registerView({
-  id: 'miller', label: 'Miller', group: 'explore', order: 80, needs: ['jsonl'],
+  id: 'miller', label: 'Miller', group: 'explore', order: 78, needs: ['jsonl'],
   mount: function (el, ctx) {
     var m = ctx.model;
     var mem = live.memory[m.id] || (live.memory[m.id] = {col2: 'all', entity: null, col: 2, sort: 'name', filter: ''});
@@ -157,7 +150,7 @@ Cart.registerView({
       var items = col2Items(m);
       if (!items.some(function (it) { return it.key === mem.col2; })) mem.col2 = 'all';
       d.replace(bodies[1], items.map(function (it) {
-        var label = it.type ? P(it.type, 'type', {label: it.label}) : it.meta ? metaBadge(it.meta) : h('strong', null, it.label);
+        var label = it.type ? P(it.type, 'type', {label: it.label}) : it.meta ? d.metaBadge(it.meta) : h('strong', null, it.label);
         var node = row(1, it, [label, ' ', h('span', {'class': 'mut'}, '(' + it.count + ')')], 'depth' + Math.min(it.depth, 6));
         node.style.paddingLeft = (4 + it.depth * 12) + 'px';
         return node;
@@ -275,7 +268,7 @@ Cart.registerView({
       var incoming = m.byObject.get(qid) || [];
       quick = own ? quickTell(qid) : null;
       d.replace(bodies[3],
-        h('div', {'class': 'mhead'}, h('strong', null, P(qid, 'entity')), ' ', metaBadge(e.is_stub ? 'stub' : e.meta_kind),
+        h('div', {'class': 'mhead'}, h('strong', null, P(qid, 'entity')), ' ', d.metaBadge(e.is_stub ? 'stub' : e.meta_kind),
           e.type ? [' ', P(e.type, 'type')] : null, ' ', h('span', {'class': 'mglyph comp-' + comp.cls, title: comp.label}, comp.glyph + ' ' + comp.label),
           h('div', {'class': 'mut mqid'}, qid),
           e.summary ? h('div', {'class': 'msum'}, e.summary) : null,
@@ -324,7 +317,7 @@ Cart.registerView({
     function onKey(ev) {
       if (Cart.context.top()) return;
       var t = ev.target;
-      if (isTyping(t)) {
+      if (d.isTextInput(t)) {
         if (ev.key === 'Escape') { ev.preventDefault(); t.blur(); setCol(t === filter ? 2 : mem.col); }
         else if (t === filter && ev.key === 'ArrowDown') { ev.preventDefault(); setCol(2); if (active[2] < 0) choose(2, 0); }
         else if (t === filter && ev.key === 'Enter') { ev.preventDefault(); setCol(2); choose(2, active[2] < 0 ? 0 : active[2]); }

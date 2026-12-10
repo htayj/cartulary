@@ -115,3 +115,49 @@ swaps EXPECTED-VERSION → EXPECTED-VERSION + 1 or signals STALE-CLUSTER-VERSION
           (invalid "update" "~S requires ~S." op key)))
       (push (cons op (copy-list arguments)) (slot-value changeset 'updates))
       op)))
+
+(defun check-entity-rename-bounds (cluster-id old-qid new-qid new-slug)
+  "Validate that renaming OLD-QID to NEW-QID/NEW-SLUG stays within CLUSTER-ID."
+  (unless (and (string= (qid-cluster-id old-qid) cluster-id)
+               (string= (qid-cluster-id new-qid) cluster-id)
+               (string= new-qid (make-qid cluster-id new-slug)))
+    (invalid "new_slug" "Rename must stay within cluster ~A." cluster-id))
+  t)
+
+(defun apply-entity-rename-to-record (record old-qid new-qid &key new-slug aliases)
+  "Apply an entity QID rename from OLD-QID to NEW-QID on RECORD (entity, fact, or alignment).
+Returns (values updated-record changed-p). Unchanged records are returned as-is."
+  (typecase record
+    (entity
+     (if (string= (entity-qid record) old-qid)
+         (values (copy-record-with record
+                                   :qid new-qid
+                                   :slug (or new-slug (qid-slug new-qid))
+                                   :aliases aliases)
+                 t)
+         (values record nil)))
+    (fact
+     (let ((s-hit (string= (fact-subject record) old-qid))
+           (o-hit (and (entity-object-p (fact-object record))
+                       (string= (object-qid (fact-object record)) old-qid))))
+       (if (or s-hit o-hit)
+           (let ((copy (copy-record record)))
+             (when s-hit (setf (fact-subject copy) (copy-seq new-qid)))
+             (when o-hit (setf (fact-object copy) (make-entity-object (copy-seq new-qid))))
+             (values copy t))
+           (values record nil))))
+    (alignment
+     (let ((l-hit (string= (alignment-left-qid record) old-qid))
+           (r-hit (string= (alignment-right-qid record) old-qid))
+           (d-hit (member old-qid (alignment-distinguishing-invariant-qids record) :test #'string=)))
+       (if (or l-hit r-hit d-hit)
+           (let ((copy (copy-record record)))
+             (when l-hit (setf (alignment-left-qid copy) (copy-seq new-qid)))
+             (when r-hit (setf (alignment-right-qid copy) (copy-seq new-qid)))
+             (when d-hit
+               (setf (alignment-distinguishing-invariant-qids copy)
+                     (mapcar (lambda (q) (if (string= q old-qid) (copy-seq new-qid) q))
+                             (alignment-distinguishing-invariant-qids copy))))
+             (values copy t))
+           (values record nil))))
+    (t (values record nil))))

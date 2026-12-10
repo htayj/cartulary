@@ -15,7 +15,7 @@
 [data-view="compass"] .cp-chip.k-invariant{border-color:var(--meta-invariant)}
 [data-view="compass"] .cp-chip.k-operation{border-color:var(--meta-operation)}
 [data-view="compass"] .cp-hop{display:inline-flex;align-items:center;gap:1px;font:11px var(--mono);color:var(--rk-assoc);border-bottom:0;text-decoration:none}
-[data-view="compass"] .cp-hop-verb{padding:0 6px;border:1px solid currentColor;border-radius:8px;background:var(--card);color:var(--fg)}
+[data-view="compass"] .cp-hop-verb{padding:0 6px;border:1px solid currentColor;border-radius:var(--radius-chip);background:var(--card);color:var(--fg)}
 [data-view="compass"] .cp-hop-line{color:inherit;font-weight:700}
 [data-view="compass"] .cp-hop.rk-taxonomy{color:var(--rk-taxonomy)}
 [data-view="compass"] .cp-hop.rk-contains{color:var(--rk-contains)}
@@ -77,11 +77,8 @@
 [data-view="compass"] .cp-dkind{font:11px var(--mono);padding:0 4px;border:1px solid var(--line);border-radius:var(--radius)}
 [data-view="compass"] .cp-dverb{font-family:var(--mono);font-size:12px}
 [data-view="compass"] .cp-dmut{font-size:12px;margin-left:16px}
-html[data-theme^=genera] [data-view="compass"] .cpsvg,html[data-theme^=genera] [data-view="compass"] .cp-attrs,html[data-theme^=genera] [data-view="compass"] .cp-detail,html[data-theme^=genera] [data-view="compass"] .cp-pathbar,html[data-theme^=genera] [data-view="compass"] .cp-chain{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg)}
-html[data-theme^=genera] [data-view="compass"] .cp-cbox{fill:var(--g-bg);stroke-width:2;rx:0;ry:0}
-html[data-theme^=genera] [data-view="compass"] .cp-nbox,html[data-theme^=genera] [data-view="compass"] .cp-btn rect,html[data-theme^=genera] [data-view="compass"] .cp-more rect{fill:var(--g-bg);stroke:var(--g-fg);rx:0;ry:0}
-html[data-theme^=genera] [data-view="compass"] .cp-cname,html[data-theme^=genera] [data-view="compass"] .cp-csum,html[data-theme^=genera] [data-view="compass"] .cp-nname,html[data-theme^=genera] [data-view="compass"] .cp-btxt{fill:var(--g-fg);font-family:var(--mono)}
-html[data-theme^=genera] [data-view="compass"] .cp-cmeta,html[data-theme^=genera] [data-view="compass"] .cp-nmeta,html[data-theme^=genera] [data-view="compass"] .cp-ztitle{fill:var(--g-mut)}
+html[data-theme^=genera] [data-view="compass"] .cp-cbox{rx:0;ry:0}
+html[data-theme^=genera] [data-view="compass"] .cp-nbox,html[data-theme^=genera] [data-view="compass"] .cp-btn rect,html[data-theme^=genera] [data-view="compass"] .cp-more rect{rx:0;ry:0}
 html[data-theme^=genera] [data-view="compass"] .cp-ncard.on .cp-nbox,html[data-theme^=genera] [data-view="compass"] .cp-ncard:hover .cp-nbox{stroke:var(--g-acc);stroke-width:2.5}
-html[data-theme^=genera] [data-view="compass"] .cp-chip,html[data-theme^=genera] [data-view="compass"] .cp-hop-verb,html[data-theme^=genera] [data-view="compass"] .cp-dkind{border:1px solid var(--g-fg);border-radius:0;color:var(--g-fg);background:var(--g-bg)}
-html[data-theme^=genera] [data-view="compass"] .cp-hop,html[data-theme^=genera] [data-view="compass"] .cp-crumb{color:var(--g-acc)}
+html[data-theme^=genera] [data-view="compass"] .cp-chip,html[data-theme^=genera] [data-view="compass"] .cp-hop-verb{border:1px solid var(--g-fg);border-radius:0}
+html[data-theme^=genera] [data-view="compass"] .cp-hop{color:var(--g-acc)}

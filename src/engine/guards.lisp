@@ -1,11 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(parse-assertions parse-optional-assertions parse-entity-specs parse-untell-specs
-            untell-spec untell-spec-fact-id untell-spec-reason
-            referenced-qids new-entity-qids check-predicate-constraints
-            +design-meta-kinds+ +traceability-predicates+)))
-
 ;;; Request helpers shared by guards and primary methods (idempotent on parsed input)
 
 (defun parse-optional-assertions (assertions cluster-id)

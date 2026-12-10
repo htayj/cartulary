@@ -1,8 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(require-synthesis check-imported-entity record-alignment)))
-
 (defun require-synthesis (cluster)
   (unless (typep cluster 'synthesis-cluster)
     (invalid "synth_cluster" "~A is a ~(~A~) cluster, not a synthesis." (cluster-id cluster) (cluster-layer-kind cluster)))

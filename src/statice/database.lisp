@@ -246,7 +246,7 @@ Returns NIL when no schema changes are needed, or (values T report) when changes
              (pred-specs (mapcar (lambda (a) (template-attribute->cartulary-spec a slug))
                                  (template-entity-type-attributes et)))
              (existing-card (engine:with-read-state (state kb cid)
-                              (engine::wm-schema-card (engine:state-wm state) slug))))
+                              (engine:wm-schema-card (engine:state-wm state) slug))))
         (if (null existing-card)
             (progn
               (unless no-effect

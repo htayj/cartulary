@@ -1,44 +1,11 @@
 (in-package #:cartulary.gateway)
 
-(defun stream-wire-form (object)
-  (typecase object
-    (record object)
-    (symbol (wire-form object))
-    (cons (if (every (lambda (item) (typep item 'record)) object)
-              object
-              (mapcar #'stream-wire-form object)))
-    (vector (if (stringp object) object (map 'vector #'stream-wire-form object)))
-    (t (wire-form object))))
-
-(defun baseline-result->json (plist)
-  (if *defer-record-json*
-      (let ((object (json-object)))
-        (loop for (key value) on plist by #'cddr
-              do (setf (gethash (kebab->snake key) object) (stream-wire-form value)))
-        object)
-      (result->json plist)))
-
 (defun register-baseline-handlers (registry kb)
   "Install the baseline tool handlers in REGISTRY. With NIL for KB, use the
 knowledge base supplied to START-SERVER as its context."
   (flet ((install (name function positional &rest keywords)
-           (register-handler
-            name
-            (lambda (context arguments mode agent-id)
-              (declare (ignore mode)) ; CALL-TOOL has checked visibility and the mode-specific schema.
-              (let ((database (or kb context)))
-                (unless (typep database 'cartulary.engine:knowledge-base)
-                  (error 'backend-error :backend "gateway" :message "No knowledge base configured."))
-                (baseline-result->json
-                 (apply function database
-                        (append (loop for key in positional collect (gethash key arguments))
-                                (when (write-tool-p name) (list :agent-id agent-id))
-                                ;; Preserve explicit false and let the engine default omitted keys.
-                                (loop for key in keywords
-                                      for (value present) = (multiple-value-list
-                                                             (gethash (kebab->snake key) arguments))
-                                      when present append (list key value)))))))
-            registry)))
+           (install-tool-handler registry kb name function positional
+                                 :keywords keywords :defer-json t)))
     (install "list_clusters" #'cartulary.engine:list-clusters nil :layer-kind)
     (install "create_cluster" #'cartulary.engine:create-cluster nil
              :id :description :layer-kind :prefix :imports :profile :cq-packs :allow-draft-imports)

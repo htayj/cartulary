@@ -129,7 +129,7 @@ When STRIP-CONTROLS is true, control characters (< 0x20 or 0x7F) are replaced by
       (not (null (fact-retracted-at fact)))))
 
 (defun fact-active-export-p (fact)
-  (and (member (fact-status fact) '(:active :disputed :human-verified))
+  (and (fact-live-p fact)
        (null (fact-retracted-at fact))))
 
 (defun copy-snapshot-with (snapshot &rest overrides)
@@ -499,7 +499,6 @@ When STRIP-CONTROLS is true, control characters (< 0x20 or 0x7F) are replaced by
   "Deduplicate non-empty anchor_id arrays across FACTS into deterministic batches.
 Returns (values batches fact-to-batch-hash) where BATCHES is a list of (batch-key . sorted-anchor-ids)."
   (let ((tuple-to-key (make-hash-table :test 'equal))
-        (key-to-aids (make-hash-table :test 'equal))
         (fact-to-key (make-hash-table :test 'equal))
         (batches '())
         (counter 0))
@@ -512,8 +511,7 @@ Returns (values batches fact-to-batch-hash) where BATCHES is a list of (batch-ke
             (unless bkey
               (let ((hash12 (subseq (remove #\- (make-uuid-v5 sig)) 0 12)))
                 (setf bkey (format nil "batch-~3,'0D-~D-~A" (incf counter) (length dedup) hash12)
-                      (gethash sig tuple-to-key) bkey
-                      (gethash bkey key-to-aids) dedup)
+                      (gethash sig tuple-to-key) bkey)
                 (push (cons bkey dedup) batches)))
             (setf (gethash (fact-id f) fact-to-key) bkey)))))
     (values (nreverse batches) fact-to-key)))
@@ -522,11 +520,7 @@ Returns (values batches fact-to-batch-hash) where BATCHES is a list of (batch-ke
   (let ((stripped-facts
           (mapcar (lambda (f)
                     (if (fact-anchor-ids f)
-                        (let ((copy (allocate-instance (class-of f))))
-                          (dolist (field (record-spec-fields (record-spec-for f)) copy)
-                            (let ((slot (field-slot field)))
-                              (setf (slot-value copy slot)
-                                    (if (eq slot 'anchor-ids) nil (slot-value f slot))))))
+                        (copy-record-with f :anchor-ids nil)
                         f))
                   (snapshot-facts snapshot))))
     (copy-snapshot-with snapshot :facts stripped-facts :anchors '())))
@@ -584,10 +578,6 @@ Returns (values prepared-snapshot metadata-plist)."
 
 ;;; JSONL export & import
 
-(defun record-line (record)
-  (with-output-to-string (out)
-    (write-record-json record out :include-record-type t)))
-
 (defun write-record-line (record stream)
   (write-record-json record stream :include-record-type t)
   (write-char #\Newline stream))
@@ -608,21 +598,13 @@ Returns (values prepared-snapshot metadata-plist)."
               stream)
   (write-char #\Newline stream))
 
-(defun snapshot->jsonl (snapshot stream
-                        &key (include-justifications t include-justifications-p)
-                             status encoding subgraph (hops 0) (closed t)
-                             since-revision dedup-anchors justifications)
+(defun snapshot->jsonl (snapshot stream &rest options &key &allow-other-keys)
   "One canonical JSON object per line: the cluster first, then records in
 +SNAPSHOT-RECORD-SLOTS+ order, each group sorted by key. Byte-identical for equal snapshots."
   (multiple-value-bind (prepared meta)
       (apply #'prepare-export-snapshot snapshot
-             :status status :encoding encoding
-             :subgraph subgraph :hops hops :closed closed
-             :since-revision since-revision
-             :dedup-anchors dedup-anchors :justifications justifications
              :default-status :all :default-encoding :utf8 :default-dedup-anchors :inline
-             (when include-justifications-p
-               (list :include-justifications include-justifications)))
+             options)
     (let* ((eff-encoding (getf meta :encoding))
            (eff-anchors (getf meta :dedup-anchors))
            (anchor-batches (getf meta :anchor-batches))
@@ -642,28 +624,13 @@ Returns (values prepared-snapshot metadata-plist)."
                        do (write-anchor-batch-line bkey aids stream))))))
   snapshot)
 
-(defun snapshot->jsonl-string (snapshot &rest args
-                               &key (include-justifications t) status encoding
-                                    subgraph hops closed since-revision
-                                    dedup-anchors justifications)
-  (declare (ignore include-justifications status encoding subgraph hops closed
-                   since-revision dedup-anchors justifications))
+(defun snapshot->jsonl-string (snapshot &rest options)
   (with-output-to-string (out)
-    (apply #'snapshot->jsonl snapshot out args)))
+    (apply #'snapshot->jsonl snapshot out options)))
 
-(defmethod write-snapshot ((format (eql :jsonl)) snapshot stream
-                           &key (include-justifications t include-justifications-p)
-                                status encoding subgraph (hops 0) (closed t)
-                                since-revision dedup-anchors justifications
-                                profile mode tms)
-  (declare (ignore profile mode tms))
+(defmethod write-snapshot ((format (eql :jsonl)) snapshot stream &rest options)
   (apply #'snapshot->jsonl snapshot stream
-         :status status :encoding encoding
-         :subgraph subgraph :hops hops :closed closed
-         :since-revision since-revision
-         :dedup-anchors dedup-anchors :justifications justifications
-         (when include-justifications-p
-           (list :include-justifications include-justifications))))
+         (alexandria:remove-from-plist options :profile :mode :tms)))
 
 (defun jsonl->snapshot (source)
   "Read a SNAPSHOT->JSONL export from a stream or string. Supports anchor-batch records."
@@ -716,121 +683,3 @@ Returns (values prepared-snapshot metadata-plist)."
                (loop for (class-name . slot) in +snapshot-record-slots+
                      append (list (alexandria:make-keyword slot)
                                   (nreverse (gethash class-name groups))))))))
-
-;;; Safe S-expression parser (for Statice logical dumps and Joshua derivation records).
-;;; Does not invoke CL:READ, so it is immune to reader macros (#.) and missing packages (SCL, LISP, STATICE-MODEL).
-
-(defun sexp-delimiter-p (c)
-  (or (null c) (member c '(#\Space #\Tab #\Newline #\Return #\Page #\( #\) #\" #\;))))
-
-(defun sexp-parse-number (token)
-  "Parse integer or float token (including Lisp f/d/s/l/e exponent markers). Returns (values number ok-p)."
-  (when (and (plusp (length token))
-             (or (digit-char-p (char token 0))
-                 (and (> (length token) 1)
-                      (member (char token 0) '(#\+ #\- #\.)))))
-    ;; Try integer first
-    (multiple-value-bind (int pos) (parse-integer token :junk-allowed t)
-      (when (and int (= pos (length token)))
-        (return-from sexp-parse-number (values int t))))
-    ;; Try float (normalize Lisp exponent markers f/F/d/D/s/S/l/L -> e)
-    (let* ((norm (with-output-to-string (out)
-                   (loop for c across token
-                         do (write-char (if (member c '(#\f #\F #\d #\D #\s #\S #\l #\L)) #\e c) out))))
-           (has-float-cue (or (find #\. norm) (find #\e norm) (find #\E norm))))
-      (when (and has-float-cue
-                 (ppcre:scan "^[+-]?(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$" norm))
-        (let ((*read-eval* nil)
-              (*read-default-float-format* 'double-float))
-          (handler-case
-              (multiple-value-bind (num pos) (read-from-string norm)
-                (when (and (realp num) (= pos (length norm)))
-                  (values num t)))
-            (error () (values nil nil))))))))
-
-(defparameter *sexp-known-keywords*
-  (let ((table (make-hash-table :test 'equal)))
-    (dolist (kw '(:entity :relation-data :version :schema :area :areas :name :domains :types
-                  :attributes :unique :index :inverse :no-nulls :read-only :set-of :single-valued
-                  :statice-null :derived :subject :predicate :object :rule :rule-name
-                  :antecedents :out-antecedents :confidence :source-ref :literal :absent
-                  :string :integer :decimal :boolean :date :json
-                  :manifest :cluster :entities :active-facts :retracted-filtered :ref
-                  :tms :ltms :default :retracted-ids :e :r :s :i :f :b :a))
-      (setf (gethash (symbol-name kw) table) kw))
-    table)
-  "Closed allowlist of keywords recognized by SEXP-PARSE-ATOM without interning untrusted tokens.")
-
-(defun sexp-parse-atom (token)
-  (let ((upper (string-upcase token)))
-    (cond ((string= upper "T") t)
-          ((string= upper "NIL") nil)
-          ((string= upper "STATICE-MODEL::THE-NULL-VALUE") :statice-null)
-          ((and (> (length token) 1) (char= (char token 0) #\:))
-           (let ((name (subseq token 1)))
-             (or (gethash (string-upcase name) *sexp-known-keywords*)
-                 (list :kw name))))
-          (t (multiple-value-bind (num ok) (sexp-parse-number token)
-               (if ok num (list :sym token)))))))
-
-(defun read-sexp-forms (source)
-  "Safely read all top-level S-expression forms from string or stream SOURCE.
-Strings -> string, integers/floats -> number, T -> T, NIL -> NIL, :kw -> keyword,
-STATICE-MODEL::THE-NULL-VALUE -> :STATICE-NULL, other symbols -> (:SYM raw-name), lists -> CL list."
-  (if (stringp source)
-      (with-input-from-string (in source) (read-sexp-forms in))
-      (labels ((skip-ws ()
-                 (loop for c = (peek-char nil source nil nil)
-                       while c
-                       do (cond ((member c '(#\Space #\Tab #\Newline #\Return #\Page))
-                                 (read-char source))
-                                ((char= c #\;)
-                                 (loop for ch = (read-char source nil nil)
-                                       while (and ch (not (char= ch #\Newline)))))
-                                (t (return c)))))
-               (read-string-lit ()
-                 (read-char source) ; consume opening quote
-                 (with-output-to-string (out)
-                   (loop for c = (read-char source nil nil)
-                         do (cond ((null c)
-                                   (invalid "data" "Unterminated string literal in S-expression input."))
-                                  ((char= c #\\)
-                                   (let ((next (read-char source nil nil)))
-                                     (unless next
-                                       (invalid "data" "Unterminated escape in string literal."))
-                                     (write-char next out)))
-                                  ((char= c #\") (return))
-                                  (t (write-char c out))))))
-               (read-token ()
-                 (with-output-to-string (out)
-                   (loop for c = (peek-char nil source nil nil)
-                         until (sexp-delimiter-p c)
-                         do (write-char (read-char source) out))))
-               (read-form ()
-                 (let ((c (skip-ws)))
-                   (cond ((null c) (values nil nil))
-                         ((char= c #\))
-                          (invalid "data" "Unexpected ')' in S-expression input."))
-                         ((char= c #\")
-                          (values (read-string-lit) t))
-                         ((char= c #\()
-                          (read-char source)
-                          (let ((items '()))
-                            (loop
-                              (let ((nc (skip-ws)))
-                                (cond ((null nc)
-                                       (invalid "data" "Unterminated '(' in S-expression input."))
-                                      ((char= nc #\))
-                                       (read-char source)
-                                       (return (values (nreverse items) t)))
-                                      (t (multiple-value-bind (item ok) (read-form)
-                                           (unless ok
-                                             (invalid "data" "Unexpected EOF inside list."))
-                                           (push item items))))))))
-                         (t
-                          (let ((tok (read-token)))
-                            (values (sexp-parse-atom tok) t)))))))
-        (loop with forms = '()
-              do (multiple-value-bind (form ok) (read-form)
-                   (unless ok (return (nreverse forms)))
-                   (push form forms))))))

@@ -51,9 +51,7 @@
     (when cluster-id
       (if (eq class 'justification)
           (setf (gethash "cluster_id" row) cluster-id)
-          (unless (equal cluster-id (gethash (owner-column class) row))
-            (invalid "cluster" "~A belongs outside changeset cluster ~A."
-                     (record-wire-name record) cluster-id))))
+          (check-record-cluster record cluster-id)))
     row))
 
 ;;; Generate the SQL projection and its positional row reader from the same

@@ -6,9 +6,7 @@
 
 (in-package #:cartulary.memory)
 
-(defconstant +embedding-dimension+ 384)
-
-(declaim (ftype function copy-value copy-record record-cluster-id record-table-name pack-vector-rows))
+(declaim (ftype function record-table-name pack-vector-rows))
 
 (defstruct (cluster-store (:conc-name cs-))
   (cluster nil)
@@ -116,12 +114,6 @@ commit is all-or-nothing under one lock."))
   (error 'backend-error :backend "memory" :cause (apply #'format nil control arguments)
                         :message (apply #'format nil control arguments)))
 
-(defun check-record-cluster (record cluster-id)
-  (let ((owner (record-cluster-id record)))
-    (when (and owner (string/= owner cluster-id))
-      (invalid "cluster" "~A belongs to ~A, not ~A."
-               (record-wire-name record) owner cluster-id))))
-
 (defun apply-cluster-record (txn store record commit-id)
   (let ((existing (cs-cluster store)))
     (when (and existing (not (eq (class-of existing) (class-of record))))
@@ -170,13 +162,6 @@ commit is all-or-nothing under one lock."))
         (key (record-sort-key old)))
     (txn-put txn table key new)))
 
-(defun modified (record &rest slot-values)
-  (let ((copy (copy-record record)))
-    (loop for (slot value) on slot-values by #'cddr
-          do (setf (slot-value copy (find-symbol (symbol-name slot) '#:cartulary.core))
-                   (copy-value value)))
-    copy))
-
 (defun apply-update (backend txn store cluster-id update)
   (destructuring-bind (op &rest args) update
     (flet ((arg (key) (getf args key)))
@@ -184,13 +169,13 @@ commit is all-or-nothing under one lock."))
         (:fact-status
          (let ((fact (require-record store 'fact (arg :fact-id) 'fact-not-found)))
            (replace-record txn store fact
-                           (modified fact 'status (arg :status)
-                                          'retracted-at (arg :retracted-at)
-                                          'retraction-cause (arg :cause)))))
+                           (copy-record-with fact :status (arg :status)
+                                                  :retracted-at (arg :retracted-at)
+                                                  :retraction-cause (arg :cause)))))
         (:justification-detail
          (let ((justification (require-record store 'justification (arg :justification-id) 'not-found)))
            (replace-record txn store justification
-                           (modified justification 'detail (arg :detail)))))
+                           (copy-record-with justification :detail (arg :detail)))))
         (:entity-define
          (let* ((entity (require-record store 'entity (arg :qid) 'entity-not-found))
                 (new (arg :entity)))
@@ -199,10 +184,10 @@ commit is all-or-nothing under one lock."))
            (replace-record txn store entity (copy-record new))))
         (:entity-aliases
          (let ((entity (require-record store 'entity (arg :qid) 'entity-not-found)))
-           (replace-record txn store entity (modified entity 'aliases (arg :aliases)))))
+           (replace-record txn store entity (copy-record-with entity :aliases (arg :aliases)))))
         (:entity-tombstone
          (let ((entity (require-record store 'entity (arg :qid) 'entity-not-found)))
-           (replace-record txn store entity (modified entity 'tombstoned-p (and (arg :tombstoned) t)))))
+           (replace-record txn store entity (copy-record-with entity :tombstoned-p (and (arg :tombstoned) t)))))
         (:entity-rename
          (let* ((old-qid (arg :old-qid))
                 (new-qid (arg :new-qid))
@@ -210,10 +195,7 @@ commit is all-or-nothing under one lock."))
                 (aliases (arg :aliases))
                 (ent-table (cluster-table store 'entity))
                 (entity (require-record store 'entity old-qid 'entity-not-found)))
-           (unless (and (string= (qid-cluster-id old-qid) cluster-id)
-                        (string= (qid-cluster-id new-qid) cluster-id)
-                        (string= new-qid (make-qid cluster-id new-slug)))
-             (invalid "new_slug" "Rename must stay within cluster ~A." cluster-id))
+           (check-entity-rename-bounds cluster-id old-qid new-qid new-slug)
            (when (nth-value 1 (gethash new-qid ent-table))
              (error 'duplicate-entity :field "new_slug" :existing-qid new-qid
                                       :message (format nil "Entity ~A already exists." new-qid)))
@@ -222,61 +204,36 @@ commit is all-or-nothing under one lock."))
                       (when (and (consp vkey) (string= (first vkey) cluster-id))
                         (txn-rem txn vtable old-qid)))
                     (backend-vectors backend))
-           (let ((renamed (make-entity :cluster-id cluster-id :slug new-slug
-                                       :canonical-name (copy-value (entity-canonical-name entity))
-                                       :aliases (copy-value aliases)
-                                       :summary (copy-value (entity-summary entity))
-                                       :type-slug (copy-value (entity-type-slug entity))
-                                       :meta-kind (entity-meta-kind entity)
-                                       :stub-p (entity-stub-p entity)
-                                       :tombstoned-p (entity-tombstoned-p entity)
-                                       :created-by (copy-value (entity-created-by entity))
-                                       :created-at (copy-value (entity-created-at entity)))))
+           (let ((renamed (apply-entity-rename-to-record entity old-qid new-qid
+                                                         :new-slug new-slug :aliases aliases)))
              (txn-rem txn ent-table old-qid)
              (txn-put txn ent-table new-qid renamed))
-           (let ((fact-table (cluster-table store 'fact)))
-             (dolist (fact (alexandria:hash-table-values fact-table))
-               (let ((subj-hit (string= (fact-subject fact) old-qid))
-                     (obj-hit (and (entity-object-p (fact-object fact))
-                                   (string= (object-qid (fact-object fact)) old-qid))))
-                 (when (or subj-hit obj-hit)
-                   (let ((copy (copy-record fact)))
-                     (when subj-hit (setf (fact-subject copy) (copy-seq new-qid)))
-                     (when obj-hit (setf (fact-object copy) (make-entity-object (copy-seq new-qid))))
-                     (txn-put txn fact-table (fact-id copy) copy))))))
-           (let ((align-table (cluster-table store 'alignment)))
-             (dolist (al (alexandria:hash-table-values align-table))
-               (let ((l-hit (string= (alignment-left-qid al) old-qid))
-                     (r-hit (string= (alignment-right-qid al) old-qid))
-                     (d-hit (member old-qid (alignment-distinguishing-invariant-qids al) :test #'string=)))
-                 (when (or l-hit r-hit d-hit)
-                   (let ((copy (copy-record al)))
-                     (when l-hit (setf (alignment-left-qid copy) (copy-seq new-qid)))
-                     (when r-hit (setf (alignment-right-qid copy) (copy-seq new-qid)))
-                     (when d-hit
-                       (setf (alignment-distinguishing-invariant-qids copy)
-                             (mapcar (lambda (q) (if (string= q old-qid) (copy-seq new-qid) q))
-                                     (alignment-distinguishing-invariant-qids copy))))
-                     (txn-put txn align-table (alignment-id copy) copy))))))))
+           (dolist (class-name '(fact alignment))
+             (let ((table (cluster-table store class-name)))
+               (dolist (rec (alexandria:hash-table-values table))
+                 (multiple-value-bind (updated changed)
+                     (apply-entity-rename-to-record rec old-qid new-qid)
+                   (when changed
+                     (txn-put txn table (record-sort-key updated) updated))))))))
         (:anchor-coverage
          (let ((anchor (require-record store 'source-anchor (arg :anchor-id) 'not-found)))
            (replace-record txn store anchor
                            (if (getf args :rationale)
-                               (modified anchor 'coverage-status (arg :status)
-                                                'scope-rationale (arg :rationale))
-                               (modified anchor 'coverage-status (arg :status))))))
+                               (copy-record-with anchor :coverage-status (arg :status)
+                                                        :scope-rationale (arg :rationale))
+                               (copy-record-with anchor :coverage-status (arg :status))))))
         (:derivation-status
          (let ((derivation (require-record store 'derivation (arg :derivation-id) 'not-found)))
-           (replace-record txn store derivation (modified derivation 'status (arg :status)))))
+           (replace-record txn store derivation (copy-record-with derivation :status (arg :status)))))
         (:profile-active
          (let ((profile (require-record store 'synthesis-profile (arg :profile-id) 'not-found)))
-           (replace-record txn store profile (modified profile 'active-p (and (arg :active) t)))))
+           (replace-record txn store profile (copy-record-with profile :active-p (and (arg :active) t)))))
         (:cluster-gate
          (unless (string= (arg :cluster-id) cluster-id)
            (invalid "cluster" "Gate update for ~A inside a changeset for ~A." (arg :cluster-id) cluster-id))
          (let ((old (cs-cluster store)))
            (push (lambda () (setf (cs-cluster store) old)) (txn-undo txn))
-           (setf (cs-cluster store) (modified old 'gate-status (arg :gate-status)))))
+           (setf (cs-cluster store) (copy-record-with old :gate-status (arg :gate-status)))))
         (:rule-delete
          (unless (string= (arg :cluster-id) cluster-id)
            (invalid "cluster" "Rule delete for ~A inside a changeset for ~A." (arg :cluster-id) cluster-id))

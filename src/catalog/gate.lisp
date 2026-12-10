@@ -1,8 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(catalog-gate-counters check-catalog-gate)))
-
 (defun catalog-gate-counters (findings)
   "Plist of the four gate counters over FINDINGS."
   (loop for (counter . kinds) in +gate-finding-kinds+

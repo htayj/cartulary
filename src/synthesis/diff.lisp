@@ -1,8 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(diff-synthesis suggest-merge conflict-components)))
-
 ;;; diff_synthesis: a pure function of two committed revisions. Every collection is sorted and every
 ;;; object is serialized with sorted keys, so two runs over the same revisions are byte-identical.
 

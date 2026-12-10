@@ -24,7 +24,3 @@
 [data-view="rules"] .rule-arrow{font-weight:700;color:var(--acc)}
 [data-view="rules"] .rule-undefine-btn:hover{color:var(--bad);border-color:var(--bad)}
 [data-view="rules"] .rules-empty{padding:8px 2px}
-html[data-theme^=genera] [data-view="rules"] .rule-expr{border:1px solid var(--g-fg);border-radius:0;background:var(--g-tint)}
-html[data-theme^=genera] [data-view="rules"] .rule-dir.dir-forward{color:var(--g-ok);border-color:var(--g-ok)}
-html[data-theme^=genera] [data-view="rules"] .rule-dir.dir-backward{color:var(--g-acc);border-color:var(--g-acc)}
-html[data-theme^=genera] [data-view="rules"] .rule-undefine-btn:hover{color:var(--g-bad);border-color:var(--g-bad)}

@@ -1,12 +1,12 @@
 (defpackage #:cartulary.embedding
   (:use #:cl #:cartulary.core)
   (:export #:embedding-resolver #:make-embedding-resolver #:embed-texts
-           #:entity-embedding-text #:text-hash #:encode-f32-le #:decode-f32-le
+           #:entity-embedding-text #:text-hash
            #:top-k #:+dimension+ #:+model+ #:+cache-model+))
 
 (in-package #:cartulary.embedding)
 
-(defconstant +dimension+ 384)
+(defconstant +dimension+ +embedding-dimension+)
 (alexandria:define-constant +model+ "BAAI/bge-small-en-v1.5" :test #'string=)
 (alexandria:define-constant +cache-model+ "bge-small-en-v1.5@aa8f8b060edb00e03bfdd08813a2949946c8ba55"
   :test #'string=)
@@ -21,25 +21,6 @@
 (defun text-hash (text)
   (ironclad:byte-array-to-hex-string
    (ironclad:digest-sequence :sha256 (sb-ext:string-to-octets text :external-format :utf-8))))
-
-(defun encode-f32-le (vector)
-  (check-type vector (simple-array single-float (384)))
-  (let ((bytes (make-array (* 4 +dimension+) :element-type '(unsigned-byte 8))))
-    (dotimes (i +dimension+)
-      (let ((bits (sb-kernel:single-float-bits (aref vector i))))
-        (dotimes (byte 4)
-          (setf (aref bytes (+ (* i 4) byte)) (ldb (byte 8 (* 8 byte)) bits)))))
-    (cl-base64:usb8-array-to-base64-string bytes)))
-
-(defun decode-f32-le (string)
-  (let ((bytes (cl-base64:base64-string-to-usb8-array string))
-        (vector (make-array +dimension+ :element-type 'single-float)))
-    (unless (= (length bytes) (* 4 +dimension+))
-      (invalid "embedding" "Expected 384 little-endian floats."))
-    (dotimes (i +dimension+ vector)
-      (let ((bits (loop for byte below 4
-                        sum (ash (aref bytes (+ (* i 4) byte)) (* byte 8)))))
-        (setf (aref vector i) (sb-kernel:make-single-float (if (logbitp 31 bits) (- bits #x100000000) bits)))))))
 
 (defun decode-embeddings (response count)
   (let ((data (gethash "data" response))

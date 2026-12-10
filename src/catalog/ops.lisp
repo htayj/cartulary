@@ -1,10 +1,7 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(catalog-entity)))
-
-;;; tell into a source catalog: the baseline flow plus typed frontier stubs, anchor coverage
-;;; and pillar gaps in the envelope, all in one commit.
+;;; tell into a source catalog: hooks on baseline TELL adding typed frontier stubs,
+;;; anchor coverage, and pillar gaps in the envelope, all in one commit.
 
 (defun type-signature-stubs (changeset wm assertions)
   "Give the stubs this tell spawns (or :general stubs it references) the meta-kind their facet implies."
@@ -17,12 +14,8 @@
       (loop for (qid . meta-kind) in typed
             for existing = (gethash qid (wm-entities wm))
             when existing
-              do (let ((entity (copy-entity-record existing)))
-                   (setf (entity-meta-kind entity) meta-kind)
-                   (changeset-update changeset :entity-define :qid qid :entity entity))))))
-
-(defun copy-entity-record (entity)
-  (json->record 'entity (record->json entity)))
+              do (changeset-update changeset :entity-define
+                                   :qid qid :entity (copy-record-with existing :meta-kind meta-kind))))))
 
 (defun mark-anchors-cataloged (changeset wm anchor-keys defined-subject-p)
   (when defined-subject-p
@@ -43,51 +36,24 @@
 (defmethod prepare-write-changeset ((cluster source-catalog-cluster) changeset wm)
   (add-pillar-definitions changeset (cluster-id cluster) wm))
 
-(defmethod tell ((kb knowledge-base) (cluster source-catalog-cluster) assertions
-                 &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version)
-  (declare (ignore on-conflict expected-version))
-  (let* ((state (current-state kb cluster))
-         (wm (state-wm state))
-         (cluster-id (wm-cluster-id wm))
-         (assertions (parse-assertions assertions cluster-id))
-         (specs (parse-entity-specs entities))
-         (anchor-keys (remove-duplicates (as-list source-anchor-keys) :test #'equal))
-         (anchor-ids (anchor-ids-for-keys wm anchor-keys))
-         (now (now-timestamp))
-         (changeset (make-changeset :cluster-id cluster-id :expected-version (state-version state)
-                                    :agent-id agent-id)))
-    (prepare-write-changeset cluster changeset wm)
-    (multiple-value-bind (created defined) (plan-entities changeset state specs assertions agent-id now)
-      (type-signature-stubs changeset wm assertions)
-      (let* ((duplicates (possible-duplicates kb cluster-id
-                                              (remove-if-not (lambda (entity)
-                                                               (member (entity-qid entity) created :test #'string=))
-                                                             defined)))
-             (fact-ids (plan-facts changeset kb cluster state assertions
-                                   :agent-id agent-id :source-ref source-ref :anchor-ids anchor-ids
-                                   :confidence confidence :now now))
-             (subjects (sort (remove-duplicates (append (referenced-qids assertions) (mapcar #'entity-qid defined))
-                                                :test #'string=)
-                             #'string<)))
-        (mark-anchors-cataloged changeset wm anchor-keys
-                                (some (lambda (assertion)
-                                        (let ((subject (assertion-subject assertion)))
-                                          (or (find subject defined :key #'entity-qid :test #'string=)
-                                              (let ((entity (gethash subject (wm-entities wm))))
-                                                (and entity (not (entity-stub-p entity)))))))
-                                      assertions))
-        (changeset-insert changeset (tell-event cluster-id agent-id now fact-ids created source-ref
-                                                (1+ (state-version state))))
-        (let* ((new-state (commit-to-state kb state changeset))
-               (envelope (anti-neglect-envelope (state-findings new-state)
-                                                :subjects subjects :possible-duplicates duplicates)))
-          (setf (getf envelope :missing-expected-facets)
-                (append (getf envelope :missing-expected-facets)
-                        (pillar-envelope-entries (state-findings new-state) subjects)))
-          (append (list :fact-ids fact-ids
-                        :created-entities created
-                        :cluster-version (state-version new-state))
-                  envelope))))))
+(defmethod augment-tell-entities ((cluster source-catalog-cluster) changeset wm assertions)
+  (type-signature-stubs changeset wm assertions))
+
+(defmethod mark-tell-anchors ((cluster source-catalog-cluster) changeset wm anchor-keys assertions defined)
+  (mark-anchors-cataloged
+   changeset wm anchor-keys
+   (some (lambda (assertion)
+           (let ((subject (assertion-subject assertion)))
+             (or (find subject defined :key #'entity-qid :test #'string=)
+                 (let ((entity (gethash subject (wm-entities wm))))
+                   (and entity (not (entity-stub-p entity)))))))
+         assertions)))
+
+(defmethod augment-tell-envelope ((cluster source-catalog-cluster) envelope new-state subjects)
+  (setf (getf envelope :missing-expected-facets)
+        (append (getf envelope :missing-expected-facets)
+                (pillar-envelope-entries (state-findings new-state) subjects)))
+  envelope)
 
 ;;; catalog_entity
 
@@ -105,7 +71,7 @@
               (cons (check-slug (car entry) :field "facets")
                     (let ((value (cdr entry)))
                       (if (or (and (vectorp value) (not (stringp value))) (consp value))
-                          (coerce value 'list)
+                          (as-item-list value)
                           (list value)))))
             (sort entries #'string< :key (lambda (entry) (princ-to-string (car entry)))))))
 

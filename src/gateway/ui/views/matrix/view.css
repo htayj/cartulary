@@ -76,7 +76,7 @@
 [data-view="matrix"] .xbadge{color:var(--mut);font-family:var(--mono)}
 [data-view="matrix"] .xv.pending{outline:1px dashed var(--warn)}
 [data-view="matrix"] .xmeta td{font-size:11px}
-html[data-theme^=genera] [data-view="matrix"] .xmode{border:1px solid var(--g-fg);color:var(--g-fg);border-radius:0}
+html[data-theme^=genera] [data-view="matrix"] .xmode{color:var(--g-fg)}
 html[data-theme^=genera] [data-view="matrix"] .xmode[aria-selected=true]{background:var(--g-fg);color:var(--g-bg);box-shadow:none}
 html[data-theme^=genera] [data-view="matrix"] .xc.ok,html[data-theme^=genera] [data-view="matrix"] .xc.alt,html[data-theme^=genera] [data-view="matrix"] .xc.miss,html[data-theme^=genera] [data-view="matrix"] .xc.disputed{background:var(--g-bg);color:var(--g-fg)}
 html[data-theme^=genera] [data-view="matrix"] .xc.miss .pres{color:var(--g-fg);font-weight:bold}
@@ -85,11 +85,9 @@ html[data-theme^=genera] [data-view="matrix"] .xc.picked{background:var(--g-fg);
 html[data-theme^=genera] [data-view="matrix"] .xc.picked .pres{color:var(--g-bg)}
 html[data-theme^=genera] [data-view="matrix"] .xc.alt{font-style:italic}
 html[data-theme^=genera] [data-view="matrix"] .xsw{background:var(--g-bg);color:var(--g-fg);border:1px solid var(--g-fg);border-radius:0}
-html[data-theme^=genera] [data-view="matrix"] .xa{border:1px solid var(--g-fg)}
 html[data-theme^=genera] [data-view="matrix"] .xg{color:var(--g-fg)}
 html[data-theme^=genera] [data-view="matrix"] .xa.on{background:var(--g-bg)}
 html[data-theme^=genera] [data-view="matrix"] .xr-shared td,html[data-theme^=genera] [data-view="matrix"] .xr-partial td{background:var(--g-bg)}
 html[data-theme^=genera] [data-view="matrix"] .xr-differs td{background:var(--g-bg);border-bottom:1px solid var(--g-fg);font-weight:bold}
 html[data-theme^=genera] [data-view="matrix"] .comp-complete,html[data-theme^=genera] [data-view="matrix"] .comp-partial,html[data-theme^=genera] [data-view="matrix"] .comp-empty,html[data-theme^=genera] [data-view="matrix"] .comp-stub,html[data-theme^=genera] [data-view="matrix"] .xc.total.some{color:var(--g-fg)}
 html[data-theme^=genera] [data-view="matrix"] tr.focused>th,html[data-theme^=genera] [data-view="matrix"] tr.focused>td{background:var(--g-bg);outline:1px solid var(--g-fg)}
-html[data-theme^=genera] [data-view="matrix"] .xguard{border-color:var(--g-warn);border-radius:0;background:var(--g-tint);color:var(--g-fg)}

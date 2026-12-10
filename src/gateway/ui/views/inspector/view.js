@@ -27,8 +27,6 @@ function kv(rows) {
   }));
 }
 
-function metaBadge(kind) { return h('span', {'class': 'meta meta-' + kind}, kind); }
-
 function valueNode(f, opts) {
   opts = opts || {};
   var q = S.objectQid(f);
@@ -56,14 +54,6 @@ function factsByPredicate(facts) {
   return Array.from(groups.keys()).sort().map(function (k) { return [k, groups.get(k)]; });
 }
 
-function openInverseInQuery(m, qid, sourcePredicate, cluster) {
-  if (!Cart.shell || !Cart.shell.navigate) return;
-  var e = m.entity(qid);
-  var val = (e && e.slug && String(qid).indexOf(m.id + '#') === 0) ? e.slug : qid;
-  var qs = 'w=' + encodeURIComponent(sourcePredicate) + ':equals:' + encodeURIComponent(val);
-  Cart.shell.navigate('query', null, null, {cluster: cluster, clearFocus: true, query: qs});
-}
-
 function section(title, body, count) {
   return h('div', {'class': 'isec'}, h('div', {'class': 'isec-h'}, title, count !== undefined ? h('span', {'class': 'mut'}, ' (' + count + ')') : null), body);
 }
@@ -75,7 +65,7 @@ function inspectEntity(m, qid, cluster) {
   if (!e) {
     out.push(h('div', {'class': 'ihead'}, h('strong', null, qid), ' ', h('span', {'class': 'mut'}, 'not in this cluster or its imports')));
   } else {
-    out.push(h('div', {'class': 'ihead'}, h('strong', {'class': 'ititle'}, e.canonical_name || e.slug), ' ', metaBadge(e.is_stub ? 'stub' : e.meta_kind),
+    out.push(h('div', {'class': 'ihead'}, h('strong', {'class': 'ititle'}, e.canonical_name || e.slug), ' ', d.metaBadge(e.is_stub ? 'stub' : e.meta_kind),
       e.type ? [' type ', P(e.type, 'type')] : null, ' ', h('span', {'class': 'mut'}, e.qid)));
     out.push(kv([
       ['summary', e.summary], ['aliases', (e.aliases || []).join(', ')], ['created by', e.created_by],
@@ -114,41 +104,13 @@ function inspectEntity(m, qid, cluster) {
     ? h('div', {'class': 'ifacts-wrap'}, compactNode, rows.length ? h('table', {'class': 'grid facts'}, h('tbody', null, rows)) : null)
     : h('p', {'class': 'mut'}, 'No live facts.');
   out.push(section('Facts', factsBody, facts.length));
-  var inferred = src.inferredInverseFacts ? src.inferredInverseFacts(qid) : [];
-  if (inferred.length) {
-    var invGroups = factsByPredicate(inferred);
-    var queryAvail = !Cart.shell || !Cart.shell.isEnabled || Cart.shell.isEnabled('query');
-    var invRows = invGroups.map(function (pair) {
-      var pred = pair[0], items = pair[1];
-      var srcPreds = [];
-      items.forEach(function (it) { if (srcPreds.indexOf(it.sourcePredicate) < 0) srcPreds.push(it.sourcePredicate); });
-      var shown = items.slice(0, INFERRED_LIMIT);
-      var vals = [];
-      shown.forEach(function (it, i) {
-        if (i) vals.push(h('span', {'class': 'sep'}, ', '));
-        vals.push(h('span', {'class': 'val inferred-val'},
-          P(it.target, 'entity'), ' ',
-          P(it.sourceFact, 'fact', {label: '•', 'class': 'fact-handle',
-            title: 'inferred from ' + src.label(it.target) + ' ' + it.sourcePredicate + ' ' + src.label(qid)})));
-      });
-      if (items.length > INFERRED_LIMIT) {
-        var extra = items.length - INFERRED_LIMIT;
-        vals.push(h('span', {'class': 'mut inv-more'}, ' … +' + extra + ' more '));
-        if (queryAvail && srcPreds.length) {
-          vals.push(h('button', {
-            type: 'button', 'class': 'linkish inv-query-link',
-            title: 'Open all ' + items.length + ' entities with ' + srcPreds[0] + ' = ' + src.label(qid) + ' in Query',
-            onclick: function () { openInverseInQuery(src, qid, srcPreds[0], cluster); }
-          }, '→ open in Query'));
-        }
-      }
-      return h('tr', {'class': 'inferred-row'},
-        h('td', null, P(pred, 'predicate'), ' ',
-          h('span', {'class': 'inv-badge mut', title: 'Inferred inverse of ' + srcPreds.join(', ')}, '(inverse)')),
-        h('td', null, h('span', {'class': 'fold'}, vals)));
-    });
-    out.push(section('Inferred inverses', h('table', {'class': 'grid facts inferred-table'}, h('tbody', null, invRows)), inferred.length));
-  }
+  var invBlock = Cart.prose.inferredInverses(src, qid, {
+    limit: INFERRED_LIMIT,
+    layout: 'table',
+    showHandles: true,
+    cluster: cluster
+  });
+  if (invBlock) out.push(section('Inferred inverses', invBlock.node, invBlock.count));
   var rel = e && Cart.relprose ? Cart.relprose.prose(src, qid) : null;
   if (rel && rel.node) out.push(section('Relations (reading)', h('div', {'class': 'irel'}, rel.node), rel.lines.length || undefined));
   if (own && e) {
@@ -291,7 +253,7 @@ function inspectType(m, type) {
   var ents = [];
   m.entities.forEach(function (e) { if (e.type && m.typeAncestors(e.type).indexOf(type) >= 0) ents.push(e.qid); });
   return [
-    h('div', {'class': 'ihead'}, h('strong', null, type), ' ', h('span', {'class': 'mut'}, 'type'), card ? [' ', metaBadge(card.meta_kind)] : null),
+    h('div', {'class': 'ihead'}, h('strong', null, type), ' ', h('span', {'class': 'mut'}, 'type'), card ? [' ', d.metaBadge(card.meta_kind)] : null),
     kv([['ancestors', m.typeAncestors(type).slice(1).map(function (t, i) { return [i ? ' → ' : '', P(t, 'type')]; })],
       ['expected', fold(m.expectedPredicates(type), function (p) { return P(p, 'predicate'); }, 8)]]),
     section('Entities', ents.length ? fold(ents.sort(), function (q) { return P(q, 'entity'); }, 12) : h('span', {'class': 'mut'}, 'none'), ents.length)
@@ -390,11 +352,9 @@ Cart.registerView({
       if (!v) return;
       var hit = null;
       if (m.facts.has(v)) hit = {obj: m.facts.get(v), type: 'fact'};
-      else if (m.entity(v)) hit = {obj: v, type: 'entity'};
-      else if (m.entity(m.id + '#' + v)) hit = {obj: m.id + '#' + v, type: 'entity'};
       else {
-        var lower = v.toLowerCase();
-        m.entities.forEach(function (e) { if (!hit && ((e.canonical_name || '').toLowerCase() === lower || (e.aliases || []).some(function (a) { return a.toLowerCase() === lower; }))) hit = {obj: e.qid, type: 'entity'}; });
+        var resolved = m.resolveRef(v);
+        if (resolved) hit = {obj: resolved, type: 'entity'};
       }
       if (hit) ctx.navigate('inspector', hit.obj, hit.type);
       else Cart.toast('Not found', v, 'warn');
@@ -443,7 +403,7 @@ Cart.registerView({
       d.clear(panesEl);
       if (!stack.length) {
         d.add(panesEl, h('div', {'class': 'ipane current'}, h('p', {'class': 'mut'}, 'Nothing inspected yet. Pick an entity:'),
-          d.more(m.sortedEntities().filter(function (e) { return !e.is_stub; }), 40, function (e) { return h('div', null, P(e.qid, 'entity'), ' ', metaBadge(e.meta_kind)); })));
+          d.more(m.sortedEntities().filter(function (e) { return !e.is_stub; }), 40, function (e) { return h('div', null, P(e.qid, 'entity'), ' ', d.metaBadge(e.meta_kind)); })));
         return;
       }
       var labels = ['older', 'previous', 'current'];

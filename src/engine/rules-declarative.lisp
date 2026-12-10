@@ -1,9 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(*max-forward-rule-iterations* *max-forward-derived-facts*
-            *max-backward-table-iterations* materialize-forward-rules)))
-
 ;;; Declarative Cluster Rules (Wave B2)
 ;;; - Persisted `rule` records (:backward and :forward) managed via define-rule / list-rules / undefine-rule.
 ;;; - :backward rules run lazily during query/ask with variable standardization-apart & SLG-style tabling/cycle detection.
@@ -107,11 +103,8 @@
                         :object-kind obj-kind :object-datatype obj-dt)))
 
 (defun parse-rule-heads (raw cluster-id)
-  (let ((items (cond ((hash-table-p raw) (list raw))
-                     ((and (vectorp raw) (not (stringp raw))) (coerce raw 'list))
-                     ((and (consp raw) (keywordp (first raw))) (list raw))
-                     ((consp raw) raw)
-                     (t (invalid "head" "Rule head must be a triple pattern or array of patterns.")))))
+  (let ((items (as-item-list raw :field "head"
+                             :error-message "Rule head must be a triple pattern or array of patterns.")))
     (when (null items)
       (invalid "head" "Rule head must contain at least one triple pattern."))
     (mapcar (lambda (h) (parse-single-head h cluster-id)) items)))
@@ -239,6 +232,15 @@
                  (wm-backward-rules-by-predicate wm))
         (stable-sort all #'rule-sort-before-p))))
 
+(defun compiled-backward-rule (wm rule)
+  "Return cached (compiled-body . compiled-heads) for backward RULE in WM."
+  (let ((cache (wm-memo wm :compiled-backward-rules (lambda () (make-hash-table :test 'eq)))))
+    (or (gethash rule cache)
+        (let ((cid (wm-cluster-id wm)))
+          (setf (gethash rule cache)
+                (cons (parse-query-clause (rule-body rule) cid)
+                      (parse-rule-heads (rule-head rule) cid)))))))
+
 (defun eval-backward-rules (ctx subj pred obj stype env proof cont)
   "Evaluate applicable enabled :backward rules lazily with cycle detection and iterative tabling."
   (let ((wm (qctx-wm ctx)))
@@ -262,10 +264,9 @@
                                      (funcall cont e3 (if collect-p (cons step proof) proof)
                                               (list hs hp ho-ref)))))))))))
                 (dolist (rule rules)
-                  (let* ((rname (rule-name rule))
-                         (cid (wm-cluster-id wm))
-                         (compiled-body (parse-query-clause (rule-body rule) cid))
-                         (compiled-heads (parse-rule-heads (rule-head rule) cid)))
+                  (let ((rname (rule-name rule)))
+                    (destructuring-bind (compiled-body . compiled-heads)
+                        (compiled-backward-rule wm rule)
                     (dolist (head compiled-heads)
                       (let* ((goal-key (list rname
                                              (if sg sv :var)
@@ -314,7 +315,7 @@
                                                                        (emit-derived hs hp ho-ref step))))))))
                                                           (unless (and added (gethash goal-key (qctx-backward-cyclic ctx)))
                                                             (return)))
-                                              (pop (qctx-backward-stack ctx))))))))))))))))))))))))
+                                              (pop (qctx-backward-stack ctx)))))))))))))))))))))))))
 
 (setf *backward-rule-evaluator* #'eval-backward-rules)
 
@@ -348,19 +349,15 @@ so defeasible :forward rules record real JTMS out_antecedents."
   "Return (values sorted-fact-ids min-confidence) from PROOF steps."
   (let ((fids (make-hash-table :test 'equal))
         (min-conf 1))
-    (labels ((walk (steps)
-               (dolist (step steps)
-                 (case (first step)
-                   (:fact
-                    (let ((f (second step)))
-                      (setf (gethash (fact-id f) fids) t
-                            min-conf (min min-conf (fact-confidence f)))))
-                   (:inverse
-                    (let ((src (third step)))
-                      (setf (gethash (fact-id src) fids) t
-                            min-conf (min min-conf (fact-confidence src)))))
-                   (:backward-rule (walk (sixth step)))))))
-      (walk proof))
+    (walk-proof-steps
+     proof
+     (lambda (step)
+       (let ((f (case (first step)
+                  (:fact (second step))
+                  (:inverse (third step)))))
+         (when f
+           (setf (gethash (fact-id f) fids) t
+                 min-conf (min min-conf (fact-confidence f)))))))
     (values (sort (alexandria:hash-table-keys fids) #'string<) min-conf)))
 
 (defun materialize-forward-rules (wm jtms)

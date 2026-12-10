@@ -86,9 +86,8 @@
 [data-view="alignment"] .aw-out{font-family:var(--mono);min-width:3em}
 [data-view="alignment"] .fsec{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:8px 0 2px}
 [data-view="alignment"] .adeltas{font-size:13px}
-html[data-theme^=genera] [data-view="alignment"] .atab{border:1px solid var(--g-fg);color:var(--g-fg);border-radius:0}
+html[data-theme^=genera] [data-view="alignment"] .atab{color:var(--g-fg)}
 html[data-theme^=genera] [data-view="alignment"] .atab[aria-selected=true]{background:var(--g-fg);color:var(--g-bg);box-shadow:none}
-html[data-theme^=genera] [data-view="alignment"] .acanvas,html[data-theme^=genera] [data-view="alignment"] .aflow{border:1px solid var(--g-fg);border-radius:0}
 html[data-theme^=genera] [data-view="alignment"] .ribbon .line,html[data-theme^=genera] [data-view="alignment"] .flink .line{stroke:var(--g-fg)}
 html[data-theme^=genera] [data-view="alignment"] .ribbon.rel-equivalent-role .line{stroke:var(--g-ok)}
 html[data-theme^=genera] [data-view="alignment"] .ribbon.rel-partial-analog .line{stroke:var(--g-acc);stroke-dasharray:6 2}
@@ -109,4 +108,3 @@ html[data-theme^=genera] [data-view="alignment"] .aunacc{border-left:4px double 
 html[data-theme^=genera] [data-view="alignment"] .dlink,html[data-theme^=genera] [data-view="alignment"] .aedge{stroke:var(--g-fg)}
 html[data-theme^=genera] [data-view="alignment"] .agraph{background:var(--g-bg);outline:1px solid var(--g-fg)}
 html[data-theme^=genera] [data-view="alignment"] .anode circle{stroke:var(--g-fg);fill:var(--g-bg)}
-html[data-theme^=genera] [data-view="alignment"] .anode text{fill:var(--g-fg)}

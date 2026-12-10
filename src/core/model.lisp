@@ -79,6 +79,41 @@
           (mapcar (lambda (slot) (or (slot-value record slot) ""))
                   (record-spec-key-slots (record-spec-for record)))))
 
+(defun copy-field-value (value)
+  "Deep copy of any record field value: strings, conses, JSON objects and arrays."
+  (typecase value
+    (string (copy-seq value))
+    (cons (cons (copy-field-value (car value)) (copy-field-value (cdr value))))
+    (hash-table (let ((copy (make-hash-table :test (hash-table-test value)
+                                             :size (max 1 (hash-table-count value)))))
+                  (maphash (lambda (key item)
+                             (setf (gethash (copy-field-value key) copy) (copy-field-value item)))
+                           value)
+                  copy))
+    (vector (map 'vector #'copy-field-value value))
+    (t value)))
+
+(defun copy-record (record)
+  "Independent copy of RECORD: same class, deep-copied declared field values."
+  (let ((copy (allocate-instance (class-of record))))
+    (dolist (field (record-spec-fields (record-spec-for record)) copy)
+      (let ((slot (field-slot field)))
+        (setf (slot-value copy slot) (copy-field-value (slot-value record slot)))))))
+
+(defun copy-record-with (record &rest slot-overrides)
+  "Independent copy of RECORD with SLOT-OVERRIDES applied.
+Keys may be keywords (e.g. :status) or slot symbols matching declared field slots."
+  (let ((copy (copy-record record))
+        (fields (record-spec-fields (record-spec-for record))))
+    (loop for (key value) on slot-overrides by #'cddr
+          for field = (find (symbol-name key) fields
+                            :key (lambda (f) (symbol-name (field-slot f)))
+                            :test #'string=)
+          do (unless field
+               (error "~S is not a declared slot of ~S." key (class-name (class-of record))))
+             (setf (slot-value copy (field-slot field)) (copy-field-value value)))
+    copy))
+
 ;;; Object refs: (:entity qid) | (:literal json-value datatype-or-nil) | (:absent)
 
 (defun literal-value-matches-datatype-p (value datatype)
@@ -393,3 +428,28 @@
   (actor :string)
   (payload :json)
   (created-at :timestamp))
+
+(defun record-cluster-id (record)
+  "Owning cluster of RECORD, or NIL for records resolved through another record (justifications, competency-questions)."
+  (typecase record
+    (cluster (cluster-id record))
+    (entity (entity-cluster-id record))
+    (fact (fact-cluster-id record))
+    (source-anchor (source-anchor-cluster-id record))
+    (alignment (alignment-synth-cluster-id record))
+    (synthesis-profile (synthesis-profile-synth-cluster-id record))
+    (derivation (derivation-synth-cluster-id record))
+    (event (event-cluster-id record))
+    (schema-card (schema-card-cluster-id record))
+    (predicate-def (predicate-def-cluster-id record))
+    (cq-resolution (cq-resolution-cluster-id record))
+    (rule (rule-cluster-id record))
+    (t nil)))
+
+(defun check-record-cluster (record cluster-id)
+  "Validate that RECORD (when cluster-owned) belongs to CLUSTER-ID."
+  (let ((owner (record-cluster-id record)))
+    (when (and owner (string/= owner cluster-id))
+      (invalid "cluster" "~A belongs to ~A, not ~A."
+               (record-wire-name record) owner cluster-id)))
+  record)

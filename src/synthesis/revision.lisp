@@ -1,8 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(reweight-synthesis-profile)))
-
 (declaim (ftype function sync-design-gate-premises))
 
 ;;; Reweighting forks the next revision (§2.4): alignments, live facts, target entities and
@@ -34,9 +31,9 @@
 
 (defun fork-justification-detail (detail anchor-map)
   (cond ((null detail) 'null)
-        ((not (hash-table-p detail)) (copy-field-tree detail))
+        ((not (hash-table-p detail)) (copy-field-value detail))
         (t
-         (let ((copy (copy-field-tree detail)))
+         (let ((copy (copy-field-value detail)))
            (multiple-value-bind (aids present) (gethash "anchor_ids" copy)
              (when (and present (or (vectorp aids) (listp aids)))
                (setf (gethash "anchor_ids" copy)

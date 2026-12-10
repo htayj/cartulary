@@ -13,9 +13,6 @@
     (:double-float . "LISP:DOUBLE-FLOAT")
     (:symbol . "SYMBOL")))
 
-(defun statice-primitive-type-p (type-spec)
-  (and (keywordp type-spec) (assoc type-spec *statice-primitive-dump-types*)))
-
 (defun statice-dump-type-name (type-spec)
   (or (cdr (assoc type-spec *statice-primitive-dump-types*))
       (error "Unknown Statice primitive type ~S." type-spec)))
@@ -25,35 +22,13 @@
   (let* ((raw (with-output-to-string (out)
                 (loop for c across (or text "")
                       for up = (char-upcase c)
-                      do (cond ((or (char<= #\A up #\Z) (char<= #\0 up #\9) (char= up #\-))
-                                (write-char up out))
-                               ((or (char= up #\_) (char= up #\/) (char= up #\.) (char= up #\@)
-                                    (char= up #\Space))
-                                (write-char #\- out))
-                               (t (write-char #\- out))))))
+                      do (if (or (char<= #\A up #\Z) (char<= #\0 up #\9) (char= up #\-))
+                             (write-char up out)
+                             (write-char #\- out)))))
          (trimmed (string-trim "-" raw)))
     (cond ((zerop (length trimmed)) (concatenate 'string prefix "UNNAMED"))
           ((digit-char-p (char trimmed 0)) (concatenate 'string prefix trimmed))
           (t trimmed))))
-
-(defun statice-lisp-string (text encoding)
-  (let ((s (encode-export-string (or text "") encoding :strip-controls t)))
-    (with-output-to-string (out)
-      (write-char #\" out)
-      (loop for c across s
-            do (when (or (char= c #\\) (char= c #\"))
-                 (write-char #\\ out))
-               (write-char c out))
-      (write-char #\" out))))
-
-(defun statice-single-float-literal (val)
-  (let* ((f (coerce val 'single-float))
-         (*read-default-float-format* 'double-float)
-         (s (format nil "~S" f)))
-    ;; SBCL prints single-floats with 'f' exponent when *read-default-float-format* is double-float.
-    (cond ((or (find #\f s) (find #\F s)) s)
-          ((find #\. s) (concatenate 'string s "f0"))
-          (t (concatenate 'string s ".0f0")))))
 
 (defun statice-format-value (val type-spec domain-names encoding)
   "Format VAL according to Statice 466 model-dumper / datatypes.lisp conventions."
@@ -70,7 +45,7 @@
     ((eq type-spec :string)
      (if (or (null val) (eq val :null))
          "NIL"
-         (statice-lisp-string val encoding)))
+         (lisp-string-literal val encoding)))
     ((eq type-spec :integer)
      (if (or (null val) (eq val :null))
          "NIL"
@@ -78,13 +53,13 @@
     ((eq type-spec :single-float)
      (if (or (null val) (eq val :null))
          "NIL"
-         (statice-single-float-literal val)))
+         (lisp-single-float-literal val)))
     ((eq type-spec :symbol)
      (if (or (null val) (eq val :null))
          "NIL"
          (format nil "(~A ~A)"
-                 (statice-lisp-string (first val) encoding)
-                 (statice-lisp-string (second val) encoding))))
+                 (lisp-string-literal (first val) encoding)
+                 (lisp-string-literal (second val) encoding))))
     (t (error "Unsupported Statice attribute type ~S." type-spec))))
 
 (defparameter *statice-uid-namespace*
@@ -120,9 +95,9 @@
       (let* ((name (getf spec :name))
              (parents (getf spec :parents))
              (parents-str (format nil "~{~A~^ ~}"
-                                  (mapcar (lambda (p) (statice-lisp-string p encoding)) parents))))
+                                  (mapcar (lambda (p) (lisp-string-literal p encoding)) parents))))
         (format stream "(:DOMAIN (~A 1 T (~A)))~%"
-                (statice-lisp-string name encoding) parents-str)))
+                (lisp-string-literal name encoding) parents-str)))
     (write-line "(:COMMIT-DOMAINS)" stream)
     ;; 2. Functional-database metadata relations
     (push "(:RELATION \"%%$sdinfo\" 1 T ((\"name\" SYMBOL NIL NIL NIL NIL NIL)))" relations)
@@ -131,7 +106,7 @@
     (dolist (spec specs)
       (let* ((tname (getf spec :name))
              (type-rel-atts (list (format nil "(\"%$OF\" ~A T T NIL NIL NIL)"
-                                          (statice-lisp-string tname encoding))))
+                                          (lisp-string-literal tname encoding))))
              (binary-rels '()))
         (dolist (attr (getf spec :attrs))
           (destructuring-bind (slot-name type-spec &rest opts) attr
@@ -149,51 +124,51 @@
                          (uniq-str (if unique-p "T" "NIL"))
                          (is-group-idx (if (and is-domain inv-index-p) "T" "NIL"))
                          (elem-dump (if is-domain
-                                        (statice-lisp-string elem encoding)
+                                        (lisp-string-literal elem encoding)
                                         (statice-dump-type-name elem))))
                     (push (format nil "(:RELATION ~A 1 T ((\"OF\" ~A NIL NIL ~A NIL NIL) (\"IS\" ~A ~A NIL ~A NIL T)))"
-                                  (statice-lisp-string rel-name encoding)
-                                  (statice-lisp-string tname encoding)
+                                  (lisp-string-literal rel-name encoding)
+                                  (lisp-string-literal tname encoding)
                                   of-group-idx
                                   elem-dump uniq-str is-group-idx)
                           binary-rels)
                     ;; Statice 466 forbids indexing SCL:BOOLEAN
                     (when (and (not is-domain) (not is-bool) inv-index-p)
                       (push (format nil "(:INDEX ~A ~A NIL (\"IS\"))"
-                                    (statice-lisp-string rel-name encoding) uniq-str)
+                                    (lisp-string-literal rel-name encoding) uniq-str)
                             indexes))
                     (when (and (not is-domain) (not is-bool) inv-index-exact-p)
                       (push (format nil "(:INDEX ~A ~A T (\"IS\"))"
-                                    (statice-lisp-string rel-name encoding) uniq-str)
+                                    (lisp-string-literal rel-name encoding) uniq-str)
                             indexes)))
                   (let* ((is-domain (and (stringp type-spec) (gethash type-spec domain-names)))
                          (is-bool (eq type-spec :boolean))
                          (att-dump (if is-domain
-                                       (statice-lisp-string type-spec encoding)
+                                       (lisp-string-literal type-spec encoding)
                                        (statice-dump-type-name type-spec)))
                          (uniq-str (if unique-p "T" "NIL"))
                          (group-idx (if (and is-domain inv-index-p) "T" "NIL"))
                          (del-null (if is-domain "T" "NIL"))
                          (no-nulls-str (if no-nulls-p "T" "NIL")))
                     (push (format nil "(~A ~A ~A NIL ~A ~A ~A)"
-                                  (statice-lisp-string slot-name encoding)
+                                  (lisp-string-literal slot-name encoding)
                                   att-dump uniq-str group-idx del-null no-nulls-str)
                           type-rel-atts)
                     ;; Statice 466 forbids indexing SCL:BOOLEAN
                     (when (and (not is-domain) (not is-bool) inv-index-p)
                       (push (format nil "(:INDEX ~A ~A NIL (~A))"
-                                    (statice-lisp-string tname encoding)
+                                    (lisp-string-literal tname encoding)
                                     uniq-str
-                                    (statice-lisp-string slot-name encoding))
+                                    (lisp-string-literal slot-name encoding))
                             indexes))
                     (when (and (not is-domain) (not is-bool) inv-index-exact-p)
                       (push (format nil "(:INDEX ~A ~A T (~A))"
-                                    (statice-lisp-string tname encoding)
+                                    (lisp-string-literal tname encoding)
                                     uniq-str
-                                    (statice-lisp-string slot-name encoding))
+                                    (lisp-string-literal slot-name encoding))
                             indexes)))))))
         (push (format nil "(:RELATION ~A 1 NIL (~{~A~^ ~}))"
-                      (statice-lisp-string tname encoding)
+                      (lisp-string-literal tname encoding)
                       (nreverse type-rel-atts))
               relations)
         (dolist (brel (nreverse binary-rels))
@@ -221,33 +196,32 @@
            :string nil :integer nil :float nil :boolean :null
            :absent t :datatype nil :display "<absent>"))
     (t
-     (let ((val (object-literal-value obj))
-           (dt (object-literal-datatype obj)))
-       (cond
-         ((or (eq dt :integer) (and (null dt) (integerp val)))
+     (multiple-value-bind (kind val dt) (classify-literal-object obj)
+       (case kind
+         (:integer
           (list :kind "literal:integer"
                 :entity-qid nil
                 :string nil :integer val :float nil :boolean :null
                 :absent nil :datatype "integer" :display (format nil "~D" val)))
-         ((or (eq dt :decimal) (and (null dt) (realp val) (not (integerp val))))
+         (:decimal
           (let ((s (format nil "~A" val)))
             (list :kind "literal:decimal"
                   :entity-qid nil
                   :string s :integer nil :float (coerce val 'single-float) :boolean :null
                   :absent nil :datatype "decimal" :display (statice-truncate-display s))))
-         ((or (eq dt :boolean) (and (null dt) (or (eq val t) (null val))))
+         (:boolean
           (let ((b (and val t)))
             (list :kind "literal:boolean"
                   :entity-qid nil
                   :string nil :integer nil :float nil :boolean b
                   :absent nil :datatype "boolean" :display (if b "true" "false"))))
-         ((or (eq dt :string) (and (null dt) (stringp val)))
+         (:string
           (let ((s (encode-export-string (if (stringp val) val (json-string val)) encoding :strip-controls t)))
             (list :kind "literal:string"
                   :entity-qid nil
                   :string s :integer nil :float nil :boolean :null
                   :absent nil :datatype "string" :display (statice-truncate-display s))))
-         (t
+         (otherwise
           (let* ((dt-str (if dt (vocab-string dt) "json"))
                  (raw (if (stringp val) val (json-string val)))
                  (s (encode-export-string raw encoding :strip-controls t)))
@@ -349,25 +323,105 @@
     (dolist (spec specs ht)
       (setf (gethash (getf spec :name) ht) t))))
 
+(defstruct (statice-dump-writer (:conc-name sdw-))
+  (schema-name "" :type string)
+  (pkg-name "" :type string)
+  (domain-names nil)
+  (encoding :ascii-lossy)
+  (next-rid 1000 :type integer)
+  (used-uids (make-hash-table :test 'equal))
+  (entity-forms '() :type list)
+  (data-forms '() :type list))
+
+(defun statice-alloc-entity (writer domain key)
+  (let* ((rid (sdw-next-rid writer))
+         (uid (statice-deterministic-uid (format nil "~A|~A|~A" (sdw-schema-name writer) domain key)
+                                         (sdw-used-uids writer))))
+    (incf (sdw-next-rid writer))
+    (push (format nil "(:ENTITY (~A ~D ~D ~D ~D NIL))"
+                  (lisp-string-literal domain (sdw-encoding writer))
+                  rid (first uid) (second uid) (third uid))
+          (sdw-entity-forms writer))
+    rid))
+
+(defun statice-fv (writer val type-spec)
+  (statice-format-value val type-spec (sdw-domain-names writer) (sdw-encoding writer)))
+
+(defun statice-emit-row (writer rel vals)
+  (push (format nil "(:RELATION-DATA ~A NIL (~{~A~^ ~}))"
+                (lisp-string-literal rel (sdw-encoding writer)) vals)
+        (sdw-data-forms writer)))
+
+(defun statice-emit-metadata-rows (writer)
+  (statice-emit-row writer "%%$sdinfo"
+                    (list (statice-fv writer (list (sdw-schema-name writer) (sdw-pkg-name writer)) :symbol)))
+  (statice-emit-row writer "%%$areas"
+                    (list (statice-fv writer '("NIL" "LISP") :symbol) (statice-fv writer 1 :integer))))
+
+(defun statice-emit-entity-aliases (writer rid entity)
+  (let ((seen (make-hash-table :test 'equal))
+        (encoding (sdw-encoding writer)))
+    (dolist (al (entity-aliases entity))
+      (let ((norm-al (encode-export-string al encoding :strip-controls t)))
+        (unless (gethash norm-al seen)
+          (setf (gethash norm-al seen) t)
+          (statice-emit-row writer "%$NH-ENTITY-ALIASES"
+                            (list (statice-fv writer rid "NH-ENTITY")
+                                  (statice-fv writer norm-al :string))))))))
+
+(defun statice-ensure-stub-entities (facts entities-by-qid)
+  "Synthesize stub entities for any QID referenced by FACTS but missing from ENTITIES-BY-QID."
+  (dolist (f facts)
+    (dolist (qid (cons (fact-subject f)
+                       (when (entity-object-p (fact-object f))
+                         (list (object-qid (fact-object f))))))
+      (unless (gethash qid entities-by-qid)
+        (multiple-value-bind (ecid eslug) (parse-qid qid)
+          (setf (gethash qid entities-by-qid)
+                (make-entity :cluster-id ecid :slug eslug :stub-p t)))))))
+
+(defun statice-flush-dump (writer specs stream)
+  (emit-statice-schema-forms specs (sdw-domain-names writer) stream (sdw-encoding writer))
+  (dolist (form (nreverse (sdw-entity-forms writer))) (write-line form stream))
+  (dolist (form (nreverse (sdw-data-forms writer))) (write-line form stream)))
+
+(defun statice-resolve-anchor-batches (facts anchor-by-id dedup-anchors meta)
+  "Reuse precomputed anchor batches from META when all referenced anchors are present;
+otherwise filter to ANCHOR-BY-ID and compute once."
+  (when (eq dedup-anchors :omit)
+    (return-from statice-resolve-anchor-batches (values nil nil)))
+  (let ((meta-batches (getf meta :anchor-batches))
+        (meta-map (getf meta :fact-to-batch)))
+    (when (and (eq dedup-anchors :batches)
+               (every (lambda (batch)
+                        (every (lambda (aid) (gethash aid anchor-by-id)) (cdr batch)))
+                      meta-batches))
+      (return-from statice-resolve-anchor-batches (values meta-batches meta-map))))
+  (let ((filtered-facts
+          (loop for f in facts
+                for valid-aids = (remove-if-not (lambda (aid) (gethash aid anchor-by-id))
+                                                (fact-anchor-ids f))
+                when valid-aids
+                  collect (if (= (length valid-aids) (length (fact-anchor-ids f)))
+                              f
+                              (copy-record-with f :anchor-ids valid-aids)))))
+    (build-anchor-batches filtered-facts)))
+
 (defun write-statice-reified-466 (prepared meta stream)
   (let* ((encoding (getf meta :encoding))
          (dedup-anchors (getf meta :dedup-anchors))
          (inlined-justs (getf meta :inlined-justifications))
          (cluster (snapshot-cluster prepared))
          (cid (cluster-id cluster))
-         (schema-name (format nil "CARTULARY-~A" (statice-sanitize-name cid)))
-         (pkg-name "CARTULARY-GRAPH")
          (specs *reified-466-specs*)
-         (domain-names (make-domain-name-set specs))
+         (writer (make-statice-dump-writer
+                  :schema-name (format nil "CARTULARY-~A" (statice-sanitize-name cid))
+                  :pkg-name "CARTULARY-GRAPH"
+                  :domain-names (make-domain-name-set specs)
+                  :encoding encoding))
          (schema-cards (stable-sort (copy-list (snapshot-schema-cards prepared))
                                     #'string< :key #'schema-card-type-slug))
-         (facts (stable-sort (copy-list (snapshot-facts prepared))
-                             (lambda (a b)
-                               (or (string< (fact-subject a) (fact-subject b))
-                                   (and (string= (fact-subject a) (fact-subject b))
-                                        (or (string< (fact-predicate a) (fact-predicate b))
-                                            (and (string= (fact-predicate a) (fact-predicate b))
-                                                 (string< (fact-id a) (fact-id b)))))))))
+         (facts (sort-facts-canonically (snapshot-facts prepared)))
          (declared-pdefs (make-hash-table :test 'equal))
          (all-pred-slugs-set (make-hash-table :test 'equal))
          (anchors (stable-sort (copy-list (snapshot-anchors prepared))
@@ -378,11 +432,7 @@
          (anchor-by-id (make-hash-table :test 'equal))
          (entities-by-qid (make-hash-table :test 'equal))
          (justs (stable-sort (copy-list (snapshot-justifications prepared))
-                             #'string< :key #'justification-id))
-         (next-rid 1000)
-         (used-uids (make-hash-table :test 'equal))
-         (entity-forms '())
-         (data-forms '()))
+                             #'string< :key #'justification-id)))
     (dolist (pd (snapshot-predicate-defs prepared))
       (setf (gethash (predicate-def-slug pd) declared-pdefs) pd
             (gethash (predicate-def-slug pd) all-pred-slugs-set) t))
@@ -392,32 +442,9 @@
       (setf (gethash (source-anchor-id a) anchor-by-id) a))
     (dolist (e (snapshot-entities prepared))
       (setf (gethash (entity-qid e) entities-by-qid) e))
-    ;; Ensure every entity referenced by a fact exists as an NH-ENTITY (synthesizing stubs for external/delta refs)
-    (dolist (f facts)
-      (dolist (qid (cons (fact-subject f)
-                         (when (entity-object-p (fact-object f))
-                           (list (object-qid (fact-object f))))))
-        (unless (gethash qid entities-by-qid)
-          (multiple-value-bind (ecid eslug) (parse-qid qid)
-            (setf (gethash qid entities-by-qid)
-                  (make-entity :cluster-id ecid :slug eslug :stub-p t))))))
-    ;; Build anchor batches (unless :omit); filter to anchors present in anchor-by-id
+    (statice-ensure-stub-entities facts entities-by-qid)
     (multiple-value-bind (anchor-batches fact-to-batch)
-        (if (eq dedup-anchors :omit)
-            (values nil nil)
-            (let ((filtered-facts
-                    (loop for f in facts
-                          for valid-aids = (remove-if-not (lambda (aid) (gethash aid anchor-by-id))
-                                                          (fact-anchor-ids f))
-                          when valid-aids
-                            collect (if (= (length valid-aids) (length (fact-anchor-ids f)))
-                                        f
-                                        (let ((copy (allocate-instance (class-of f))))
-                                          (dolist (field (record-spec-fields (record-spec-for f)) copy)
-                                            (let ((slot (field-slot field)))
-                                              (setf (slot-value copy slot)
-                                                    (if (eq slot 'anchor-ids) valid-aids (slot-value f slot))))))))))
-              (build-anchor-batches filtered-facts)))
+        (statice-resolve-anchor-batches facts anchor-by-id dedup-anchors meta)
       (let* ((all-pred-slugs (sort (alexandria:hash-table-keys all-pred-slugs-set) #'string<))
              (entities (sort (alexandria:hash-table-values entities-by-qid) #'string< :key #'entity-qid))
              (cluster-rid nil)
@@ -428,22 +455,9 @@
              (ent-rids (make-hash-table :test 'equal))
              (fact-rids (make-hash-table :test 'equal))
              (just-rids (make-hash-table :test 'equal)))
-        (labels ((alloc-entity (domain key)
-                   (let* ((rid next-rid)
-                          (uid (statice-deterministic-uid (format nil "~A|~A|~A" schema-name domain key)
-                                                          used-uids)))
-                     (incf next-rid)
-                     (push (format nil "(:ENTITY (~A ~D ~D ~D ~D NIL))"
-                                   (statice-lisp-string domain encoding)
-                                   rid (first uid) (second uid) (third uid))
-                           entity-forms)
-                     rid))
-                 (fv (val type-spec)
-                   (statice-format-value val type-spec domain-names encoding))
-                 (emit-row (rel vals)
-                   (push (format nil "(:RELATION-DATA ~A NIL (~{~A~^ ~}))"
-                                 (statice-lisp-string rel encoding) vals)
-                         data-forms)))
+        (flet ((alloc-entity (domain key) (statice-alloc-entity writer domain key))
+               (fv (val type-spec) (statice-fv writer val type-spec))
+               (emit-row (rel vals) (statice-emit-row writer rel vals)))
           ;; Allocate all entities
           (setf cluster-rid (alloc-entity "NH-CLUSTER" cid))
           (dolist (sc schema-cards)
@@ -465,8 +479,7 @@
               (setf (gethash (justification-id j) just-rids)
                     (alloc-entity "NH-JUSTIFICATION" (justification-id j)))))
           ;; Metadata relation-data
-          (emit-row "%%$sdinfo" (list (fv (list schema-name pkg-name) :symbol)))
-          (emit-row "%%$areas" (list (fv '("NIL" "LISP") :symbol) (fv 1 :integer)))
+          (statice-emit-metadata-rows writer)
           ;; NH-CLUSTER
           (emit-row "NH-CLUSTER"
                     (list (fv cluster-rid "NH-CLUSTER")
@@ -554,13 +567,7 @@
                               (fv (if (entity-stub-p e) t nil) :boolean)
                               (fv (entity-created-at e) :string)
                               (fv (entity-created-by e) :string)))
-              (let ((seen (make-hash-table :test 'equal)))
-                (dolist (al (entity-aliases e))
-                  (let ((norm-al (encode-export-string al encoding :strip-controls t)))
-                    (unless (gethash norm-al seen)
-                      (setf (gethash norm-al seen) t)
-                      (emit-row "%$NH-ENTITY-ALIASES"
-                                (list (fv rid "NH-ENTITY") (fv norm-al :string)))))))))
+              (statice-emit-entity-aliases writer rid e)))
           ;; NH-FACT
           (dolist (f facts)
             (let* ((fid (fact-id f))
@@ -616,9 +623,7 @@
                       (emit-row "%$NH-JUSTIFICATION-ANTECEDENTS"
                                 (list (fv rid "NH-JUSTIFICATION") (fv arid "NH-FACT")))))))))
           ;; Stream sections in exact Statice 466 dump order
-          (emit-statice-schema-forms specs domain-names stream encoding)
-          (dolist (form (nreverse entity-forms)) (write-line form stream))
-          (dolist (form (nreverse data-forms)) (write-line form stream)))))))
+          (statice-flush-dump writer specs stream))))))
 
 ;;; Profile 2: :domain-466 (synthesized idiomatic Statice domain types + EXTENSION-FACT fallback)
 
@@ -741,13 +746,7 @@
          (cards-by-type (make-hash-table :test 'equal))
          (pdefs-by-slug (make-hash-table :test 'equal))
          (entities-by-qid (make-hash-table :test 'equal))
-         (facts (stable-sort (copy-list (snapshot-facts prepared))
-                             (lambda (a b)
-                               (or (string< (fact-subject a) (fact-subject b))
-                                   (and (string= (fact-subject a) (fact-subject b))
-                                        (or (string< (fact-predicate a) (fact-predicate b))
-                                            (and (string= (fact-predicate a) (fact-predicate b))
-                                                 (string< (fact-id a) (fact-id b)))))))))
+         (facts (sort-facts-canonically (snapshot-facts prepared)))
          ;; Per-card synthesized slot definitions: type-slug -> list of (pred-slug slot-name base-type multi-p unique-p)
          (card-slots (make-hash-table :test 'equal))
          ;; Effective slot lookup per type-slug -> hash(pred-slug -> (owner-domain slot-name base-type multi-p))
@@ -759,15 +758,7 @@
       (setf (gethash (predicate-def-slug pd) pdefs-by-slug) pd))
     (dolist (e (snapshot-entities prepared))
       (setf (gethash (entity-qid e) entities-by-qid) e))
-    ;; Ensure referenced entities exist as stubs in NH-ENTITY
-    (dolist (f facts)
-      (dolist (qid (cons (fact-subject f)
-                         (when (entity-object-p (fact-object f))
-                           (list (object-qid (fact-object f))))))
-        (unless (gethash qid entities-by-qid)
-          (multiple-value-bind (ecid eslug) (parse-qid qid)
-            (setf (gethash qid entities-by-qid)
-                  (make-entity :cluster-id ecid :slug eslug :stub-p t))))))
+    (statice-ensure-stub-entities facts entities-by-qid)
     ;; 1. Base NH-ENTITY spec
     (push '(:name "NH-ENTITY" :parents ()
             :attrs (("QID" :string :unique t :no-nulls t :inverse-index-exact t)
@@ -834,17 +825,17 @@
           specs)
     (setf specs (nreverse specs))
     ;; Partition facts into domain-slot values vs EXTENSION-FACT fallbacks
-    (let* ((domain-names (make-domain-name-set specs))
+    (let* ((writer (make-statice-dump-writer
+                    :schema-name schema-name
+                    :pkg-name pkg-name
+                    :domain-names (make-domain-name-set specs)
+                    :encoding encoding))
            (entities (sort (alexandria:hash-table-values entities-by-qid) #'string< :key #'entity-qid))
            (slot-values (make-hash-table :test 'equal)) ; (qid . pred-slug) -> list of coerced values
            (candidate-facts (make-hash-table :test 'equal)) ; (qid . pred-slug) -> list of (fact . coerced-val)
            (extension-facts '())
-           (next-rid 1000)
-           (used-uids (make-hash-table :test 'equal))
            (ent-rids (make-hash-table :test 'equal))
-           (ext-rids (make-hash-table :test 'equal))
-           (entity-forms '())
-           (data-forms '()))
+           (ext-rids (make-hash-table :test 'equal)))
       (dolist (f facts)
         (let* ((subj-qid (fact-subject f))
                (subj-ent (gethash subj-qid entities-by-qid))
@@ -878,22 +869,9 @@
               (dolist (p ordered) (push (car p) extension-facts))))))
        candidate-facts)
       (setf extension-facts (sort extension-facts #'string< :key #'fact-id))
-      (labels ((alloc-entity (domain key)
-                 (let* ((rid next-rid)
-                        (uid (statice-deterministic-uid (format nil "~A|~A|~A" schema-name domain key)
-                                                        used-uids)))
-                   (incf next-rid)
-                   (push (format nil "(:ENTITY (~A ~D ~D ~D ~D NIL))"
-                                 (statice-lisp-string domain encoding)
-                                 rid (first uid) (second uid) (third uid))
-                         entity-forms)
-                   rid))
-               (fv (val type-spec)
-                 (statice-format-value val type-spec domain-names encoding))
-               (emit-row (rel vals)
-                 (push (format nil "(:RELATION-DATA ~A NIL (~{~A~^ ~}))"
-                               (statice-lisp-string rel encoding) vals)
-                       data-forms)))
+      (flet ((alloc-entity (domain key) (statice-alloc-entity writer domain key))
+             (fv (val type-spec) (statice-fv writer val type-spec))
+             (emit-row (rel vals) (statice-emit-row writer rel vals)))
         ;; Allocate entities in their concrete domain (or NH-ENTITY if untyped)
         (dolist (e entities)
           (let* ((etype (entity-type-slug e))
@@ -906,8 +884,7 @@
           (setf (gethash (fact-id f) ext-rids)
                 (alloc-entity "EXTENSION-FACT" (fact-id f))))
         ;; Metadata
-        (emit-row "%%$sdinfo" (list (fv (list schema-name pkg-name) :symbol)))
-        (emit-row "%%$areas" (list (fv '("NIL" "LISP") :symbol) (fv 1 :integer)))
+        (statice-emit-metadata-rows writer)
         ;; Emit NH-ENTITY + ancestor/concrete domain tuples for every entity
         (dolist (e entities)
           (let* ((qid (entity-qid e))
@@ -922,12 +899,7 @@
                             (fv (vocab-string (entity-meta-kind e)) :string)
                             (fv (entity-summary e) :string)
                             (fv (if (entity-stub-p e) t nil) :boolean)))
-            (let ((seen (make-hash-table :test 'equal)))
-              (dolist (al (entity-aliases e))
-                (let ((norm-al (encode-export-string al encoding :strip-controls t)))
-                  (unless (gethash norm-al seen)
-                    (setf (gethash norm-al seen) t)
-                    (emit-row "%$NH-ENTITY-ALIASES" (list (fv rid "NH-ENTITY") (fv norm-al :string)))))))
+            (statice-emit-entity-aliases writer rid e)
             (when (and etype (gethash etype cards-by-type))
               (dolist (anc-ts (domain-466-card-ancestors etype cards-by-type))
                 (let* ((dname (domain-466-type-name anc-ts))
@@ -975,50 +947,28 @@
                             (fv (vocab-string (fact-status f)) :string)
                             (fv (fact-source-ref f) :string)))))
         ;; Stream sections in exact Statice 466 dump order
-        (emit-statice-schema-forms specs domain-names stream encoding)
-        (dolist (form (nreverse entity-forms)) (write-line form stream))
-        (dolist (form (nreverse data-forms)) (write-line form stream))))))
+        (statice-flush-dump writer specs stream)))))
 
 ;;; Public entry point & write-snapshot method
 
-(defun snapshot->statice (snapshot stream
-                          &key (include-justifications t include-justifications-p)
-                               status encoding subgraph (hops 0) (closed t)
-                               since-revision dedup-anchors justifications
-                               profile)
+(defun snapshot->statice (snapshot stream &rest options &key profile &allow-other-keys)
   "Serialize SNAPSHOT to STREAM as a Statice 466 logical dump (:reified-466 or :domain-466)."
   (let ((eff-profile (check-vocab 'statice-profile (or profile :reified-466) :field "profile")))
     (multiple-value-bind (prepared meta)
         (apply #'prepare-export-snapshot snapshot
-               :status status :encoding encoding
-               :subgraph subgraph :hops hops :closed closed
-               :since-revision since-revision
-               :dedup-anchors dedup-anchors :justifications justifications
                :default-status :all
                :default-encoding :ascii-lossy
-               :default-dedup-anchors :batches
+               :default-dedup-anchors (if (eq eff-profile :reified-466) :batches :inline)
                :apply-lossy-transform nil
-               (when include-justifications-p
-                 (list :include-justifications include-justifications)))
+               (alexandria:remove-from-plist options :profile))
       (ecase eff-profile
         (:reified-466 (write-statice-reified-466 prepared meta stream))
         (:domain-466 (write-statice-domain-466 prepared meta stream)))))
   snapshot)
 
-(defmethod write-snapshot ((format (eql :statice)) snapshot stream
-                           &key (include-justifications t include-justifications-p)
-                                status encoding subgraph (hops 0) (closed t)
-                                since-revision dedup-anchors justifications
-                                profile mode tms)
-  (declare (ignore mode tms))
+(defmethod write-snapshot ((format (eql :statice)) snapshot stream &rest options)
   (apply #'snapshot->statice snapshot stream
-         :status status :encoding encoding
-         :subgraph subgraph :hops hops :closed closed
-         :since-revision since-revision
-         :dedup-anchors dedup-anchors :justifications justifications
-         :profile profile
-         (when include-justifications-p
-           (list :include-justifications include-justifications))))
+         (alexandria:remove-from-plist options :mode :tms)))
 
 ;;; Round-Trip Statice 466 (:reified-466) Logical Dump Parser -> CLUSTER-SNAPSHOT
 
@@ -1075,19 +1025,12 @@ back into a CLUSTER-SNAPSHOT."
         (fact-rows '())
         (fact-rid->id (make-hash-table :test 'eql))
         (just-rows '())
-        (just-ants (make-hash-table :test 'eql))
-        (seen-entity-rids (make-hash-table :test 'eql)))
+        (just-ants (make-hash-table :test 'eql)))
     (dolist (form forms)
-      (when (consp form)
-        (case (first form)
-          (:entity
-           (let ((spec (second form)))
-             (when (and (consp spec) (integerp (second spec)))
-               (setf (gethash (second spec) seen-entity-rids) (first spec)))))
-          (:relation-data
-           (let ((rel (second form))
-                 (vals (fourth form)))
-             (when (and (stringp rel) (listp vals))
+      (when (and (consp form) (eq (first form) :relation-data))
+        (let ((rel (second form))
+              (vals (fourth form)))
+          (when (and (stringp rel) (listp vals))
                (cond
                  ((string= rel "NH-CLUSTER")
                   (setf cluster-row vals))
@@ -1116,7 +1059,7 @@ back into a CLUSTER-SNAPSHOT."
                  ((string= rel "NH-JUSTIFICATION")
                   (push vals just-rows))
                  ((string= rel "%$NH-JUSTIFICATION-ANTECEDENTS")
-                  (push (second vals) (gethash (first vals) just-ants))))))))))
+                  (push (second vals) (gethash (first vals) just-ants))))))))
     (unless cluster-row
       (invalid "statice-dump" "Statice dump does not contain an NH-CLUSTER relation-data row."))
     (destructuring-bind (crid cid prefix layer-str gate-str desc version last-commit parent-rev created-at)

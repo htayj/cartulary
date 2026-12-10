@@ -319,6 +319,7 @@
   (name "" :type string)
   (description "" :type string)
   (modes '() :type list)
+  (write-p nil :type boolean)
   (input-builder nil :type function)
   (output-schema nil))
 
@@ -328,10 +329,10 @@
 (defun root-schema (schema)
   (with-keys schema "$schema" +json-schema-dialect+))
 
-(defun register-tool (name modes description input output)
+(defun register-tool (name modes description input output &key write-p)
   (dolist (mode modes) (check-vocab 'tool-mode mode :field "mode"))
   (let ((tool (make-tool-definition
-               :name name :description description :modes modes
+               :name name :description description :modes modes :write-p (and write-p t)
                :input-builder (if (functionp input)
                                   (lambda (mode) (root-schema (funcall input mode)))
                                   (let ((schema (root-schema input))) (lambda (mode) (declare (ignore mode)) schema)))
@@ -342,8 +343,8 @@
         (setf *tool-definitions* (append *tool-definitions* (list tool))))
     tool))
 
-(defmacro define-tool (name (&rest modes) description &key input output)
-  `(register-tool ,name ',modes ,description ,input ,output))
+(defmacro define-tool (name (&rest modes) description &key input output write-p)
+  `(register-tool ,name ',modes ,description ,input ,output :write-p ,write-p))
 
 (defun mode-layer-kind (mode)
   (ecase (check-vocab 'tool-mode mode :field "mode")
@@ -393,6 +394,7 @@
 
 (define-tool "create_cluster" (:general :catalog :synthesize :design)
   "Create a cluster. The endpoint mode fixes layer_kind. A synthesis id without @rev creates @rev1."
+  :write-p t
   :input (lambda (mode)
            (s-object (req "id" (s-cluster-id))
                      (req "description" (s-text))
@@ -421,6 +423,7 @@
 
 (define-tool "define_type" (:general :catalog :design)
   "Create or extend a schema card: parent type(s) and expected predicates with cardinality and typing."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "type" (s-slug))
                    (opt "parent_type" (s-slug))
@@ -447,6 +450,7 @@
 
 (define-tool "tell" (:general :catalog :design)
   "Assert facts. Returns new fact ids plus missing facets, frontier stubs, contradictions and possible duplicates."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "facts" (s-array (s-assertion) :min-items 1 :max-items 200))
                    (req "source_ref" (s-text))
@@ -463,6 +467,7 @@
 
 (define-tool "untell" (:general :catalog :synthesize :design)
   "Retract a fact and cascade to facts that depended only on it."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "fact_id" (s-uuid))
                    (req "reason" (s-text))
@@ -473,6 +478,7 @@
 
 (define-tool "mutate" (:general :catalog :design)
   "Atomically retract facts, create or update entity metadata, and assert new facts in one compare-and-swap commit."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (opt "expected_version" (s-count))
                    (opt "source_ref" (s-text))
@@ -492,6 +498,7 @@
 
 (define-tool "unjustify" (:general)
   "Selectively disable one justification record without permanently retracting its fact."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "justification_id" (s-uuid))
                    (req "reason" (s-text))
@@ -593,6 +600,7 @@
 
 (define-tool "import_cluster" (:general)
   "Import or restore a cluster from JSONL, Statice logical dump, or Joshua S-expression derivations."
+  :write-p t
   :input (with-keys (s-object (req "cluster" (s-cluster-id))
                               (opt "jsonl" (s-text))
                               (opt "data" (s-text))
@@ -612,6 +620,7 @@
 
 (define-tool "define_rule" (:general)
   "Create or update a persisted declarative cluster rule (:backward or :forward)."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "name" (s-slug))
                    (opt "direction" (s-vocab 'rule-direction :default "backward"))
@@ -635,6 +644,7 @@
 
 (define-tool "undefine_rule" (:general)
   "Remove a persisted declarative rule from a cluster."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "name" (s-slug))
                    (opt "expected_version" (s-count)))
@@ -657,6 +667,7 @@
 
 (define-tool "delete_entity" (:general)
   "Soft-delete (tombstone) an entity, rejecting or atomically retracting live referencing facts."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "qid" (s-ref))
                    (opt "on_references" (s-vocab 'on-references-policy :default "reject"))
@@ -670,6 +681,7 @@
 
 (define-tool "rename_entity" (:general)
   "Atomically rename an entity slug/QID and cascade updates across local facts and alignments."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "old_slug" (s-ref))
                    (req "new_slug" (s-slug))
@@ -683,6 +695,7 @@
 
 (define-tool "update_type" (:general)
   "Evolve a schema card and predicate definitions, with optional dry-run preview returning diff and impact."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "type" (s-slug))
                    (opt "parent_type" (s-nullable (s-slug)))
@@ -707,6 +720,7 @@
 
 (define-tool "seed_source_anchors" (:general :catalog)
   "Bulk-load mechanical source anchors as uncataloged."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "anchors" (s-array (s-object (req "anchor_key" (s-text))
                                                      (req "kind" (s-vocab 'anchor-kind))
@@ -719,6 +733,7 @@
 
 (define-tool "catalog_entity" (:catalog)
   "Catalog one concept, relation, invariant or operation against its source anchors."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "meta_kind" (s-vocab 'meta-kind :only '(:concept :relation :invariant :operation)))
                    (req "slug" (s-slug))
@@ -741,6 +756,7 @@
 
 (define-tool "mark_anchor_out_of_scope" (:general :catalog)
   "Mark anchors out of scope with a rationale; logged to the review feed."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id))
                    (req "anchor_keys" (s-array (s-text) :min-items 1))
                    (req "rationale" (s-string :min-length 20)))
@@ -749,6 +765,7 @@
 
 (define-tool "resolve_competency_question" (:catalog)
   "Answer a competency question with a connected fact subgraph, or mark it unsupported with anchored rationale."
+  :write-p t
   :input (with-keys (s-object (req "cluster" (s-cluster-id))
                               (req "cq_code" (s-text))
                               (opt "supporting_fact_ids" (s-array (s-uuid) :min-items 1))
@@ -764,6 +781,7 @@
 
 (define-tool "check_catalog_gate" (:catalog)
   "Evaluate the four catalog readiness counters; ready only when all are zero."
+  :write-p t
   :input (s-object (req "cluster" (s-cluster-id)))
   :output (s-object (req "gate_status" (s-vocab 'gate-status))
                     (req "counters" (s-object (req "uncataloged_anchors" (s-count))
@@ -776,6 +794,7 @@
 
 (define-tool "record_alignment" (:synthesize)
   "Record a preference-neutral alignment between two source entities."
+  :write-p t
   :input (s-object (req "synth_cluster" (s-cluster-id))
                    (req "left" (s-qid))
                    (req "right" (s-qid))
@@ -788,6 +807,7 @@
 
 (define-tool "apply_derivation" (:synthesize)
   "Apply one of the nine derivation or disposition operators to source entities."
+  :write-p t
   :input (with-keys (s-object (req "synth_cluster" (s-cluster-id))
                               (req "operator" (s-operator))
                               (req "source_entities" (s-array (s-qid) :min-items 1))
@@ -813,6 +833,7 @@
 
 (define-tool "reweight_synthesis_profile" (:synthesize)
   "Fork the next revision under new source weights and return the re-synthesis work queue."
+  :write-p t
   :input (s-object (req "synth_cluster" (s-cluster-id))
                    (req "profile_name" (s-text))
                    (req "source_weights" (s-weights))

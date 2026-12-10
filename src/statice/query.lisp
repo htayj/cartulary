@@ -136,16 +136,16 @@
               (if (string= op "!=")
                   (and members
                        (notany (lambda (m)
-                                 (engine::eval-scalar-op "=" (encode-query-value attr m) tval))
+                                 (engine:eval-scalar-op "=" (encode-query-value attr m) tval))
                                members))
                   (some (lambda (m)
-                          (engine::eval-scalar-op op (encode-query-value attr m) tval))
+                          (engine:eval-scalar-op op (encode-query-value attr m) tval))
                         members))))
            (t
             (multiple-value-bind (val present) (attribute-value handle attr)
               (and present
-                   (engine::eval-scalar-op op (encode-query-value attr val)
-                                           (encode-query-value attr target)))))))))))
+                   (engine:eval-scalar-op op (encode-query-value attr val)
+                                          (encode-query-value attr target)))))))))))
 
 (defun compare-statice-values (a a-present b b-present)
   (cond ((and (not a-present) (not b-present)) 0)
@@ -170,7 +170,7 @@
          (handles '()))
     (engine:with-read-state (state (database-kb db) (database-cluster-id db))
       (let* ((wm (engine:state-wm state))
-             (target-types (engine::wm-type-descendants wm type-slug)))
+             (target-types (engine:wm-type-descendants wm type-slug)))
         (flet ((consider (qid)
                  (unless (or (gethash qid seen) (tx-entity-deleted-p tx qid))
                    (setf (gethash qid seen) t)
@@ -178,7 +178,7 @@
                      (when (and (entity-type-subtype-p (entity-type-of h) entity-type)
                                 (every (lambda (c) (eval-statice-criterion-on-handle h c)) criteria))
                        (push h handles))))))
-          (dolist (e (engine::wm-entities-of-type wm type-slug :include-subtypes t))
+          (dolist (e (engine:wm-entities-of-type wm type-slug :include-subtypes t))
             (consider (core:entity-qid e)))
           (dolist (frame (tx-frames tx))
             (maphash (lambda (qid info)

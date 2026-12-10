@@ -9,12 +9,10 @@
   (let* ((s (with-output-to-string (out)
               (loop for c across (or text "")
                     for lo = (char-downcase c)
-                    do (cond ((or (char<= #\a lo #\z) (char<= #\0 lo #\9)
-                                  (find lo "-_+*!?"))
-                              (write-char lo out))
-                             ((or (char= lo #\/) (char= lo #\@) (char= lo #\.))
-                              (write-char #\- out))
-                             (t (write-char #\- out))))))
+                    do (if (or (char<= #\a lo #\z) (char<= #\0 lo #\9)
+                               (find lo "-_+*!?"))
+                           (write-char lo out)
+                           (write-char #\- out)))))
          (trimmed (string-trim "-" s)))
     (cond ((zerop (length trimmed)) fallback)
           ;; Avoid tokens that read as numbers (e.g. "123" or "+1" or "-2")
@@ -33,16 +31,6 @@
                     (joshua-sanitize-symbol ecid "ext")
                     (joshua-sanitize-symbol slug "entity"))))
       (joshua-sanitize-symbol qid "entity")))
-
-(defun joshua-lisp-string (text encoding)
-  (let ((s (encode-export-string (or text "") encoding :strip-controls t)))
-    (with-output-to-string (out)
-      (write-char #\" out)
-      (loop for c across s
-            do (when (or (char= c #\\) (char= c #\"))
-                 (write-char #\\ out))
-               (write-char c out))
-      (write-char #\" out))))
 
 (defun joshua-tms-model-name (tms)
   (ecase tms
@@ -77,13 +65,11 @@
                             (ot (and oe (entity-type-slug oe))))
                        (when ot (setf (gethash ot obj-types) t))))
                     ((literal-object-p obj)
-                     (let ((dt (object-literal-datatype obj))
-                           (val (object-literal-value obj)))
+                     (multiple-value-bind (kind val dt) (classify-literal-object obj)
+                       (declare (ignore val))
                        (setf (gethash (cond (dt (vocab-string dt))
-                                            ((integerp val) "integer")
-                                            ((realp val) "decimal")
-                                            ((or (eq val t) (null val)) "boolean")
-                                            (t "string"))
+                                            ((eq kind :json) "string")
+                                            (t (vocab-string kind)))
                                       lit-kinds)
                              t)))))))
         (unless dom
@@ -105,19 +91,12 @@
     (values dom rng)))
 
 (defun joshua-format-literal-object (obj encoding)
-  (let ((val (object-literal-value obj))
-        (dt (object-literal-datatype obj)))
-    (cond
-      ((or (eq dt :integer) (and (null dt) (integerp val)))
-       (format nil "~D" val))
-      ((or (eq dt :decimal) (and (null dt) (realp val) (not (integerp val))))
-       (statice-single-float-literal val))
-      ((or (eq dt :boolean) (and (null dt) (or (eq val t) (null val))))
-       (if val "T" "NIL"))
-      ((stringp val)
-       (joshua-lisp-string val encoding))
-      (t
-       (joshua-lisp-string (json-string val) encoding)))))
+  (multiple-value-bind (kind val) (classify-literal-object obj)
+    (case kind
+      (:integer (format nil "~D" val))
+      (:decimal (lisp-single-float-literal val))
+      (:boolean (if val "T" "NIL"))
+      (otherwise (lisp-string-literal (if (stringp val) val (json-string val)) encoding)))))
 
 (defun joshua-var-token-p (value)
   (and (stringp value) (>= (length value) 2) (char= (char value 0) #\?)))
@@ -136,15 +115,15 @@
                         (ignore-errors (parse-vocab 'literal-datatype d)))))
               (joshua-format-literal-object (list :literal val dt) encoding)))
            ((eq t (gethash "absent" value)) "ABSENT")
-           (t (joshua-lisp-string (json-string value) encoding))))
+           (t (lisp-string-literal (json-string value) encoding))))
     ((stringp value)
      (if (or (valid-qid-p value) (valid-slug-p value))
          (joshua-entity-symbol value cid)
-         (joshua-lisp-string value encoding)))
+         (lisp-string-literal value encoding)))
     ((integerp value) (format nil "~D" value))
-    ((realp value) (statice-single-float-literal value))
+    ((realp value) (lisp-single-float-literal value))
     ((eq value t) "T")
-    (t (joshua-lisp-string (json-string value) encoding))))
+    (t (lisp-string-literal (json-string value) encoding))))
 
 (defun joshua-filter-operator (op)
   "Map Cartulary filter OP string to a safe Joshua/Lisp operator token."
@@ -253,13 +232,7 @@
              (dir (vocab-string (rule-direction rule)))
              (imp (rule-importance rule))
              (body-form (joshua-format-rule-clause (rule-body rule) cid encoding))
-             (head (rule-head rule))
-             (head-form (if (and (or (vectorp head) (consp head)) (not (stringp head)))
-                            (let ((forms (map 'list (lambda (h) (joshua-format-rule-clause h cid encoding)) head)))
-                              (if (= 1 (length forms))
-                                  (first forms)
-                                  (format nil "[and ~{~A~^ ~}]" forms)))
-                            (joshua-format-rule-clause head cid encoding))))
+             (head-form (joshua-format-rule-clause (rule-head rule) cid encoding)))
         (if (zerop imp)
             (format stream "(defrule ~A (:~A)~%  IF ~A~%  THEN ~A)~%~%" rname dir body-form head-form)
             (format stream "(defrule ~A (:~A :importance ~A)~%  IF ~A~%  THEN ~A)~%~%"
@@ -277,15 +250,8 @@
                                 #'string< :key #'entity-slug))
          (entities-by-qid (make-hash-table :test 'equal))
          (pdefs-by-slug (make-hash-table :test 'equal))
-         (facts (stable-sort (copy-list (snapshot-facts prepared))
-                             (lambda (a b)
-                               (let ((sa (joshua-entity-symbol (fact-subject a) cid))
-                                     (sb (joshua-entity-symbol (fact-subject b) cid)))
-                                 (or (string< sa sb)
-                                     (and (string= sa sb)
-                                          (or (string< (fact-predicate a) (fact-predicate b))
-                                              (and (string= (fact-predicate a) (fact-predicate b))
-                                                   (string< (fact-id a) (fact-id b))))))))))
+         (facts (sort-facts-canonically (snapshot-facts prepared)
+                                        :subject-key (lambda (f) (joshua-entity-symbol (fact-subject f) cid))))
          (rules (snapshot-rules prepared))
          (non-absent-preds (make-hash-table :test 'equal))
          (has-absent nil)
@@ -317,14 +283,14 @@
               (encode-export-string cid encoding :strip-controls t)
               (cluster-version cluster) tms)
       (format stream "(defpackage ~A~%  (:use \"JOSHUA\" \"SCL\"))~%~%" pkg-sym)
-      (format stream "(in-package ~A)~%~%" (joshua-lisp-string pkg-upper encoding))
+      (format stream "(in-package ~A)~%~%" (lisp-string-literal pkg-upper encoding))
       (format stream "(defparameter *cartulary-export-manifest*~%  '(:cluster ~A :version ~D :mode :per-predicate :tms :~(~A~) :entities ~D :facts ~D :retracted-ids (~{~A~^ ~})))~%~%"
-              (joshua-lisp-string cid encoding)
+              (lisp-string-literal cid encoding)
               (cluster-version cluster)
               tms
               (length entities)
               (length facts)
-              (mapcar (lambda (rid) (joshua-lisp-string rid encoding)) retracted-ids))
+              (mapcar (lambda (rid) (lisp-string-literal rid encoding)) retracted-ids))
       ;; Base predicates
       (format stream "(define-predicate nh-entity (entity kind label)~%  (no-variables-in-data-mixin ~A))~%~%"
               model)
@@ -351,7 +317,7 @@
               (tsym (joshua-sanitize-symbol (or (entity-type-slug e) (vocab-string (entity-meta-kind e))) "general"))
               (label (or (entity-canonical-name e) (entity-slug e))))
           (format stream "  (tell [nh-entity ~A ~A ~A] :justification :premise)~%"
-                  esym tsym (joshua-lisp-string label encoding))
+                  esym tsym (lisp-string-literal label encoding))
           (when has-meta-kind
             (format stream "  (tell [nh-meta-kind ~A ~A] :justification :premise)~%"
                     esym (joshua-sanitize-symbol (vocab-string (entity-meta-kind e)) "general")))))
@@ -386,26 +352,19 @@
          (cid (cluster-id cluster))
          (entities (stable-sort (copy-list (snapshot-entities prepared))
                                 #'string< :key #'entity-slug))
-         (facts (stable-sort (copy-list (snapshot-facts prepared))
-                             (lambda (a b)
-                               (let ((sa (joshua-entity-symbol (fact-subject a) cid))
-                                     (sb (joshua-entity-symbol (fact-subject b) cid)))
-                                 (or (string< sa sb)
-                                     (and (string= sa sb)
-                                          (or (string< (fact-predicate a) (fact-predicate b))
-                                              (and (string= (fact-predicate a) (fact-predicate b))
-                                                   (string< (fact-id a) (fact-id b))))))))))
+         (facts (sort-facts-canonically (snapshot-facts prepared)
+                                        :subject-key (lambda (f) (joshua-entity-symbol (fact-subject f) cid))))
          (rows '())
          (n-ref 0) (n-str 0) (n-int 0) (n-dec 0) (n-bool 0) (n-abs 0))
     (dolist (e entities)
       (let ((esym (joshua-entity-symbol (entity-qid e) cid))
             (tsym (joshua-sanitize-symbol (or (entity-type-slug e) (vocab-string (entity-meta-kind e))) "general"))
             (label (or (entity-canonical-name e) (entity-slug e))))
-        (push (format nil "(:e ~A ~A ~A)" esym tsym (joshua-lisp-string label encoding)) rows)))
+        (push (format nil "(:e ~A ~A ~A)" esym tsym (lisp-string-literal label encoding)) rows)))
     (dolist (f facts)
       (let ((subj (joshua-entity-symbol (fact-subject f) cid))
             (pred (joshua-sanitize-symbol (fact-predicate f) "pred"))
-            (fid (joshua-lisp-string (fact-id f) encoding))
+            (fid (lisp-string-literal (fact-id f) encoding))
             (obj (fact-object f)))
         (cond
           ((entity-object-p obj)
@@ -415,42 +374,37 @@
            (incf n-abs)
            (push (format nil "(:a ~A ~A ~A)" subj pred fid) rows))
           (t
-           (let ((val (object-literal-value obj))
-                 (dt (object-literal-datatype obj)))
-             (cond
-               ((or (eq dt :integer) (and (null dt) (integerp val)))
+           (multiple-value-bind (kind val) (classify-literal-object obj)
+             (case kind
+               (:integer
                 (incf n-int)
                 (push (format nil "(:i ~A ~A ~D ~A)" subj pred val fid) rows))
-               ((or (eq dt :decimal) (and (null dt) (realp val) (not (integerp val))))
+               (:decimal
                 (incf n-dec)
-                (push (format nil "(:f ~A ~A ~A ~A)" subj pred (statice-single-float-literal val) fid) rows))
-               ((or (eq dt :boolean) (and (null dt) (or (eq val t) (null val))))
+                (push (format nil "(:f ~A ~A ~A ~A)" subj pred (lisp-single-float-literal val) fid) rows))
+               (:boolean
                 (incf n-bool)
                 (push (format nil "(:b ~A ~A ~A ~A)" subj pred (if val "T" "NIL") fid) rows))
-               (t
+               (otherwise
                 (incf n-str)
                 (let ((sval (if (stringp val) val (json-string val))))
-                  (push (format nil "(:s ~A ~A ~A ~A)" subj pred (joshua-lisp-string sval encoding) fid) rows)))))))))
+                  (push (format nil "(:s ~A ~A ~A ~A)" subj pred (lisp-string-literal sval encoding) fid) rows)))))))))
     ;; Manifest header first
     (format stream "(:manifest :cluster ~A :version ~D :entities ~D :active-facts ~D :retracted-filtered ~D :ref ~D :string ~D :integer ~D :decimal ~D :boolean ~D :absent ~D :tms :~(~A~) :retracted-ids (~{~A~^ ~}))~%"
-            (joshua-lisp-string cid encoding)
+            (lisp-string-literal cid encoding)
             (cluster-version cluster)
             (length entities)
             (length facts)
             (length retracted-ids)
             n-ref n-str n-int n-dec n-bool n-abs
             tms
-            (mapcar (lambda (rid) (joshua-lisp-string rid encoding)) retracted-ids))
+            (mapcar (lambda (rid) (lisp-string-literal rid encoding)) retracted-ids))
     (dolist (row (nreverse rows))
       (write-line row stream))))
 
 ;;; Public entry point & write-snapshot method
 
-(defun snapshot->joshua (snapshot stream
-                         &key (include-justifications t include-justifications-p)
-                              status encoding subgraph (hops 0) (closed t)
-                              since-revision dedup-anchors justifications
-                              mode tms)
+(defun snapshot->joshua (snapshot stream &rest options &key mode tms &allow-other-keys)
   "Serialize SNAPSHOT to STREAM as Symbolics Joshua 237.3 source (:per-predicate) or streaming data (:typed-generic)."
   (let* ((eff-mode (check-vocab 'joshua-mode (or mode :per-predicate) :field "mode"))
          (eff-tms (check-vocab 'joshua-tms
@@ -458,35 +412,19 @@
                                :field "tms")))
     (multiple-value-bind (prepared meta)
         (apply #'prepare-export-snapshot snapshot
-               :status status :encoding encoding
-               :subgraph subgraph :hops hops :closed closed
-               :since-revision since-revision
-               :dedup-anchors dedup-anchors :justifications justifications
                :default-status :active
                :default-encoding :ascii-lossy
                :default-dedup-anchors :omit
                :apply-lossy-transform nil
-               (when include-justifications-p
-                 (list :include-justifications include-justifications)))
+               (alexandria:remove-from-plist options :mode :tms))
       (ecase eff-mode
         (:per-predicate (write-joshua-per-predicate prepared meta stream eff-tms))
         (:typed-generic (write-joshua-typed-generic prepared meta stream eff-tms)))))
   snapshot)
 
-(defmethod write-snapshot ((format (eql :joshua)) snapshot stream
-                           &key (include-justifications t include-justifications-p)
-                                status encoding subgraph (hops 0) (closed t)
-                                since-revision dedup-anchors justifications
-                                profile mode tms)
-  (declare (ignore profile))
+(defmethod write-snapshot ((format (eql :joshua)) snapshot stream &rest options)
   (apply #'snapshot->joshua snapshot stream
-         :status status :encoding encoding
-         :subgraph subgraph :hops hops :closed closed
-         :since-revision since-revision
-         :dedup-anchors dedup-anchors :justifications justifications
-         :mode mode :tms tms
-         (when include-justifications-p
-           (list :include-justifications include-justifications))))
+         (alexandria:remove-from-plist options :profile)))
 
 ;;; Round-Trip Joshua Derivation S-Expression Parser
 

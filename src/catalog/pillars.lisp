@@ -1,10 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(+pillar-meta-kinds+ +pillar-predicates+ +pillar-facets+ +relation-cardinalities+
-            pillar-type-slug pillar-facets pillar-predicate-defs pillar-schema-cards
-            ensure-pillar-definitions pillar-missing-facets source-catalog-cluster-p)))
-
 ;;; The four pillars of a Layer 1 source catalog (design §8.3.2). Each pillar is a built-in
 ;;; schema card (type slug = pillar name, meta-kind = pillar) whose entities must carry the
 ;;; pillar's facets. Required facets live in +PILLAR-FACETS+, not in the cards' expected

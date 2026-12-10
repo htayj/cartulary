@@ -515,7 +515,7 @@ Cart.translator({name: 'Show raw JSON', from: 'semantic-edge', priority: -10,
 
 L.relations = {
   KINDS: KINDS, KIND_META: KIND_META, KIND_RANK: KIND_RANK, PRED_KIND: PRED_KIND,
-  humanize: humanize, flipCard: flipCard, withCard: withCard, predicateKind: predicateKind, predicateVerbs: predicateVerbs,
+  humanize: humanize, flipCard: flipCard, flipCardinality: flipCard, withCard: withCard, predicateKind: predicateKind, predicateVerbs: predicateVerbs,
   classifyRelator: classifyRelator, relatorEdge: relatorEdge, factEdge: factEdge, alignmentEdge: alignmentEdge,
   index: index, project: project, incident: incident, hop: hop, findPaths: findPaths, pairKey: pairKey,
   outerOf: outerOf, innerOf: innerOf, edgeMarkers: edgeMarkers, markEdge: markEdge, pill: pill, pillWidth: pillWidth,

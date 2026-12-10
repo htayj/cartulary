@@ -64,7 +64,7 @@ function article(m, e, ctx, bib, b) {
   var marked = b.current.indexOf(qid) >= 0;
   var findings = m.findingsBySubject.get(qid) || [];
   return h('article', {'class': 'warticle', 'data-qid': qid},
-    h('h3', null, P(qid, 'entity', {'class': 'xref'}), ' ', h('span', {'class': 'meta meta-' + (e.is_stub ? 'stub' : e.meta_kind)}, e.type || e.meta_kind),
+    h('h3', null, P(qid, 'entity', {'class': 'xref'}), ' ', d.metaBadge(e.is_stub ? 'stub' : e.meta_kind, e.type || e.meta_kind),
       h('button', {type: 'button', 'class': 'bm', 'aria-pressed': String(marked), title: marked ? 'Remove bookmark' : 'Bookmark',
         onclick: function () { if (live.instance) live.instance.toggleBookmark(qid); }}, marked ? '★' : '☆')),
     e.summary ? h('p', {'class': 'lede'}, e.summary) : null,

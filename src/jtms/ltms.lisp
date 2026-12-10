@@ -252,23 +252,18 @@ Returns (values contradictions nogoods)."
                             (when (and (= 1 (length (ltms-clause-literals clause)))
                                        (not (eq (ltms-node-truth n) :unknown)))
                               (setf (ltms-node-truth n) :contradictory)))))
-                       ;; Unit clause -> force last-open literal true!
+                       ;; Unit clause -> force last-open literal true (last-open is guaranteed :unknown).
                        ((= 1 open-count)
                         (let* ((sign (car last-open))
                                (node (cdr last-open))
                                (target-truth (if (eq sign :pos) :true :false)))
-                          (cond
-                            ((eq (ltms-node-truth node) :unknown)
-                             (setf (ltms-node-truth node) target-truth
-                                   (ltms-node-support-clause node) clause)
-                             ;; Only clauses where this assignment falsifies a literal can become unit/violated.
-                             (dolist (dep (if (eq target-truth :true)
-                                              (ltms-node-neg-clauses node)
-                                              (ltms-node-pos-clauses node)))
-                               (enqueue dep)))
-                            ((not (eq (ltms-node-truth node) target-truth))
-                             (record-contradiction ltms clause node)
-                             (setf (ltms-node-truth node) :contradictory))))))))))))
+                          (setf (ltms-node-truth node) target-truth
+                                (ltms-node-support-clause node) clause)
+                          ;; Only clauses where this assignment falsifies a literal can become unit/violated.
+                          (dolist (dep (if (eq target-truth :true)
+                                           (ltms-node-neg-clauses node)
+                                           (ltms-node-pos-clauses node)))
+                            (enqueue dep)))))))))))
   (values (ltms-contradictions ltms) (ltms-nogoods ltms)))
 
 (defun ltms-contradictions (ltms)

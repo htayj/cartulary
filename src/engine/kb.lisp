@@ -1,15 +1,6 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(knowledge-base make-kb kb-backend kb-resolver kb-max-retries kb-retry-count
-            ensure-cluster-state refresh-cluster-state drop-cluster-state find-cluster
-            with-cluster-lock with-read-state reset-cluster-snapshot
-            assertion make-assertion assertion-subject assertion-predicate assertion-object
-            parse-assertion parse-entity-spec parse-pattern
-            list-clusters create-cluster define-type resolve-entity get-review-feed export-cluster-text
-            attach-competency-packs *derivation-context*)))
-
-(declaim (ftype function settle-disputes))
+(declaim (ftype function apply-jtms-retractions))
 
 ;;; Knowledge base: backend + resolver + per-cluster state cache and locks (ACTION_PLAN §2.3)
 
@@ -621,7 +612,6 @@ Supports singular PARENT-TYPE and/or multiple PARENT-TYPES, rejecting inheritanc
         (dolist (s removed-preds) (setf (gethash s changed-pred-slugs) t))
         ;; Compute impact on entities and live facts
         (let* ((affected-ents (wm-entities-of-type wm type :include-subtypes t))
-               (affected-ent-qids (make-hash-table :test 'equal))
                (affected-fact-ids (make-hash-table :test 'equal))
                (sim-inherited
                  (sort (remove-duplicates
@@ -641,7 +631,6 @@ Supports singular PARENT-TYPE and/or multiple PARENT-TYPES, rejecting inheritanc
                            "new_meta_kind" (vocab-string new-meta)
                            "predicate_changes" (coerce pred-changes 'vector))))
           (dolist (e affected-ents)
-            (setf (gethash (entity-qid e) affected-ent-qids) t)
             (dolist (f (wm-facts-about wm (entity-qid e)))
               (setf (gethash (fact-id f) affected-fact-ids) t)))
           (maphash (lambda (pslug v)
@@ -737,20 +726,12 @@ Supports singular PARENT-TYPE and/or multiple PARENT-TYPES, rejecting inheritanc
               (:retract
                (dolist (fid persisted-ref-ids)
                  (cartulary.jtms:retract-node jtms fid))
-               (let* ((all-updates (cartulary.jtms:status-updates jtms :retracted-at now))
-                      (updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id)))
-                                              all-updates)))
-                 (setf out-ids (loop for u in all-updates
-                                     when (member (getf u :status) '(:retracted :blocked))
-                                       collect (getf u :fact-id))
+               (multiple-value-bind (updates oids)
+                   (apply-jtms-retractions changeset wm jtms now)
+                 (declare (ignore updates))
+                 (setf out-ids oids
                        cascaded (sort (set-difference (copy-list out-ids) persisted-ref-ids :test #'string=)
-                                      #'string<))
-                 (dolist (u updates)
-                   (apply #'changeset-update changeset :fact-status u))
-                 (let ((already (mapcar (lambda (u) (getf u :fact-id)) updates)))
-                   (dolist (id (settle-disputes wm out-ids))
-                     (unless (member id already :test #'string=)
-                       (changeset-update changeset :fact-status :fact-id id :status :active))))))))
+                                      #'string<))))))
           (changeset-update changeset :entity-tombstone :qid resolved-qid :tombstoned t)
           (changeset-insert changeset
                             (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id
@@ -904,8 +885,8 @@ Excludes tombstoned entities by default unless INCLUDE-TOMBSTONED is true.
 
 (defun remap-import-detail (detail target-cluster-id anchor-id-set)
   (if (not (hash-table-p detail))
-      (copy-field-tree detail)
-      (let ((copy (copy-field-tree detail)))
+      (copy-field-value detail)
+      (let ((copy (copy-field-value detail)))
         (multiple-value-bind (aids present) (gethash "anchor_ids" copy)
           (when (and present (or (vectorp aids) (listp aids)))
             (setf (gethash "anchor_ids" copy)
@@ -926,14 +907,14 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
          (source-id (cluster-id source-cluster))
          (same-id (string= source-id target-cluster-id)))
     (when same-id
-      (let ((cluster (copy-state-record source-cluster)))
+      (let ((cluster (copy-record source-cluster)))
         (when (zerop (cluster-version cluster))
           (setf (cluster-version cluster) 1))
         (return-from retarget-snapshot-cluster
           (apply #'make-cluster-snapshot :cluster cluster
                  (loop for (nil . slot) in +snapshot-record-slots+
                        append (list (alexandria:make-keyword slot)
-                                    (mapcar #'copy-state-record (slot-value snapshot slot))))))))
+                                    (mapcar #'copy-record (slot-value snapshot slot))))))))
     (let ((fact-ids (make-hash-table :test 'equal))
           (anchor-ids (make-hash-table :test 'equal)))
       (dolist (f (snapshot-facts snapshot)) (setf (gethash (fact-id f) fact-ids) t))
@@ -947,7 +928,7 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
                (r-obj (obj)
                  (cond ((entity-object-p obj) (make-entity-object (rq (object-qid obj))))
                        ((absent-object-p obj) (make-absent-object))
-                       (t (list :literal (copy-field-tree (object-literal-value obj))
+                       (t (list :literal (copy-field-value (object-literal-value obj))
                                 (object-literal-datatype obj))))))
         (let* ((cluster (make-cluster-instance
                          :layer-kind (cluster-layer-kind source-cluster)
@@ -1030,7 +1011,7 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
                                           :allowed-values (copy-list (predicate-def-allowed-values pd))
                                           :unique-p (predicate-def-unique-p pd)
                                           :read-only-p (predicate-def-read-only-p pd)
-                                          :default-value (copy-field-tree (predicate-def-default-value pd))))
+                                          :default-value (copy-field-value (predicate-def-default-value pd))))
                          (snapshot-predicate-defs snapshot)))
                (anchors
                  (mapcar (lambda (a)
@@ -1075,8 +1056,8 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
                                           :id (ru (synthesis-profile-id pr))
                                           :synth-cluster-id target-cluster-id
                                           :profile-name (synthesis-profile-profile-name pr)
-                                          :source-weights (copy-field-tree (synthesis-profile-source-weights pr))
-                                          :design-axes (copy-field-tree (synthesis-profile-design-axes pr))
+                                          :source-weights (copy-field-value (synthesis-profile-source-weights pr))
+                                          :design-axes (copy-field-value (synthesis-profile-design-axes pr))
                                           :active-p (synthesis-profile-active-p pr)
                                           :created-at (synthesis-profile-created-at pr)))
                          (snapshot-profiles snapshot)))
@@ -1110,8 +1091,8 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
                                           :name (rule-name r)
                                           :direction (rule-direction r)
                                           :importance (rule-importance r)
-                                          :body (copy-field-tree (rule-body r))
-                                          :head (copy-field-tree (rule-head r))
+                                          :body (copy-field-value (rule-body r))
+                                          :head (copy-field-value (rule-head r))
                                           :enabled-p (rule-enabled-p r)
                                           :description (rule-description r)
                                           :created-by (rule-created-by r)

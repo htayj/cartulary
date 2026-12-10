@@ -1,8 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(fact-antecedents inferred-fact-p frontier-stubs)))
-
 ;;; Cluster ids are accepted wherever a cluster record is: the gateway passes ids.
 
 (defmethod tell ((kb knowledge-base) (cluster string) assertions
@@ -337,6 +334,29 @@ into a primary tell/mutate CHANGESET so writes stay atomic and CAS expected_vers
     (declare (ignore changeset wm))
     nil))
 
+(defgeneric augment-tell-entities (cluster changeset wm assertions)
+  (:documentation "Hook run after PLAN-ENTITIES during TELL.")
+  (:method ((cluster cluster) changeset wm assertions)
+    (declare (ignore changeset wm assertions))
+    nil))
+
+(defgeneric mark-tell-anchors (cluster changeset wm anchor-keys assertions defined)
+  (:documentation "Hook to mark source anchors cataloged during TELL.")
+  (:method ((cluster cluster) changeset wm anchor-keys assertions defined)
+    (declare (ignore assertions defined))
+    (dolist (key anchor-keys)
+      (let ((anchor (wm-anchor wm key)))
+        (when (and anchor (eq (source-anchor-coverage-status anchor) :uncataloged))
+          (changeset-update changeset :anchor-coverage
+                            :anchor-id (source-anchor-id anchor)
+                            :status :cataloged))))))
+
+(defgeneric augment-tell-envelope (cluster envelope new-state subjects)
+  (:documentation "Hook to augment the anti-neglect envelope returned by TELL.")
+  (:method ((cluster cluster) envelope new-state subjects)
+    (declare (ignore new-state subjects))
+    envelope))
+
 (defmethod tell ((kb knowledge-base) (cluster cluster) assertions
                  &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version)
   (declare (ignore on-conflict expected-version))
@@ -352,32 +372,32 @@ into a primary tell/mutate CHANGESET so writes stay atomic and CAS expected_vers
                                     :agent-id agent-id)))
     (prepare-write-changeset cluster changeset wm)
     (multiple-value-bind (created defined) (plan-entities changeset state specs assertions agent-id now)
+      (augment-tell-entities cluster changeset wm assertions)
       (let* ((duplicates (possible-duplicates kb cluster-id
                                               (remove-if-not (lambda (entity)
                                                                (member (entity-qid entity) created :test #'string=))
                                                              defined)))
              (fact-ids (plan-facts changeset kb cluster state assertions
                                    :agent-id agent-id :source-ref source-ref :anchor-ids anchor-ids
-                                   :confidence confidence :now now)))
-        (dolist (key anchor-keys)
-          (let ((anchor (wm-anchor wm key)))
-            (when (and anchor (eq (source-anchor-coverage-status anchor) :uncataloged))
-              (changeset-update changeset :anchor-coverage
-                                :anchor-id (source-anchor-id anchor)
-                                :status :cataloged))))
+                                   :confidence confidence :now now))
+             (subjects (sort (remove-duplicates (append (referenced-qids assertions)
+                                                        (mapcar #'entity-qid defined))
+                                                :test #'string=)
+                             #'string<)))
+        (mark-tell-anchors cluster changeset wm anchor-keys assertions defined)
         (changeset-insert changeset (tell-event cluster-id agent-id now fact-ids created source-ref
                                                 (1+ (state-version state))))
-        (let ((new-state (commit-to-state kb state changeset)))
+        (let* ((new-state (commit-to-state kb state changeset))
+               (envelope (augment-tell-envelope
+                          cluster
+                          (anti-neglect-envelope (state-findings new-state)
+                                                 :subjects subjects
+                                                 :possible-duplicates duplicates)
+                          new-state subjects)))
           (append (list :fact-ids fact-ids
                         :created-entities created
                         :cluster-version (state-version new-state))
-                  (anti-neglect-envelope (state-findings new-state)
-                                         :subjects (sort (remove-duplicates
-                                                          (append (referenced-qids assertions)
-                                                                  (mapcar #'entity-qid defined))
-                                                          :test #'string=)
-                                                         #'string<)
-                                         :possible-duplicates duplicates)))))))
+                  envelope))))))
 
 (defmethod tell :after ((kb knowledge-base) (cluster cluster) assertions
                        &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version)
@@ -419,6 +439,32 @@ into a primary tell/mutate CHANGESET so writes stay atomic and CAS expected_vers
                   (pushnew (fact-id other) settled :test #'string=))))))))
     (sort settled #'string<)))
 
+(defun settle-changeset-disputes (changeset wm out-ids &optional added-assertions)
+  "Update any disputed facts in WM that are left with a single value after OUT-IDS go OUT."
+  (let ((already (loop for (op . args) in (changeset-updates changeset)
+                       when (eq op :fact-status) collect (getf args :fact-id))))
+    (dolist (id (settle-disputes wm out-ids added-assertions))
+      (unless (member id already :test #'string=)
+        (changeset-update changeset :fact-status :fact-id id :status :active)))))
+
+(defun apply-jtms-retractions (changeset wm jtms now &key (settle t) added-assertions)
+  "Project JTMS status changes onto CHANGESET (filtering to persisted facts in WM).
+When SETTLE is true, also settle single-valued disputes whose competing facts went OUT.
+Returns (values persisted-updates out-ids) where OUT-IDS is sorted list of all fact IDs
+that transitioned to :retracted or :blocked."
+  (let* ((all-updates (cartulary.jtms:status-updates jtms :retracted-at now))
+         (updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id)))
+                                 all-updates))
+         (out-ids (sort (loop for update in all-updates
+                              when (member (getf update :status) '(:retracted :blocked))
+                                collect (getf update :fact-id))
+                        #'string<)))
+    (dolist (update updates)
+      (apply #'changeset-update changeset :fact-status update))
+    (when settle
+      (settle-changeset-disputes changeset wm out-ids added-assertions))
+    (values updates out-ids)))
+
 (defmethod untell ((kb knowledge-base) (cluster cluster) fact-id &key agent-id reason expected-version)
   (declare (ignore expected-version))
   (let* ((state (current-state kb cluster))
@@ -433,18 +479,9 @@ into a primary tell/mutate CHANGESET so writes stay atomic and CAS expected_vers
       (invalid "fact_id" "Fact ~A is already retracted." fact-id))
     (let* ((now (now-timestamp))
            (cascaded (sort (copy-list (cartulary.jtms:retract-node jtms fact-id)) #'string<))
-           (updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id)))
-                                   (cartulary.jtms:status-updates jtms :retracted-at now)))
-           (out-ids (loop for update in updates
-                          when (member (getf update :status) '(:retracted :blocked))
-                            collect (getf update :fact-id)))
            (changeset (make-changeset :cluster-id (cluster-id cluster) :expected-version (state-version state)
                                       :agent-id agent-id)))
-      (dolist (update updates)
-        (apply #'changeset-update changeset :fact-status update))
-      (dolist (id (settle-disputes wm out-ids))
-        (unless (find id updates :key (lambda (update) (getf update :fact-id)) :test #'string=)
-          (changeset-update changeset :fact-status :fact-id id :status :active)))
+      (apply-jtms-retractions changeset wm jtms now)
       (changeset-insert changeset
                         (make-instance 'event :id (make-uuid-v7) :cluster-id (cluster-id cluster) :kind :untell
                                               :actor agent-id :created-at now
@@ -493,8 +530,7 @@ into a primary tell/mutate CHANGESET so writes stay atomic and CAS expected_vers
          (delete-retracted '())
          (deleted-qids (mapcar #'delete-spec-qid delete-specs))
          (out-ids '())
-         (cascaded '())
-         (retract-updates '()))
+         (cascaded '()))
     (prepare-write-changeset cluster changeset wm)
     (dolist (dspec delete-specs)
       (when (eq (delete-spec-on-references dspec) :retract)
@@ -508,14 +544,11 @@ into a primary tell/mutate CHANGESET so writes stay atomic and CAS expected_vers
       (when all-direct-retracted
         (dolist (fid all-direct-retracted)
           (cartulary.jtms:retract-node jtms fid))
-        (let ((all-updates (cartulary.jtms:status-updates jtms :retracted-at now)))
-          (setf retract-updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id))) all-updates)
-                out-ids (loop for update in all-updates
-                              when (member (getf update :status) '(:retracted :blocked))
-                                collect (getf update :fact-id))
-                cascaded (sort (set-difference (copy-list out-ids) all-direct-retracted :test #'string=) #'string<))
-          (dolist (update retract-updates)
-            (apply #'changeset-update changeset :fact-status update))))
+        (multiple-value-bind (updates oids)
+            (apply-jtms-retractions changeset wm jtms now :settle nil)
+          (declare (ignore updates))
+          (setf out-ids oids
+                cascaded (sort (set-difference (copy-list out-ids) all-direct-retracted :test #'string=) #'string<))))
       (multiple-value-bind (created defined) (plan-entities changeset state specs assertions agent-id now)
         (let* ((updated (sort (remove-if (lambda (qid) (member qid created :test #'string=))
                                          (mapcar #'entity-qid defined))
@@ -527,12 +560,8 @@ into a primary tell/mutate CHANGESET so writes stay atomic and CAS expected_vers
                (fact-ids (when assertions
                            (plan-facts changeset kb cluster state assertions
                                        :agent-id agent-id :source-ref source-ref :anchor-ids anchor-ids
-                                       :now now :retracted-fact-ids out-ids)))
-               (already-updated (loop for (op . args) in (changeset-updates changeset)
-                                      when (eq op :fact-status) collect (getf args :fact-id))))
-          (dolist (id (settle-disputes wm out-ids assertions))
-            (unless (member id already-updated :test #'string=)
-              (changeset-update changeset :fact-status :fact-id id :status :active)))
+                                       :now now :retracted-fact-ids out-ids))))
+          (settle-changeset-disputes changeset wm out-ids assertions)
           (dolist (dqid deleted-qids)
             (changeset-update changeset :entity-tombstone :qid dqid :tombstoned t))
           (dolist (key anchor-keys)
@@ -603,7 +632,7 @@ into a primary tell/mutate CHANGESET so writes stay atomic and CAS expected_vers
     (let* ((now (now-timestamp))
            (fact-id (justification-fact-id justification))
            (detail (let ((copy (if (hash-table-p (justification-detail justification))
-                                   (copy-field-tree (justification-detail justification))
+                                   (copy-field-value (justification-detail justification))
                                    (json-object))))
                      (setf (gethash "disabled" copy) t
                            (gethash "disabled_reason" copy) reason
@@ -611,41 +640,33 @@ into a primary tell/mutate CHANGESET so writes stay atomic and CAS expected_vers
                            (gethash "disabled_at" copy) now)
                      copy)))
       (cartulary.jtms:disable-justification jtms justification-id)
-      (let* ((all-updates (cartulary.jtms:status-updates jtms :retracted-at now))
-             (updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id))) all-updates))
-             (out-ids (sort (loop for update in all-updates
-                                  when (member (getf update :status) '(:retracted :blocked))
-                                    collect (getf update :fact-id))
-                            #'string<))
-             (changeset (make-changeset :cluster-id cluster-id :expected-version (state-version state)
-                                        :agent-id agent-id)))
+      (let ((changeset (make-changeset :cluster-id cluster-id :expected-version (state-version state)
+                                       :agent-id agent-id)))
         (changeset-update changeset :justification-detail
                           :justification-id justification-id :detail detail)
-        (dolist (update updates)
-          (apply #'changeset-update changeset :fact-status update))
-        (dolist (id (settle-disputes wm out-ids))
-          (unless (find id updates :key (lambda (update) (getf update :fact-id)) :test #'string=)
-            (changeset-update changeset :fact-status :fact-id id :status :active)))
-        (changeset-insert changeset
-                          (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id :kind :untell
-                                                :actor agent-id :created-at now
-                                                :payload (json-object "action" "unjustify"
-                                                                      "fact_id" fact-id
-                                                                      "justification_id" justification-id
-                                                                      "retracted_facts" (coerce out-ids 'vector)
-                                                                      "reason" reason
-                                                                      "cluster_version" (1+ (state-version state)))))
-        (let* ((new-state (commit-to-state kb state changeset))
-               (new-wm (state-wm new-state))
-               (updated-fact (wm-fact new-wm fact-id))
-               (remaining (count-if-not #'justification-disabled-p
-                                        (gethash fact-id (wm-justifications-by-fact new-wm)))))
-          (list :fact-id fact-id
-                :justification-id justification-id
-                :fact-status (fact-status updated-fact)
-                :retracted-facts out-ids
-                :remaining-justifications remaining
-                :cluster-version (state-version new-state)))))))
+        (multiple-value-bind (updates out-ids)
+            (apply-jtms-retractions changeset wm jtms now)
+          (declare (ignore updates))
+          (changeset-insert changeset
+                            (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id :kind :untell
+                                                  :actor agent-id :created-at now
+                                                  :payload (json-object "action" "unjustify"
+                                                                        "fact_id" fact-id
+                                                                        "justification_id" justification-id
+                                                                        "retracted_facts" (coerce out-ids 'vector)
+                                                                        "reason" reason
+                                                                        "cluster_version" (1+ (state-version state)))))
+          (let* ((new-state (commit-to-state kb state changeset))
+                 (new-wm (state-wm new-state))
+                 (updated-fact (wm-fact new-wm fact-id))
+                 (remaining (count-if-not #'justification-disabled-p
+                                          (gethash fact-id (wm-justifications-by-fact new-wm)))))
+            (list :fact-id fact-id
+                  :justification-id justification-id
+                  :fact-status (fact-status updated-fact)
+                  :retracted-facts out-ids
+                  :remaining-justifications remaining
+                  :cluster-version (state-version new-state))))))))
 
 ;;; ask
 
@@ -653,13 +674,6 @@ into a primary tell/mutate CHANGESET so writes stay atomic and CAS expected_vers
   (or (equal (fact-asserted-by fact) "inferred:inverse")
       (some (lambda (justification) (member (justification-support justification) '(:rule :derivation)))
             (gethash (fact-id fact) (wm-justifications-by-fact wm)))))
-
-(defun live-pattern-candidates (wm subject predicate object)
-  "Live facts that can match via the narrowest working-memory index."
-  (cond (subject (wm-facts-about wm subject predicate))
-        ((and object (entity-object-p object)) (wm-facts-referencing wm (object-qid object)))
-        (predicate (wm-facts-with-predicate wm predicate))
-        (t (wm-live-facts wm))))
 
 (defun live-entity-fact-exists-p (wm subject predicate object-qid)
   "True if WM already has a live fact (SUBJECT, PREDICATE, {:entity OBJECT-QID})."
@@ -706,97 +720,32 @@ Uses the narrowest working-memory index to avoid scanning all facts."
        (loop for p being the hash-keys of (wm-inverse-predicates wm)
              append (wm-facts-with-predicate wm p))))))
 
-(defun collect-inferred-inverse-facts (wm subject predicate object types)
-  "Synthesize matching inferred inverse facts for an ASK pattern, deduplicated against live facts
-and against each other."
-  (let ((candidates (inverse-source-candidates wm subject predicate object)))
-    (when candidates
-      (let* ((target-subject (and object (object-qid object)))
-             (matched
-               (loop for source in candidates
-                     for inv-subject = (object-qid (fact-object source))
-                     for inverses = (and inv-subject (wm-predicate-inverses wm (fact-predicate source)))
-                     when (and inverses
-                               (or (null subject) (string= subject inv-subject))
-                               (or (null target-subject) (string= target-subject (fact-subject source)))
-                               (or (null predicate) (member predicate inverses :test #'string=))
-                               (or (null types)
-                                   (let ((entity (wm-entity wm inv-subject)))
-                                     (and entity (member (entity-type-slug entity) types :test #'equal)))))
-                       collect source)))
-        (when matched
-          (let ((seen (make-hash-table :test 'equal))
-                (inferred '()))
-            (dolist (source (sort matched #'string< :key #'fact-id))
-              (let* ((inv-subject (object-qid (fact-object source)))
-                     (inv-object-qid (fact-subject source))
-                     (inverses (if predicate
-                                   (list predicate)
-                                   (wm-predicate-inverses wm (fact-predicate source)))))
-                (dolist (inv-pred inverses)
-                  (let ((key (list inv-subject inv-pred inv-object-qid)))
-                    (unless (or (gethash key seen)
-                                (live-entity-fact-exists-p wm inv-subject inv-pred inv-object-qid))
-                      (setf (gethash key seen) t)
-                      (push (make-inferred-inverse-fact source inv-pred) inferred))))))
-            inferred))))))
-
-(defun collect-backward-pattern-facts (wm cluster-id subject predicate object subject-type
-                                       &key (include-subtypes t) (include-imports nil))
-  "Synthesize derived FACT records from enabled :backward rules matching a single-triple ASK pattern.
-Returns (values facts proof-table)."
-  (when (zerop (hash-table-count (wm-backward-rules-by-predicate wm)))
-    (return-from collect-backward-pattern-facts (values nil nil)))
-  (let* ((ctx (make-query-context wm
-                                  :include-inferred t
-                                  :include-subtypes include-subtypes
-                                  :include-imports include-imports
-                                  :do-backward-rules t
-                                  :collect-proofs t))
-         (subj-term (or subject '(:var "?_s")))
-         (pred-term (or predicate '(:var "?_p")))
-         (obj-term (cond ((null object) '(:var "?_o"))
-                         ((entity-object-p object) (list :entity-const (object-qid object)))
-                         ((absent-object-p object) (list :absent-const))
-                         (t (list :literal-const (object-literal-value object)))))
-         (seen (make-hash-table :test 'equal))
-         (facts '())
-         (proofs (make-hash-table :test 'equal)))
-    (eval-backward-rules
-     ctx subj-term pred-term obj-term subject-type '() '()
-     (lambda (new-env new-proof derived-triple)
-       (declare (ignore new-env))
-       (destructuring-bind (hs hp ho-ref) derived-triple
-         (let* ((okey (object-ref-key ho-ref))
-                (tkey (list hs hp okey)))
-           (unless (or (gethash tkey seen)
-                       (some (lambda (f) (string= okey (fact-object-key f)))
-                             (wm-facts-about wm hs hp)))
-             (setf (gethash tkey seen) t)
-             (let* ((rule-name (if (and new-proof (eq (first (first new-proof)) :backward-rule))
-                                   (second (first new-proof))
-                                   "backward-rule"))
-                    (fid (make-uuid-v5 (format nil "backward:~A:~A:~A:~A" cluster-id hs hp okey)))
-                    (fact (make-instance 'fact
-                                         :id fid
-                                         :cluster-id cluster-id
-                                         :subject hs
-                                         :predicate hp
-                                         :object ho-ref
-                                         :status :active
-                                         :asserted-by (format nil "rule:~A" rule-name)
-                                         :source-ref (format nil "rule:~A" rule-name)
-                                         :confidence 1)))
-               (push fact facts)
-               (setf (gethash fid proofs) (proof->json new-proof))))))))
-    (values facts proofs)))
+(defun proof-step->ask-fact (step cluster-id)
+  "Extract or synthesize the FACT represented by top-level proof STEP from EVAL-TRIPLE-CLAUSE."
+  (ecase (first step)
+    (:fact (second step))
+    (:inverse (second step))
+    (:backward-rule
+     (destructuring-bind (tag rule-name hs hp ho-ref sub-steps) step
+       (declare (ignore tag sub-steps))
+       (let ((okey (object-ref-key ho-ref)))
+         (make-instance 'fact
+                        :id (make-uuid-v5 (format nil "backward:~A:~A:~A:~A" cluster-id hs hp okey))
+                        :cluster-id cluster-id
+                        :subject hs
+                        :predicate hp
+                        :object ho-ref
+                        :status :active
+                        :asserted-by (format nil "rule:~A" rule-name)
+                        :source-ref (format nil "rule:~A" rule-name)
+                        :confidence 1))))))
 
 (defmethod ask ((kb knowledge-base) (cluster cluster) pattern
                 &key (include-inferred t) (include-subtypes t) include-retracted include-tombstoned limit
                      clauses include-imports include-proofs (do-backward-rules t))
   (when limit
-    (unless (and (integerp limit) (plusp limit))
-      (invalid "limit" "~S is not a positive integer." limit)))
+    (unless (and (integerp limit) (>= limit 0))
+      (invalid "limit" "~S is not a non-negative integer." limit)))
   ;; Multi-triple ?var query path when CLAUSES is supplied to ask
   (when clauses
     (let* ((cluster-id (cluster-id cluster))
@@ -804,8 +753,29 @@ Returns (values facts proof-table)."
            (goal (if (= 1 (length compiled)) (first compiled) (list :and compiled)))
            (select-vars (collect-clause-vars goal)))
       (with-read-state (state kb cluster)
-        (let* ((wm (state-wm state))
-               (ctx (make-query-context wm
+        (multiple-value-bind (bindings total facts)
+            (run-query-clauses (state-wm state) goal select-vars
+                               :limit limit
+                               :include-inferred include-inferred
+                               :include-subtypes include-subtypes
+                               :include-imports include-imports
+                               :include-retracted include-retracted
+                               :include-tombstoned include-tombstoned
+                               :include-proofs include-proofs
+                               :do-backward-rules do-backward-rules
+                               :collect-facts-p t)
+          (return-from ask
+            (list :facts facts
+                  :bindings bindings
+                  :total total))))))
+  ;; Single-triple ask routed through query.lisp's EVAL-TRIPLE-CLAUSE for uniform visibility,
+  ;; :blocked handling, inverse proofs, and backward-rule evaluation.
+  (with-read-state (state kb cluster)
+    (let* ((wm (state-wm state))
+           (cluster-id (cluster-id cluster))
+           (parsed (parse-pattern pattern cluster-id)))
+      (destructuring-bind (&key subject predicate object subject-type) parsed
+        (let* ((ctx (make-query-context wm
                                         :include-inferred include-inferred
                                         :include-subtypes include-subtypes
                                         :include-imports include-imports
@@ -813,106 +783,29 @@ Returns (values facts proof-table)."
                                         :include-tombstoned include-tombstoned
                                         :do-backward-rules do-backward-rules
                                         :collect-proofs t))
-               (seen-rows (make-hash-table :test 'equal))
-               (rows '())
-               (fact-table (make-hash-table :test 'equal)))
-          (eval-clause ctx goal '() '()
-                       (lambda (env proof)
-                         (let* ((projected (project-env-json env select-vars))
-                                (key (json-string projected)))
-                           (proof-collect-facts proof fact-table)
-                           (unless (gethash key seen-rows)
-                             (setf (gethash key seen-rows) t)
-                             (push (list env key proof projected) rows)))))
-          (let* ((sorted (sort rows (lambda (a b) (string< (second a) (second b)))))
-                 (total (length sorted))
-                 (sliced (if (and limit (< limit total)) (subseq sorted 0 limit) sorted))
-                 (bindings (mapcar (lambda (r)
-                                     (let ((obj (fourth r)))
-                                       (when include-proofs
-                                         (setf (gethash "_proof" obj) (proof->json (third r))))
-                                       obj))
-                                   sliced))
-                 (facts (sort (alexandria:hash-table-values fact-table)
-                              (lambda (a b)
-                                (or (string< (fact-subject a) (fact-subject b))
-                                    (and (string= (fact-subject a) (fact-subject b))
-                                         (string< (fact-id a) (fact-id b))))))))
-            (return-from ask
-              (list :facts facts
-                    :bindings bindings
-                    :total total)))))))
-  ;; Classic single-triple ask path (100% backwards-compatible, now supporting backward rules, imports, proofs)
-  (with-read-state (state kb cluster)
-    (let* ((wm (state-wm state))
-           (wms (if include-imports (cons wm (wm-imported-indexes wm)) (list wm)))
-           (pattern (parse-pattern pattern (cluster-id cluster))))
-      (destructuring-bind (&key subject predicate object subject-type) pattern
-        (let* ((types (and subject-type
-                           (if include-subtypes
-                               (remove-duplicates
-                                (loop for w in wms append (wm-type-descendants w subject-type))
-                                :test #'string=)
-                               (list subject-type))))
-               (object-key (and object (object-ref-key object)))
+               (subj-term (or subject '(:var "?_s")))
+               (pred-term (or predicate '(:var "?_p")))
+               (obj-term (cond ((null object) '(:var "?_o"))
+                               ((entity-object-p object) (list :entity-const (object-qid object)))
+                               ((absent-object-p object) (list :absent-const))
+                               (t (list :literal-const (object-literal-value object)))))
+               (exact-object-key (when (and object (literal-object-p object))
+                                   (object-ref-key object)))
                (facts '())
                (seen-ids (make-hash-table :test 'equal))
                (proofs (when include-proofs (make-hash-table :test 'equal))))
-          (flet ((entity-in-wms (qid)
-                   (or (wm-entity wm qid)
-                       (loop for w in (rest wms) for e = (gethash qid (wm-entities w)) when e return e)))
-                 (note-fact (fact)
-                   (unless (gethash (fact-id fact) seen-ids)
-                     (setf (gethash (fact-id fact) seen-ids) t)
-                     (push fact facts))))
-            (flet ((entity-visible-p (qid)
-                     (or include-tombstoned
-                         (let ((entity (entity-in-wms qid)))
-                           (or (null entity) (not (entity-tombstoned-p entity)))))))
-              (flet ((fact-visible-p (fact)
-                       (and (entity-visible-p (fact-subject fact))
-                            (or (not (entity-object-p (fact-object fact)))
-                                (entity-visible-p (object-qid (fact-object fact))))))
-                     (matches-p (w fact)
-                       (and (or (null subject) (string= subject (fact-subject fact)))
-                            (or (null predicate) (string= predicate (fact-predicate fact)))
-                            (or (null object-key) (string= object-key (fact-object-key fact)))
-                            (or (null types)
-                                (let ((entity (entity-in-wms (fact-subject fact))))
-                                  (and entity (member (entity-type-slug entity) types :test #'equal))))
-                            (or include-inferred (not (inferred-fact-p w fact))))))
-                (dolist (w wms)
-                  (dolist (fact (live-pattern-candidates w subject predicate object))
-                    (when (and (fact-visible-p fact) (matches-p w fact))
-                      (note-fact fact)
-                      (when proofs
-                        (setf (gethash (fact-id fact) proofs)
-                              (proof->json (list (list :fact fact)))))))
-                  (when include-inferred
-                    (dolist (fact (collect-inferred-inverse-facts w subject predicate object types))
-                      (when (fact-visible-p fact)
-                        (note-fact fact)
-                        (when proofs
-                          (setf (gethash (fact-id fact) proofs)
-                                (json-object "fact_ids" (vector (fact-id fact))
-                                             "steps" (vector (json-object "kind" "inverse"
-                                                                          "fact_id" (fact-id fact)
-                                                                          "rule" "inverse-predicate"))))))))
-                  (dolist (fact (wm-non-live-facts w))
-                    (when (and (fact-visible-p fact)
-                               (or include-retracted (not (eq (fact-status fact) :retracted)))
-                               (matches-p w fact))
-                      (note-fact fact))))
-                (when (and include-inferred do-backward-rules)
-                  (multiple-value-bind (bw-facts bw-proofs)
-                      (collect-backward-pattern-facts wm (cluster-id cluster) subject predicate object subject-type
-                                                      :include-subtypes include-subtypes
-                                                      :include-imports include-imports)
-                    (dolist (bf bw-facts)
-                      (when (fact-visible-p bf)
-                        (note-fact bf)
-                        (when (and proofs bw-proofs)
-                          (setf (gethash (fact-id bf) proofs) (gethash (fact-id bf) bw-proofs))))))))))
+          (eval-triple-clause
+           ctx subj-term pred-term obj-term subject-type '() '()
+           (lambda (env proof)
+             (declare (ignore env))
+             (let ((fact (proof-step->ask-fact (first proof) cluster-id)))
+               (when (and (or (null exact-object-key)
+                              (string= exact-object-key (fact-object-key fact)))
+                          (not (gethash (fact-id fact) seen-ids)))
+                 (setf (gethash (fact-id fact) seen-ids) t)
+                 (push fact facts)
+                 (when proofs
+                   (setf (gethash (fact-id fact) proofs) (proof->json proof)))))))
           (let* ((sorted (sort facts (lambda (a b)
                                        (or (string< (fact-subject a) (fact-subject b))
                                            (and (string= (fact-subject a) (fact-subject b))

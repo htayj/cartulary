@@ -1,9 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(register-competency-pack find-competency-pack find-competency-question
-            +ui-multiplexer-pack-name+ fact-subgraph-connected-p resolve-competency-question)))
-
 ;;; Competency packs: named, global question sets attached to a catalog at creation.
 
 (defvar *competency-packs* (make-hash-table :test 'equal))

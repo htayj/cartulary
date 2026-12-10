@@ -108,20 +108,19 @@
   (engine:with-read-state (state (jenv-kb env) (jenv-cluster-id env))
     (let ((wm (engine:state-wm state)))
       (every (lambda (fid)
-               (let ((f (engine::wm-fact wm fid)))
-                 (and f (engine::live-fact-p f))))
+               (let ((f (engine:wm-fact wm fid)))
+                 (and f (engine:live-fact-p f))))
              fact-ids))))
 
 (defun collect-proof-fact-ids (proof)
   (let ((fids '()))
-    (labels ((walk (steps)
-               (dolist (s steps)
-                 (case (first s)
-                   (:fact (pushnew (core:fact-id (second s)) fids :test #'string=))
-                   (:inverse (pushnew (core:fact-id (third s)) fids :test #'string=))
-                   (:backward-rule (walk (sixth s)))))))
-      (walk proof)
-      fids)))
+    (engine:walk-proof-steps
+     proof
+     (lambda (step)
+       (case (first step)
+         (:fact (pushnew (core:fact-id (second step)) fids :test #'string=))
+         (:inverse (pushnew (core:fact-id (third step)) fids :test #'string=)))))
+    fids))
 
 (defun drain-procedural-forward-rules (env)
   "Queue eligible procedural :forward rule activations snapshotting importance at enqueue time,

@@ -476,4 +476,72 @@ function proseFacets(m, qid, opts) {
   return out;
 }
 
-Cart.prose = {facets: proseFacets, value: factValueNode, join: joinNodes, PHRASES: PHRASES};
+function inferredInverses(m, qid, opts) {
+  opts = opts || {};
+  var inferred = opts.inferred || (m && m.inferredInverseFacts ? m.inferredInverseFacts(qid) : []);
+  if (!inferred.length) return null;
+  var limit = opts.limit || 12;
+  var groups = new Map();
+  inferred.forEach(function (it) {
+    var list = groups.get(it.predicate);
+    if (!list) groups.set(it.predicate, list = []);
+    list.push(it);
+  });
+  var queryAvail = opts.queryEnabled !== undefined
+    ? !!opts.queryEnabled
+    : (!Cart.shell || !Cart.shell.isEnabled || Cart.shell.isEnabled('query'));
+  var nav = opts.navigate || (Cart.shell && Cart.shell.navigate);
+  var e = m.entity(qid);
+  var targetVal = (e && e.slug && String(qid).indexOf(m.id + '#') === 0) ? e.slug : qid;
+  var cluster = opts.cluster || m.id;
+  function openQuery(srcPred) {
+    if (!nav || !srcPred) return;
+    var qs = 'w=' + encodeURIComponent(srcPred) + ':equals:' + encodeURIComponent(targetVal);
+    nav('query', null, null, {cluster: cluster, clearFocus: true, query: qs});
+  }
+  var preds = Array.from(groups.keys()).sort();
+  var isTable = opts.layout === 'table';
+  var entries = preds.map(function (pred) {
+    var items = groups.get(pred);
+    var srcPreds = [];
+    items.forEach(function (it) { if (it.sourcePredicate && srcPreds.indexOf(it.sourcePredicate) < 0) srcPreds.push(it.sourcePredicate); });
+    var shown = items.slice(0, limit);
+    var vals = [];
+    shown.forEach(function (it, i) {
+      if (i) vals.push(isTable ? h('span', {'class': 'sep'}, ', ') : ', ');
+      if (opts.showHandles) {
+        vals.push(h('span', {'class': 'val inferred-val'},
+          present(it.target, 'entity'), ' ',
+          present(it.sourceFact, 'fact', {label: '•', 'class': 'fact-handle',
+            title: 'inferred from ' + m.label(it.target) + ' ' + it.sourcePredicate + ' ' + m.label(qid)})));
+      } else {
+        vals.push(present(it.target, 'entity'));
+      }
+    });
+    if (items.length > limit) {
+      var extra = items.length - limit;
+      vals.push(h('span', {'class': isTable ? 'mut inv-more' : 'mut'}, ' … +' + extra + ' more '));
+      if (queryAvail && srcPreds.length) {
+        vals.push(h('button', {
+          type: 'button',
+          'class': isTable ? 'linkish inv-query-link' : 'inv-qbtn',
+          title: 'Open all ' + items.length + ' entities with ' + srcPreds[0] + ' = ' + m.label(qid) + ' in Query',
+          onclick: function () { openQuery(srcPreds[0]); }
+        }, '→ open in Query'));
+      }
+    }
+    var badge = h('span', {'class': 'inv-badge mut', title: srcPreds.length ? 'Inferred inverse of ' + srcPreds.join(', ') : 'Inferred inverse'}, '(inverse)');
+    if (isTable) {
+      return h('tr', {'class': 'inferred-row'},
+        h('td', null, present(pred, 'predicate'), ' ', badge),
+        h('td', null, h('span', {'class': 'fold'}, vals)));
+    }
+    return h('div', {'class': 'inv-line'}, present(pred, 'predicate'), ' ', badge, ': ', vals);
+  });
+  var node = isTable
+    ? h('table', {'class': 'grid facts inferred-table'}, h('tbody', null, entries))
+    : h('div', {'class': 'ecard-inferred'}, h('div', {'class': 'rp-gh'}, 'Inferred inverses'), entries);
+  return {count: inferred.length, node: node};
+}
+
+Cart.prose = {facets: proseFacets, value: factValueNode, join: joinNodes, inferredInverses: inferredInverses, PHRASES: PHRASES};

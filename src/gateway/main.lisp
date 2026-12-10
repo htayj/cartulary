@@ -116,8 +116,6 @@
 
 (defun main (&optional (arguments (uiop:command-line-arguments)))
   "Run the Cartulary gateway until SIGINT or SIGTERM and return a process status."
-  (sb-ext:lock-package :common-lisp)
-  (sb-ext:lock-package :cl-user)
   (cond ((equal arguments '("--help"))
          (write-line "Usage: cartulary [--help]
 

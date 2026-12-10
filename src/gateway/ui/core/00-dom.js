@@ -136,10 +136,68 @@ function more(items, limit, render, container) {
   step();
   return holder;
 }
+function isTextInput(el) {
+  if (!el) return false;
+  var tag = String(el.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+}
+function metaBadge(kind, label) {
+  var k = kind || 'general';
+  return h('span', {'class': 'meta meta-' + k}, label !== undefined && label !== null ? label : k);
+}
+function copyText(text, opts) {
+  opts = typeof opts === 'string' ? {title: opts} : (opts || {});
+  var title = opts.title || opts.label || 'Copied';
+  var body = opts.body !== undefined ? opts.body : (opts.message || null);
+  var fallbackTitle = opts.fallbackTitle || opts.label || 'Copy';
+  function onOk() {
+    if (opts.onSuccess) opts.onSuccess();
+    else if (!opts.silent && Cart.toast) Cart.toast(title, body || 'Copied to clipboard.', 'ok');
+    return true;
+  }
+  function fallback() {
+    try {
+      if (document.execCommand && document.body && document.body.appendChild) {
+        var tmp = h('textarea', {style: {position: 'fixed', left: '-9999px', top: '0'}, value: text});
+        document.body.appendChild(tmp);
+        if (tmp.select) tmp.select();
+        var copied = document.execCommand('copy');
+        document.body.removeChild(tmp);
+        if (copied) return onOk();
+      }
+    } catch (e) { /* fall through */ }
+    if (opts.onFallback) { opts.onFallback(); return false; }
+    if (Cart.toast) {
+      var ta = h('textarea', {rows: opts.rows || 8, cols: 60, readonly: true, value: text, 'aria-label': opts.ariaLabel || fallbackTitle});
+      Cart.toast(fallbackTitle, [h('p', {'class': 'mut'}, 'Clipboard unavailable; select and copy:'), ta], 'warn', true);
+      setTimeout(function () { if (ta.focus) ta.focus(); if (ta.select) ta.select(); }, 0);
+    }
+    return false;
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+    return Promise.resolve(navigator.clipboard.writeText(text)).then(onOk, fallback);
+  }
+  return Promise.resolve(fallback());
+}
+function guardBanner(opts) {
+  opts = opts || {};
+  var tag = opts.tag || 'div';
+  var cls = opts['class'] || 'guard-banner';
+  var msgEl = opts.pillClass ? h('span', {'class': opts.pillClass}, opts.message) : h('span', null, opts.message);
+  var btnEl = opts.actionLabel && opts.onAction
+    ? button(opts.actionLabel, opts.onAction, {'class': 'act' + (opts.buttonClass ? ' ' + opts.buttonClass : '')})
+    : null;
+  if (opts.container) {
+    opts.container.hidden = false;
+    return replace(opts.container, msgEl, btnEl ? ' ' : null, btnEl);
+  }
+  return h(tag, {'class': cls, role: 'status', 'aria-live': 'polite'}, msgEl, btnEl ? ' ' : null, btnEl);
+}
 
 Cart.dom = {
   h: h, svg: svg, add: add, clear: clear, text: text, replace: replace, pill: pill, raw: raw,
   pretty: pretty, fmtDate: fmtDate, fail: fail, loading: loading, field: field, button: button,
   select: select, shortId: shortId, literalText: literalText, debounce: debounce, store: store,
-  storeJson: storeJson, more: more, SVG_NS: SVG_NS
+  storeJson: storeJson, more: more, isTextInput: isTextInput, metaBadge: metaBadge, copyText: copyText,
+  guardBanner: guardBanner, SVG_NS: SVG_NS
 };

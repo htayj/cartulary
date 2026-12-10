@@ -3,8 +3,7 @@
   (:local-nicknames (#:core #:cartulary.core)
                     (#:engine #:cartulary.engine)
                     (#:jtms #:cartulary.jtms)
-                    (#:ltms #:cartulary.ltms)
-                    (#:mem #:cartulary.memory))
+                    (#:ltms #:cartulary.ltms))
   (:export
    ;; Conditions
    #:joshua-error

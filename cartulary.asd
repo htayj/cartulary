@@ -17,6 +17,7 @@
                (:file "normalize")
                (:file "json")
                (:file "export")
+               (:file "sexp")
                (:file "trig")
                (:file "statice-export")
                (:file "joshua-export")))
@@ -68,7 +69,7 @@
                (:file "resolver")))
 
 (defsystem "cartulary/engine"
-  :depends-on ("cartulary/core" "cartulary/jtms" "lisa")
+  :depends-on ("cartulary/core" "cartulary/jtms")
   :pathname "src/"
   :serial t
   :components ((:module "engine" :serial t
@@ -141,7 +142,7 @@
 
 (defsystem "cartulary/joshua"
   :description "In-process Symbolics Joshua 237.3 compatibility facade on Cartulary"
-  :depends-on ("cartulary/core" "cartulary/jtms" "cartulary/engine" "cartulary/memory")
+  :depends-on ("cartulary/core" "cartulary/jtms" "cartulary/engine")
   :pathname "src/joshua/"
   :serial t
   :components ((:file "package")

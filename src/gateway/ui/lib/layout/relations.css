@@ -27,12 +27,9 @@ html[data-theme^=genera] #cart{--rk-taxonomy:var(--g-acc);--rk-contains:var(--g-
 .sem-pill:focus{outline:none}
 .sem-glyph{vertical-align:middle;overflow:visible}
 .sem-legend{display:inline-flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:12px}
-.sem-legend button{font:inherit;font-size:12px;display:inline-flex;align-items:center;gap:3px;padding:0 7px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+.sem-legend button{font:inherit;font-size:12px;display:inline-flex;align-items:center;gap:3px;padding:0 7px;border-radius:var(--radius-pill);border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 .sem-legend button.off{opacity:.4;text-decoration:line-through}
 .sem-legend .sem-g{font-family:var(--mono);font-weight:700}
-html[data-theme^=genera] .sem-pill rect{fill:var(--g-bg);rx:0;ry:0}
-html[data-theme^=genera] .sem-pill text{fill:var(--g-fg)}
-html[data-theme^=genera] .sem-marker .sem-mk-hollow{fill:var(--g-bg);stroke:var(--rk-taxonomy)}
-html[data-theme^=genera] .sem-legend button{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg);color:var(--g-fg)}
+html[data-theme^=genera] .sem-pill rect{rx:0;ry:0}
 html[data-theme^=genera] .sem-legend button[aria-pressed=true]{background:var(--g-fg);color:var(--g-bg)}
 html[data-theme^=genera] .sem-legend button[aria-pressed=true] .sem-edge{stroke:var(--g-bg)}

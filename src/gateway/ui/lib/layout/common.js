@@ -13,15 +13,7 @@ function kindOf(e) {
 }
 
 function resolveQid(m, text) {
-  var v = String(text || '').trim();
-  if (!v) return null;
-  if (m.entity(v)) return v;
-  if (v.indexOf('#') < 0 && m.entity(m.id + '#' + v)) return m.id + '#' + v;
-  var lower = v.toLowerCase(), hit = null;
-  m.entities.forEach(function (e) {
-    if (!hit && ((e.canonical_name || '').toLowerCase() === lower || e.slug === v)) hit = e.qid;
-  });
-  return hit || (v.indexOf('#') > 0 ? v : null);
+  return m ? m.resolveRef(text, {allowUnknownQid: true}) : null;
 }
 
 function entityPredicates(m) {
@@ -47,12 +39,7 @@ function facetSummary(m, qid) {
 }
 
 function anchorKeys(m, qids) {
-  var keys = [];
-  qids.forEach(function (q) {
-    if (keys.length || !q) return;
-    m.anchorsOfEntity(q).forEach(function (a) { if (!a.missing && keys.indexOf(a.anchor_key) < 0) keys.push(a.anchor_key); });
-  });
-  return keys;
+  return m ? m.anchorKeysFor(qids, {firstMatch: true}) : [];
 }
 
 function tellEdge(ctx, o) {
@@ -98,7 +85,6 @@ function tellEdge(ctx, o) {
 function storageKey(view, cluster, what) { return 'cart.' + view + '.' + what + '.' + cluster; }
 
 function registerView(spec) {
-  if (Cart.views && typeof Cart.views.register === 'function') return Cart.views.register(spec);
   return Cart.registerView(spec);
 }
 

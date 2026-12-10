@@ -20,7 +20,7 @@
   ;; Resolve entity type under cluster lock OUTSIDE database-lock to maintain consistent lock order.
   (let* ((eff-type (or type-name
                        (engine:with-read-state (state (database-kb db) (database-cluster-id db))
-                         (let ((ent (engine::wm-entity (engine:state-wm state) qid)))
+                         (let ((ent (engine:wm-entity (engine:state-wm state) qid)))
                            (if (and ent (core:entity-type-slug ent))
                                (resolve-entity-type-symbol (core:entity-type-slug ent))
                                'statice-handle)))))
@@ -143,7 +143,7 @@
            (tx (when (tx-active-for-p db) *current-tx*))
            (candidates (make-hash-table :test 'equal)))
       ;; 1. Collect all entities that have a committed fact with this predicate & value
-      (dolist (f (engine::wm-facts-with-predicate wm pred-slug))
+      (dolist (f (engine:wm-facts-with-predicate wm pred-slug))
         (let ((s (core:fact-subject f)))
           (when (and (string/= s subject-qid)
                      (not (tx-entity-deleted-p tx s)))
@@ -424,13 +424,14 @@ For set-valued attributes, returns a list of members."
 Returns a single entity handle (or NIL) when ATTRIBUTE is :UNIQUE, otherwise a list of handles."
   (let* ((db (require-database database))
          (attr (resolve-attribute entity-type attribute))
+         (pred-slug (template-attribute-slug attr))
          (tx (when (tx-active-for-p db) *current-tx*))
          (type-slug (template-entity-type-slug (get-template-entity-type entity-type)))
          (matches '())
          (seen (make-hash-table :test 'equal)))
     (engine:with-read-state (state (database-kb db) (database-cluster-id db))
       (let* ((wm (engine:state-wm state))
-             (target-types (engine::wm-type-descendants wm type-slug)))
+             (target-types (engine:wm-type-descendants wm type-slug)))
         (labels ((value-matches-p (actual)
                    (cond ((and (typep value 'statice-handle) (typep actual 'statice-handle))
                           (string= (entity-qid value) (entity-qid actual)))
@@ -450,16 +451,29 @@ Returns a single entity handle (or NIL) when ATTRIBUTE is :UNIQUE, otherwise a l
                              (multiple-value-bind (val present) (attribute-value handle attr)
                                (when (and present (value-matches-p val))
                                  (push handle matches)))))))))
-          ;; Scan committed entities of type (+ subtypes)
-          (dolist (e (engine::wm-entities-of-type wm type-slug :include-subtypes t))
-            (check-entity (core:entity-qid e)))
-          ;; Scan uncommitted tx-created entities
+          ;; Indexed committed-WM lookup: O(1) via wm-facts-referencing for entity values,
+          ;; or wm-facts-with-predicate for literal values.
+          (if (typep value 'statice-handle)
+              (dolist (f (engine:wm-facts-referencing wm (entity-qid value)))
+                (when (string= (core:fact-predicate f) pred-slug)
+                  (check-entity (core:fact-subject f))))
+              (dolist (f (engine:wm-facts-with-predicate wm pred-slug))
+                (check-entity (core:fact-subject f))))
+          ;; Also inspect uncommitted tx-created entities and dirty tx writes to PRED-SLUG
           (when tx
             (dolist (frame (tx-frames tx))
               (maphash (lambda (qid info)
                          (when (member (getf info :type) target-types :test #'string=)
                            (check-entity qid)))
-                       (tx-frame-created-entities frame)))))))
+                       (tx-frame-created-entities frame))
+              (dolist (table (list (tx-frame-scalar-writes frame)
+                                   (tx-frame-set-replaces frame)
+                                   (tx-frame-set-adds frame)))
+                (maphash (lambda (key val)
+                           (declare (ignore val))
+                           (when (string= (cdr key) pred-slug)
+                             (check-entity (car key))))
+                         table)))))))
     (let ((ordered (sort matches #'string< :key #'entity-qid)))
       (if (template-attribute-unique-p attr)
           (first ordered)
@@ -475,7 +489,7 @@ Returns a single entity handle (or NIL) when ATTRIBUTE is :UNIQUE, otherwise a l
         (loop for n = (database-id-counter db) then (incf (database-id-counter db))
               for slug = (format nil "~A-~D" type-slug n)
               for qid = (core:make-qid (database-cluster-id db) slug)
-              unless (or (engine::wm-entity wm qid)
+              unless (or (engine:wm-entity wm qid)
                          (and (tx-active-for-p db) (tx-created-entity-info *current-tx* qid)))
                 return slug)))))
 
@@ -556,7 +570,7 @@ Returns a single entity handle (or NIL) when ATTRIBUTE is :UNIQUE, otherwise a l
                  (setf (gethash (template-attribute-slug attr) pred-no-nulls) attr)))
              *accessor-registry*)
     ;; Committed references
-    (dolist (f (engine::wm-facts-referencing wm target-qid))
+    (dolist (f (engine:wm-facts-referencing wm target-qid))
       (let ((subj (core:fact-subject f))
             (pred (core:fact-predicate f)))
         (when (and (string/= subj target-qid)

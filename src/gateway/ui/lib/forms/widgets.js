@@ -351,18 +351,12 @@ function tsvCell(v) {
 function toTsv(rows) { return rows.map(function (r) { return r.map(tsvCell).join('\t'); }).join('\n') + '\n'; }
 
 function copyText(text, label) {
-  function fallback() {
-    var ta = h('textarea', {rows: 8, cols: 60, readonly: true, value: text, 'aria-label': 'TSV'});
-    Cart.toast(label || 'Copy', [h('p', {'class': 'mut'}, 'Clipboard unavailable; select and copy:'), ta], 'warn', true);
-    setTimeout(function () { ta.focus(); ta.select(); }, 0);
-  }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    return navigator.clipboard.writeText(text).then(function () {
-      Cart.toast(label || 'Copied', text.split('\n').length - 1 + ' row(s) copied as TSV', 'ok');
-    }, fallback);
-  }
-  fallback();
-  return Promise.resolve();
+  return d.copyText(text, {
+    title: label || 'Copied',
+    body: text.split('\n').length - 1 + ' row(s) copied as TSV',
+    fallbackTitle: label || 'Copy',
+    ariaLabel: 'TSV'
+  });
 }
 
 function copyTsv(rows, label) { return copyText(toTsv(rows), label); }

@@ -30,14 +30,11 @@
   (justifications-by-fact (make-hash-table :test 'equal))
   (justifications-by-id (make-hash-table :test 'equal))
   (anchors-by-key (make-hash-table :test 'equal))
-  (anchors-by-id (make-hash-table :test 'equal))
   (cq-resolutions (make-hash-table :test 'equal))
-  (alignments '() :type list)
   (alignments-by-entity (make-hash-table :test 'equal))
   (alignments-by-pair (make-hash-table :test 'equal))
   (profiles '() :type list)
   (derivations (make-hash-table :test 'equal))
-  (active-derivations '() :type list)
   (derivations-by-source (make-hash-table :test 'equal))
   (derivations-by-lineage (make-hash-table :test 'equal))
   (rules (make-hash-table :test 'equal))
@@ -66,11 +63,23 @@
         ((absent-object-p object) "A")
         (t (with-output-to-string (out)
              (write-string "L:" out)
-             (cartulary.core::write-object-ref-json object out)))))
+             (write-object-ref-json object out)))))
 
 (defun fact-object-key (fact)
   "Equality key for a fact's object."
   (object-ref-key (fact-object fact)))
+
+(defun as-item-list (value &key field error-message allow-string)
+  "Coerce a JSON/Lisp item or sequence (NIL, vector, hash-table, keyword-plist, or list) into a list.
+When FIELD is provided, unrecognized values signal VALIDATION-ERROR; otherwise return NIL."
+  (cond ((null value) nil)
+        ((and (vectorp value) (not (stringp value))) (coerce value 'list))
+        ((hash-table-p value) (list value))
+        ((and allow-string (stringp value)) (list value))
+        ((and (consp value) (keywordp (first value))) (list value))
+        ((consp value) value)
+        (field (invalid field "~A" (or error-message (format nil "Expected an item or sequence, got ~S." value))))
+        (t nil)))
 
 (defun rule-sort-before-p (a b)
   (or (> (rule-importance a) (rule-importance b))
@@ -79,11 +88,7 @@
 
 (defun extract-head-predicates (head)
   "Extract concrete predicate slugs (or :wildcard) from a rule HEAD JSON/plist pattern or sequence."
-  (let ((patterns (cond ((hash-table-p head) (list head))
-                        ((and (vectorp head) (not (stringp head))) (coerce head 'list))
-                        ((and (consp head) (keywordp (first head))) (list head))
-                        ((consp head) head)
-                        (t nil)))
+  (let ((patterns (as-item-list head))
         (preds '()))
     (dolist (pat patterns (remove-duplicates (nreverse preds) :test #'equal))
       (let ((p (cond ((hash-table-p pat) (gethash "predicate" pat))
@@ -152,20 +157,13 @@
       (when (entity-stub-p entity)
         (push entity (wm-stubs wm))))
     (dolist (fact (snapshot-facts snapshot))
-      (setf (gethash (fact-id fact) (wm-facts wm)) fact)
       (if (live-fact-p fact)
+          (wm-index-live-fact wm fact)
           (progn
-            (push fact (wm-live-facts wm))
-            (push fact (gethash (cons (fact-subject fact) (fact-predicate fact))
-                                (wm-facts-by-subject-predicate wm)))
-            (push fact (gethash (fact-subject fact) (wm-facts-by-subject wm)))
-            (push fact (gethash (fact-predicate fact) (wm-facts-by-predicate wm)))
-            (alexandria:when-let ((qid (object-qid (fact-object fact))))
-              (push fact (gethash qid (wm-facts-by-object wm)))))
-          (push fact (wm-non-live-facts wm))))
+            (setf (gethash (fact-id fact) (wm-facts wm)) fact)
+            (push fact (wm-non-live-facts wm)))))
     (dolist (justification (snapshot-justifications snapshot))
-      (setf (gethash (justification-id justification) (wm-justifications-by-id wm)) justification)
-      (push justification (gethash (justification-fact-id justification) (wm-justifications-by-fact wm))))
+      (wm-index-justification wm justification))
     (dolist (definition (snapshot-predicate-defs snapshot))
       (let ((slug (predicate-def-slug definition))
             (inverse (predicate-def-inverse-slug definition)))
@@ -180,12 +178,10 @@
     (dolist (card (snapshot-schema-cards snapshot))
       (setf (gethash (schema-card-type-slug card) (wm-schema-cards wm)) card))
     (dolist (anchor (snapshot-anchors snapshot))
-      (setf (gethash (source-anchor-anchor-key anchor) (wm-anchors-by-key wm)) anchor
-            (gethash (source-anchor-id anchor) (wm-anchors-by-id wm)) anchor))
+      (setf (gethash (source-anchor-anchor-key anchor) (wm-anchors-by-key wm)) anchor))
     (dolist (resolution (snapshot-cq-resolutions snapshot))
       (setf (gethash (cq-resolution-cq-code resolution) (wm-cq-resolutions wm)) resolution))
     (dolist (alignment (snapshot-alignments snapshot))
-      (push alignment (wm-alignments wm))
       (push alignment (gethash (alignment-left-qid alignment) (wm-alignments-by-entity wm)))
       (push alignment (gethash (alignment-right-qid alignment) (wm-alignments-by-entity wm)))
       (push alignment (gethash (pair-key (alignment-left-qid alignment) (alignment-right-qid alignment))
@@ -195,7 +191,6 @@
       (setf (gethash (derivation-id derivation) (wm-derivations wm)) derivation)
       (push derivation (gethash (derivation-lineage-id derivation) (wm-derivations-by-lineage wm)))
       (when (eq (derivation-status derivation) :active)
-        (push derivation (wm-active-derivations wm))
         (dolist (source (derivation-source-qids derivation))
           (push derivation (gethash source (wm-derivations-by-source wm))))))
     (when (snapshot-rules snapshot)
@@ -242,6 +237,10 @@
 
 (defun wm-justification (wm justification-id)
   (gethash justification-id (wm-justifications-by-id wm)))
+
+(defun wm-justifications-of (wm fact-id)
+  "List of justification records for FACT-ID in WM."
+  (gethash fact-id (wm-justifications-by-fact wm)))
 
 (defun wm-facts-about (wm subject &optional predicate)
   "Live facts with SUBJECT (and PREDICATE)."
@@ -297,18 +296,22 @@
       (if found
           value
           (setf (gethash type cache)
-                (let ((seen (make-hash-table :test 'equal))
-                      (queue (list type))
-                      (result '()))
+                (let* ((seen (make-hash-table :test 'equal))
+                       (head (list type))
+                       (tail head)
+                       (result '()))
                   (setf (gethash type seen) t)
-                  (loop while queue
-                        for current = (pop queue)
+                  (loop while head
+                        for current = (pop head)
                         do (push current result)
                            (alexandria:when-let ((card (wm-schema-card wm current)))
                              (dolist (parent (schema-card-parents card))
                                (unless (gethash parent seen)
                                  (setf (gethash parent seen) t)
-                                 (setf queue (nconc queue (list parent)))))))
+                                 (let ((cell (list parent)))
+                                   (if head
+                                       (setf (cdr tail) cell tail cell)
+                                       (setf head cell tail cell)))))))
                   (nreverse result)))))))
 
 (defun wm-expected-predicates (wm type)
@@ -353,7 +356,6 @@
 ;;; Layer 1 / Layer 2 accessors
 
 (defun wm-anchor (wm anchor-key) (gethash anchor-key (wm-anchors-by-key wm)))
-(defun wm-anchor-by-id (wm anchor-id) (gethash anchor-id (wm-anchors-by-id wm)))
 
 (defun wm-anchors-with-status (wm status)
   (sort (loop for anchor being the hash-values of (wm-anchors-by-key wm)

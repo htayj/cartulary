@@ -1,15 +1,6 @@
 'use strict';
 var d = Cart.dom, h = d.h, P = Cart.present;
 
-function conflictBlock(title, list) {
-  return h('div', {'class': 'card'}, h('h3', null, title + ' (' + list.length + ')'),
-    list.length ? list.map(function (c) {
-      return h('div', null, d.pill(c.family || 'conflict'), ' ',
-        (c.invariants || []).map(function (q, i) { return [i ? ' ⟷ ' : '', P(q, 'entity')]; }),
-        c.resolution ? ' → ' + c.resolution : '');
-    }) : h('span', {'class': 'mut'}, 'none'));
-}
-
 function clusterSelect(clusters, selected) {
   return d.select(clusters.map(function (c) { return c.id; }), selected, {'aria-label': 'Synthesis cluster'});
 }
@@ -48,8 +39,11 @@ Cart.registerView({
               skeleton ? h('div', null, h('strong', null, 'Derivation skeleton'), h('pre', null, d.pretty(skeleton)),
                 d.button('Copy JSON', function (ev) {
                   var b = ev.currentTarget;
-                  (navigator.clipboard ? navigator.clipboard.writeText(d.pretty(skeleton)) : Promise.reject()).then(
-                    function () { b.textContent = 'Copied'; }, function () { b.textContent = 'Copy unavailable'; });
+                  d.copyText(d.pretty(skeleton), {
+                    silent: true,
+                    onSuccess: function () { b.textContent = 'Copied'; },
+                    onFallback: function () { b.textContent = 'Copy unavailable'; }
+                  });
                 })) : null));
           });
           d.add(out, d.raw('Raw suggest_merge response', r));

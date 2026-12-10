@@ -222,6 +222,14 @@
        (progn (setf (hunchentoot:header-out :allow) (symbol-name ,method))
               (http-error-body 405 "Method not allowed"))))
 
+(defun match-cluster-subpath (path suffix)
+  "If PATH matches /api/clusters/<cluster><SUFFIX> with non-empty <cluster>, return <cluster>."
+  (let ((prefix "/api/clusters/"))
+    (when (and (> (length path) (+ (length prefix) (length suffix)))
+               (alexandria:starts-with-subseq prefix path)
+               (alexandria:ends-with-subseq suffix path))
+      (subseq path (length prefix) (- (length path) (length suffix))))))
+
 (defun route-request (path)
   (cond ((equal path "/")
          (if (member (hunchentoot:request-method*) '(:get :head))
@@ -240,21 +248,12 @@
          (with-method :post
            (stream-json-response
             (call-tool (subseq path (length "/api/tools/")) (read-json-body) (request-mode)))))
-        ((and (> (length path) (length "/api/clusters//export"))
-              (alexandria:starts-with-subseq "/api/clusters/" path)
-              (alexandria:ends-with-subseq "/export" path))
-         (with-method :get
-           (export-response (subseq path (length "/api/clusters/") (- (length path) (length "/export"))))))
-        ((and (> (length path) (length "/api/clusters//import"))
-              (alexandria:starts-with-subseq "/api/clusters/" path)
-              (alexandria:ends-with-subseq "/import" path))
-         (with-method :post
-           (import-response (subseq path (length "/api/clusters/") (- (length path) (length "/import"))))))
-        ((and (> (length path) (length "/api/clusters//version"))
-              (alexandria:starts-with-subseq "/api/clusters/" path)
-              (alexandria:ends-with-subseq "/version" path))
-         (with-method :get
-           (cluster-version-response (subseq path (length "/api/clusters/") (- (length path) (length "/version"))))))
+        ((match-cluster-subpath path "/export")
+         (with-method :get (export-response (match-cluster-subpath path "/export"))))
+        ((match-cluster-subpath path "/import")
+         (with-method :post (import-response (match-cluster-subpath path "/import"))))
+        ((match-cluster-subpath path "/version")
+         (with-method :get (cluster-version-response (match-cluster-subpath path "/version"))))
         ((equal path "/api/events/stream") (with-method :get (events-stream-response)))
         ((equal path "/api/review-feed") (with-method :get (review-feed)))
         ((equal path "/healthz") (with-method :get (json-string (json-object "status" "ok"))))

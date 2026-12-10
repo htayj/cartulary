@@ -33,8 +33,7 @@
 
 #+sbcl
 (fiveam:test lisp-packages-locked-after-load
-  (fiveam:is (sb-ext:package-locked-p :common-lisp))
-  (fiveam:is (sb-ext:package-locked-p :cl-user)))
+  (fiveam:is (sb-ext:package-locked-p :common-lisp)))
 
 ;;; Protocol lambda lists (ACTION_PLAN §2.1–2.3)
 

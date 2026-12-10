@@ -154,7 +154,8 @@
         ((absent-object-p ref)
          (cy "absent"))
         (t
-         (let ((val (object-literal-value ref)) (type (object-literal-datatype ref)))
+         (multiple-value-bind (kind val type) (classify-literal-object ref)
+           (declare (ignore kind))
            (literal (if (and (stringp val) (not (eq type :json))) val (json-string val))
                     (case type
                       (:json (cy "json"))
@@ -214,20 +215,12 @@
   (and (stringp name) (plusp (length name)) (pn-base-p (char name 0))
        (not (eql #\. (char name (1- (length name))))) (every #'blank-char-p name)))
 
-(defun snapshot->trig (snapshot stream
-                       &key (include-justifications t include-justifications-p)
-                            status encoding subgraph (hops 0) (closed t)
-                            since-revision dedup-anchors justifications)
+(defun snapshot->trig (snapshot stream &rest options &key &allow-other-keys)
   "Write main, provenance, workflow, then this cluster's restore metadata."
   (multiple-value-bind (prepared meta)
       (apply #'prepare-export-snapshot snapshot
-             :status status :encoding encoding
-             :subgraph subgraph :hops hops :closed closed
-             :since-revision since-revision
-             :dedup-anchors dedup-anchors :justifications justifications
              :default-status :all :default-encoding :utf8 :default-dedup-anchors :inline
-             (when include-justifications-p
-               (list :include-justifications include-justifications)))
+             options)
     (let* ((*rdf-escape-non-ascii* (eq (getf meta :encoding) :ascii-json-escape))
            (cluster (snapshot-cluster prepared)) (id (cluster-id cluster))
            (ns (cat (entity-iri id) "#"))
@@ -247,16 +240,6 @@
             (write-line "}" stream))))))
   snapshot)
 
-(defmethod write-snapshot ((format (eql :trig)) snapshot stream
-                           &key (include-justifications t include-justifications-p)
-                                status encoding subgraph (hops 0) (closed t)
-                                since-revision dedup-anchors justifications
-                                profile mode tms)
-  (declare (ignore profile mode tms))
+(defmethod write-snapshot ((format (eql :trig)) snapshot stream &rest options)
   (apply #'snapshot->trig snapshot stream
-         :status status :encoding encoding
-         :subgraph subgraph :hops hops :closed closed
-         :since-revision since-revision
-         :dedup-anchors dedup-anchors :justifications justifications
-         (when include-justifications-p
-           (list :include-justifications include-justifications))))
+         (alexandria:remove-from-plist options :profile :mode :tms)))

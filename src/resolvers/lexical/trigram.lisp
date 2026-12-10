@@ -49,7 +49,7 @@
     (let* ((ascii (ascii-text-p text))
            (folded (if ascii
                        (string-downcase text)
-                       (cartulary.core::nfkc-lowercase text)))
+                       (nfkc-lowercase text)))
            (normalized (remove-if-not #'alphanumericp folded)))
       (unless (zerop (length normalized))
         (make-lexical-term :text (copy-seq text) :kind kind

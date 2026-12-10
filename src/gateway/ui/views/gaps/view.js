@@ -458,7 +458,19 @@ Cart.registerView({
       var s = ++inspectSeq;
       d.replace(out, d.loading());
       var tool = ctx.api.tool;
-      var jobs = [tool('get_gaps', mode, {cluster: c.id}).then(function (r) { return ['gaps', r]; })];
+      var findingsJob = (m && m.findingsPromise)
+        ? m.findingsPromise.then(function (fs) {
+          if (m.findingsError) throw m.findingsError;
+          return ['findings', fs || m.findings || []];
+        })
+        : (ctx.store && typeof ctx.store.findings === 'function' && ctx.store.peek && ctx.store.peek(c.id))
+          ? ctx.store.findings(c.id).then(function (fs) {
+            var cur = ctx.store.peek(c.id);
+            if (cur && cur.findingsError) throw cur.findingsError;
+            return ['findings', fs || []];
+          })
+          : tool('get_gaps', mode, {cluster: c.id}).then(function (r) { return ['findings', (r && r.findings) || []]; });
+      var jobs = [findingsJob];
       if (!m && ctx.store && ctx.store.cluster) {
         jobs.push(ctx.store.cluster(c.id).then(function (mod) { m = mod; return ['model', mod]; }, function () { return ['model', null]; }));
       }
@@ -472,7 +484,10 @@ Cart.registerView({
         if (unmounted || s !== inspectSeq) return;
         var r = {};
         rs.forEach(function (p) { r[p[0]] = p[1]; });
-        var findings = r.gaps.findings || [];
+        var findings = r.findings || [];
+        var counts = {};
+        findings.forEach(function (f) { if (f && f.kind) counts[f.kind] = (counts[f.kind] || 0) + 1; });
+        r.gaps = {findings: findings, counts: counts};
         var scorecard = renderScorecard(m, findings);
         d.replace(out,
           scorecard,
@@ -480,7 +495,7 @@ Cart.registerView({
             r.gate ? h('div', null, 'Catalog gate: ', d.pill(r.gate.gate_status, r.gate.gate_status), ' ',
               Object.keys(r.gate.counters || {}).map(function (k) { return k + '=' + r.gate.counters[k]; }).join('  ')) : null,
             r.gateError ? h('div', {'class': 'mut'}, 'Catalog gate: ', r.gateError.message) : null,
-            h('div', {'class': 'mut'}, Object.keys(r.gaps.counts || {}).sort().map(function (k) { return k + ' ' + r.gaps.counts[k]; }).join(' · '))),
+            h('div', {'class': 'mut'}, Object.keys(counts).sort().map(function (k) { return k + ' ' + counts[k]; }).join(' · '))),
           findings.length ? Cart.render.findings(findings) : h('p', {'class': 'mut'}, 'No findings.'),
           r.frontier ? h('div', {'class': 'card'}, h('h3', null, 'Frontier stubs (' + r.frontier.total + ')'),
             d.more(r.frontier.stubs || [], 100, function (s) {

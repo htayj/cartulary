@@ -4,8 +4,6 @@ var d = Cart.dom, h = d.h, P = Cart.present, S = Cart.store, F = Cart.forms;
 var SUBS = [['entity', 'Entity Frame'], ['new', 'New Entity'], ['types', 'Types / Schema Cards']];
 var live = {instance: null, qid: {}, sub: null, type: null};
 
-function metaBadge(kind) { return h('span', {'class': 'meta meta-' + kind}, kind); }
-
 function phrase(p) {
   var t = Cart.prose && Cart.prose.PHRASES[p];
   return t ? t.replace(/:$/, '') : p.replace(/-/g, ' ');
@@ -348,7 +346,7 @@ Cart.registerView({
         if (ef.slotEls[p]) ef.slotEls[p].focusEditor();
       })) : null;
       d.replace(body, top,
-        h('div', {'class': 'fhead'}, h('strong', {'class': 'ftitle'}, P(ef.qid, 'entity')), ' ', metaBadge(e.meta_kind), e.type ? [' type ', P(e.type, 'type')] : null,
+        h('div', {'class': 'fhead'}, h('strong', {'class': 'ftitle'}, P(ef.qid, 'entity')), ' ', d.metaBadge(e.meta_kind), e.type ? [' type ', P(e.type, 'type')] : null,
           ' ', h('span', {'class': 'fglyph comp-' + comp.cls, title: comp.label}, comp.glyph + ' ' + comp.label), h('div', {'class': 'mut fqid'}, ef.qid),
           ctx.isEnabled('miller') ? d.button('Miller', function () { ctx.navigate('miller', ef.qid, 'entity'); }) : null, ' ',
           ctx.isEnabled('inspector') ? d.button('Inspect', function () { ctx.navigate('inspector', ef.qid, 'entity'); }) : null),
@@ -539,7 +537,7 @@ Cart.registerView({
         tree.map(function (t) {
           var n = F.slots.entitiesOfType(m, t.type).length;
           var row = h('div', {'class': 'ftype' + (t.type === tf.type && !tf.isNew ? ' active' : ''), role: 'option'},
-            P(t.type, 'type'), ' ', t.card ? metaBadge(t.card.meta_kind) : h('span', {'class': 'mut'}, '(no card)'),
+            P(t.type, 'type'), ' ', t.card ? d.metaBadge(t.card.meta_kind) : h('span', {'class': 'mut'}, '(no card)'),
             h('span', {'class': 'mut'}, ' ' + n + ' ent · ' + ((t.card && t.card.expected_predicates) || []).length + ' exp'));
           row.style.paddingLeft = (4 + t.depth * 14) + 'px';
           row.addEventListener('click', function (ev) { if (!(ev.target.closest && ev.target.closest('.pres'))) { loadType(t.type); renderTypes(); } });

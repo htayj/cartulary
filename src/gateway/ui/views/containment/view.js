@@ -459,7 +459,7 @@ function mountContainment(el, ctx) {
     strip.hidden = false;
     d.replace(strip,
       h('div', {'class': 'ct-shead'},
-        h('strong', null, P(selected, 'entity')), ' ', h('span', {'class': 'meta meta-' + n.kind}, n.e ? n.e.meta_kind || n.kind : n.kind),
+        h('strong', null, P(selected, 'entity')), ' ', d.metaBadge(n.kind, n.e ? n.e.meta_kind || n.kind : n.kind),
         h('span', {'class': 'ct-path mut'}, ancestors(n).map(function (a) { return [a.qid ? P(a.qid, 'entity') : a.label, ' › ']; }), n.label),
         n.children.length ? h('span', {'class': 'mut'}, ' · contains ' + countLeaves(n)) : null,
         h('span', {'class': 'ct-sacts'}, L.navButtons(ctx, selected, 'entity', ['compass', 'inspector', 'graph'])),

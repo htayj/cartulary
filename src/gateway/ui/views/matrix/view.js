@@ -12,28 +12,9 @@ var live = {instance: null};
 
 function typeCounts(m, opts) {
   opts = opts || {};
-  var counts = new Map();
-  var total = 0;
-  if (m && m.entities) {
-    m.entities.forEach(function (e) {
-      if (e.is_stub) return;
-      if (opts.meta && e.meta_kind !== opts.meta) return;
-      total++;
-      if (!e.type) return;
-      var seen = {};
-      var lineage = m.typeAncestors ? m.typeAncestors(e.type) : [e.type];
-      lineage.forEach(function (t) {
-        if (!t || seen[t]) return;
-        seen[t] = 1;
-        counts.set(t, (counts.get(t) || 0) + 1);
-      });
-    });
-  }
-  var types = Array.from(counts.keys()).sort(function (a, b) {
-    var da = counts.get(a), db = counts.get(b);
-    return (da - db) || (a < b ? -1 : a > b ? 1 : 0);
-  }).map(function (t) { return {type: t, count: counts.get(t)}; });
-  return {total: total, types: types};
+  return m && m.typeCounts
+    ? m.typeCounts({excludeStubs: true, meta: opts.meta, includeAncestors: true, includeZeroSchema: false, includeUntyped: false, sort: 'asc'})
+    : {total: 0, types: []};
 }
 
 function matchesSearch(m, e, query) {
@@ -141,18 +122,13 @@ function copyMermaid(diagram) {
   var preview = h('pre', {style: {maxHeight: '220px', maxWidth: '460px', overflow: 'auto', fontSize: '11px', margin: '4px 0 0', whiteSpace: 'pre'}},
     diagram.text.split('\n').slice(0, 14).join('\n') + (diagram.text.split('\n').length > 15 ? '\n  …' : ''));
   var summary = diagram.nodes + ' node(s), ' + diagram.edges + ' edge(s) as a Mermaid flowchart';
-  function fallback() {
-    var ta = h('textarea', {rows: 10, cols: 60, readonly: true, value: diagram.text, 'aria-label': 'Mermaid diagram'});
-    Cart.toast('Copy Mermaid', [h('p', {'class': 'mut'}, 'Clipboard unavailable; select and copy:'), ta], 'warn', true);
-    setTimeout(function () { ta.focus(); ta.select(); }, 0);
-  }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    return navigator.clipboard.writeText(diagram.text).then(function () {
-      Cart.toast('Mermaid copied', [h('p', null, summary), preview], 'ok');
-    }, fallback);
-  }
-  fallback();
-  return Promise.resolve();
+  return d.copyText(diagram.text, {
+    title: 'Mermaid copied',
+    body: [h('p', null, summary), preview],
+    fallbackTitle: 'Copy Mermaid',
+    ariaLabel: 'Mermaid diagram',
+    rows: 10
+  });
 }
 
 function layerDepth(m, qid, memo) {
@@ -162,7 +138,7 @@ function layerDepth(m, qid, memo) {
 }
 
 Cart.registerView({
-  id: 'matrix', label: 'Matrix', group: 'explore', order: 82, needs: ['jsonl'],
+  id: 'matrix', label: 'Matrix', group: 'explore', order: 83, needs: ['jsonl'],
   mount: function (el, ctx) {
     var m = ctx.model;
     var saved = d.storeJson('cart.matrix') || {};
@@ -371,21 +347,19 @@ Cart.registerView({
       if (!rows.length) return h('p', {'class': 'mut'}, 'No entities match.');
       var banner = null;
       if (guard.guarded) {
-        banner = h('div', {'class': 'xguard', role: 'status', 'aria-live': 'polite'},
-          h('span', null, 'Showing ' + guard.shown + ' of ' + guard.total + ' entities — filter by Type or click '),
-          d.button('Show all ' + guard.total, function () {
-            cShowAll = true;
-            limit = Math.max(PAGE, guard.total);
-            renderBody();
-          }, {'class': 'act xguard-btn'}));
+        banner = d.guardBanner({
+          'class': 'xguard', buttonClass: 'xguard-btn',
+          message: 'Showing ' + guard.shown + ' of ' + guard.total + ' entities — filter by Type or click ',
+          actionLabel: 'Show all ' + guard.total,
+          onAction: function () { cShowAll = true; limit = Math.max(PAGE, guard.total); renderBody(); }
+        });
       } else if (cShowAll && !res.hasFilter && rows.length > LARGE_MATRIX_THRESHOLD) {
-        banner = h('div', {'class': 'xguard', role: 'status', 'aria-live': 'polite'},
-          h('span', null, 'Showing all ' + rows.length + ' entities '),
-          d.button('Limit to ' + LARGE_MATRIX_CAP, function () {
-            cShowAll = false;
-            limit = PAGE;
-            renderBody();
-          }, {'class': 'act xguard-btn'}));
+        banner = d.guardBanner({
+          'class': 'xguard', buttonClass: 'xguard-btn',
+          message: 'Showing all ' + rows.length + ' entities ',
+          actionLabel: 'Limit to ' + LARGE_MATRIX_CAP,
+          onAction: function () { cShowAll = false; limit = PAGE; renderBody(); }
+        });
       }
       var shown = rows.slice(0, limit);
       var table = h('table', {'class': 'grid xmatrix'},
@@ -603,17 +577,26 @@ Cart.registerView({
       if (!data.ents.length) return h('p', {'class': 'mut'}, 'No entity-to-entity links among these entities.');
       var banner = null;
       if (data.guarded) {
-        banner = h('div', {'class': 'xguard', role: 'status', 'aria-live': 'polite'},
-          h('span', null, 'Showing ' + data.ents.length + ' of ' + data.total + ' linked entities (' + data.ents.length + ' columns) — filter by Type or click '),
-          d.button('Show all ' + data.total, function () { aShowAll = true; renderBody(); }, {'class': 'act xguard-btn'}));
+        banner = d.guardBanner({
+          'class': 'xguard', buttonClass: 'xguard-btn',
+          message: 'Showing ' + data.ents.length + ' of ' + data.total + ' linked entities (' + data.ents.length + ' columns) — filter by Type or click ',
+          actionLabel: 'Show all ' + data.total,
+          onAction: function () { aShowAll = true; renderBody(); }
+        });
       } else if (data.truncated) {
-        banner = h('div', {'class': 'xguard', role: 'status', 'aria-live': 'polite'},
-          h('span', null, 'Showing ' + data.ents.length + ' of ' + data.total + ' linked entities — click '),
-          d.button('Show all ' + data.total, function () { aShowAll = true; renderBody(); }, {'class': 'act xguard-btn'}));
+        banner = d.guardBanner({
+          'class': 'xguard', buttonClass: 'xguard-btn',
+          message: 'Showing ' + data.ents.length + ' of ' + data.total + ' linked entities — click ',
+          actionLabel: 'Show all ' + data.total,
+          onAction: function () { aShowAll = true; renderBody(); }
+        });
       } else if (aShowAll && data.total > ADJ_GUARD_CAP) {
-        banner = h('div', {'class': 'xguard', role: 'status', 'aria-live': 'polite'},
-          h('span', null, 'Showing all ' + data.total + ' linked entities '),
-          d.button('Cap to ' + ADJ_GUARD_CAP, function () { aShowAll = false; renderBody(); }, {'class': 'act xguard-btn'}));
+        banner = d.guardBanner({
+          'class': 'xguard', buttonClass: 'xguard-btn',
+          message: 'Showing all ' + data.total + ' linked entities ',
+          actionLabel: 'Cap to ' + ADJ_GUARD_CAP,
+          onAction: function () { aShowAll = false; renderBody(); }
+        });
       }
       var legend = h('div', {'class': 'xpal'}, data.preds.map(function (p) {
         return h('span', {'class': 'xkey'}, h('span', {'class': 'xsw pc' + hashIndex(data.preds, p)}, p.charAt(0).toUpperCase()), ' ', P(p, 'predicate'));
@@ -724,7 +707,7 @@ Cart.registerView({
       tsvRows.push(['predicate'].concat(qs.map(function (q) { return m.label(q); })));
       var meta = h('tr', {'class': 'xmeta'}, h('th', null, 'meta / type'), qs.map(function (q) {
         var e = m.entity(q);
-        return h('td', null, e ? [h('span', {'class': 'meta meta-' + (e.is_stub ? 'stub' : e.meta_kind)}, e.is_stub ? 'stub' : e.meta_kind), e.type ? [' ', P(e.type, 'type')] : null] : '?');
+        return h('td', null, e ? [d.metaBadge(e.is_stub ? 'stub' : e.meta_kind), e.type ? [' ', P(e.type, 'type')] : null] : '?');
       }));
       var body = [];
       rowsSpec.forEach(function (r) {

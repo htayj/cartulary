@@ -114,20 +114,31 @@
              "embedded UI assets are stale: recompile src/gateway/ui.lisp")
   (let ((paths (ui-asset-paths gw::*ui-assets*)))
     (dolist (path '("ui/core/00-dom.js" "ui/core/10-api.js" "ui/core/20-store.js" "ui/core/30-present.js"
-                    "ui/core/40-cmd.js" "ui/core/50-shell.js" "ui/core/base.css" "ui/core/theme-genera.css"
+                    "ui/core/40-dialogs.js" "ui/core/42-cmd.js" "ui/core/45-edit-queue.js"
+                    "ui/core/50-shell.js" "ui/core/60-palettes.js"
+                    "ui/core/base.css" "ui/core/theme-genera.css"
                     "ui/boot/99-boot.js"))
       (fiveam:is (member path paths :test #'string=) "bundle has ~A" path))
+    (fiveam:is (not (member "ui/core/40-cmd.js" paths :test #'string=)) "legacy core/40-cmd.js was split")
     (dolist (view '("clusters" "feed" "gaps" "synthesis-legacy" "diff"
                     "inspector" "cards" "wiki"
                     "graph" "hierarchy" "jtms" "rules"
                     "miller" "matrix" "frame" "alignment"
                     "compass" "containment" "query"))
       (fiveam:is (member (format nil "ui/views/~A/view.js" view) paths :test #'string=) "bundle has view ~A" view))
+    (dolist (split '("ui/views/graph/00-model.js"
+                     "ui/views/jtms/00-nogoods.js"
+                     "ui/views/query/00-engine.js"
+                     "ui/views/query/10-presets.js"
+                     "ui/views/query/20-codec-history.js"))
+      (fiveam:is (member split paths :test #'string=) "bundle has multi-file view module ~A" split))
     (dolist (view '("compass" "containment" "gaps" "query" "rules"))
       (fiveam:is (member (format nil "ui/views/~A/view.css" view) paths :test #'string=) "bundle has ~A styles" view))
     (dolist (lib '("ui/lib/layout/attrs.js" "ui/lib/layout/attrs.css"
+                   "ui/lib/layout/common.js" "ui/lib/layout/relprose.js"
                    "ui/lib/layout/force.js" "ui/lib/layout/layered.js" "ui/lib/layout/jtms-sim.js"
                    "ui/lib/layout/relations.js" "ui/lib/layout/relations.css"
+                   "ui/lib/query/clauses.js"
                    "ui/lib/forms/schema-slots.js" "ui/lib/forms/widgets.js" "ui/lib/forms/forms.css"))
       (fiveam:is (member lib paths :test #'string=) "bundle has lib ~A" lib)))
   (dolist (asset gw::*ui-assets*)
@@ -145,10 +156,34 @@
 (fiveam:test ui-bundle-order-and-wrapping
   (multiple-value-bind (css js) (gw::assemble-ui-bundle gw::*ui-assets*)
     (let ((dom (search "/* ui/core/00-dom.js */" js))
+          (dialogs (search "/* ui/core/40-dialogs.js */" js))
+          (cmd (search "/* ui/core/42-cmd.js */" js))
+          (queue (search "/* ui/core/45-edit-queue.js */" js))
           (shell (search "/* ui/core/50-shell.js */" js))
+          (palettes (search "/* ui/core/60-palettes.js */" js))
+          (clauses (search "/* ui/lib/query/clauses.js */" js))
+          (relprose (search "/* ui/lib/layout/relprose.js */" js))
+          (q-eng (search "/* ui/views/query/00-engine.js */" js))
+          (q-pre (search "/* ui/views/query/10-presets.js */" js))
+          (q-cod (search "/* ui/views/query/20-codec-history.js */" js))
+          (q-view (search "/* ui/views/query/view.js */" js))
+          (g-mod (search "/* ui/views/graph/00-model.js */" js))
+          (g-view (search "/* ui/views/graph/view.js */" js))
+          (j-ng (search "/* ui/views/jtms/00-nogoods.js */" js))
+          (j-view (search "/* ui/views/jtms/view.js */" js))
           (view (search "/* ui/views/" js))
           (boot (search "/* ui/boot/99-boot.js */" js)))
-      (fiveam:is (and dom shell view boot (< dom shell view boot)) "core, views, then boot"))
+      (fiveam:is (and dom dialogs cmd queue shell palettes view boot
+                      (< dom dialogs cmd queue shell palettes view boot))
+                 "core (including split dialogs/cmd/queue/palettes), views, then boot")
+      (fiveam:is (and clauses relprose (< palettes relprose view) (< palettes clauses view))
+                 "lib modules load after core and before views")
+      (fiveam:is (and q-eng q-pre q-cod q-view (< q-eng q-pre q-cod q-view))
+                 "query multi-file view loads in deterministic sorted order")
+      (fiveam:is (and g-mod g-view (< g-mod g-view))
+                 "graph 00-model.js loads before view.js")
+      (fiveam:is (and j-ng j-view (< j-ng j-view))
+                 "jtms 00-nogoods.js loads before view.js"))
     (fiveam:is (search (format nil "/* ui/core/00-dom.js */~%;(function(){~%") js) "each file runs in its own IIFE")
     (fiveam:is (< (search "/* ui/core/base.css */" css) (search "/* ui/core/theme-genera.css */" css)
                   (search "/* ui/views/" css)))
@@ -158,11 +193,18 @@
   (fiveam:is (eq :all (gw::ui-view-allowlist nil)))
   (fiveam:is (eq :all (gw::ui-view-allowlist " , ")))
   (fiveam:is (equal '("inspector" "cards") (gw::ui-view-allowlist " inspector , cards ")))
-  (let ((selected (gw::select-ui-assets gw::*ui-assets* '("inspector" "cards"))))
+  (let ((selected (gw::select-ui-assets gw::*ui-assets* '("inspector" "query"))))
     (fiveam:is (member "ui/core/50-shell.js" (ui-asset-paths selected) :test #'string=))
+    (fiveam:is (member "ui/core/60-palettes.js" (ui-asset-paths selected) :test #'string=))
+    (fiveam:is (member "ui/lib/layout/relprose.js" (ui-asset-paths selected) :test #'string=)
+               "relprose stays loaded when cards is excluded via CARTULARY_UI_VIEWS")
     (fiveam:is (member "ui/views/inspector/view.js" (ui-asset-paths selected) :test #'string=))
-    (fiveam:is (not (member "ui/views/wiki/view.js" (ui-asset-paths selected) :test #'string=)))
-    (fiveam:is (every (lambda (asset) (member (third asset) '(nil "inspector" "cards") :test #'equal)) selected)))
+    (fiveam:is (member "ui/views/query/00-engine.js" (ui-asset-paths selected) :test #'string=))
+    (fiveam:is (member "ui/views/query/view.js" (ui-asset-paths selected) :test #'string=))
+    (fiveam:is (not (member "ui/views/cards/view.js" (ui-asset-paths selected) :test #'string=)))
+    (fiveam:is (not (member "ui/views/graph/00-model.js" (ui-asset-paths selected) :test #'string=)))
+    (fiveam:is (not (member "ui/views/jtms/00-nogoods.js" (ui-asset-paths selected) :test #'string=)))
+    (fiveam:is (every (lambda (asset) (member (third asset) '(nil "inspector" "query") :test #'equal)) selected)))
   (let ((root (uiop:ensure-directory-pathname
                (merge-pathnames (format nil "cart-ui-~36R/" (random (expt 36 8))) (uiop:temporary-directory)))))
     (flet ((put (relative text)
@@ -174,13 +216,17 @@
            (progn
              (put "core/10-b.js" "var b = '◆';")
              (put "core/00-a.js" "var a = 1;")
+             (put "views/zeta/00-helper.js" "var zh = 1;")
              (put "views/zeta/view.js" "var z;")
              (put "views/alpha/view.css" "[data-view=\"alpha\"] p{margin:0}")
              (ensure-directories-exist (merge-pathnames "views/empty/" root))
              (let ((assets (gw::read-ui-assets root)))
-               (fiveam:is (equal '("ui/views/alpha/view.css" "ui/core/00-a.js" "ui/core/10-b.js" "ui/views/zeta/view.js")
+               (fiveam:is (equal '("ui/views/alpha/view.css" "ui/core/00-a.js" "ui/core/10-b.js"
+                                   "ui/views/zeta/00-helper.js" "ui/views/zeta/view.js")
                                  (ui-asset-paths assets))
-                          "missing lib/ and boot/ and view dirs without files are tolerated: ~S" (ui-asset-paths assets))
+                          "multi-file view dirs sort alphabetically and missing lib/ and boot/ are tolerated: ~S"
+                          (ui-asset-paths assets))
+               (fiveam:is (equal "zeta" (third (fourth assets))) "helper JS tagged with view directory name")
                (fiveam:is (equal "var b = '◆';" (fourth (third assets))))
                (fiveam:is (eq assets (gw::check-ui-assets assets))))
              (dolist (bad '("x.innerHTML = 1;" "document.write(1)" "eval(s)" "new Function('x')" "'</script>'"
@@ -476,8 +522,8 @@ globalThis.window = globalThis;
 globalThis.Cart = {registerView: () => {}};
 for (const f of [
   'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js',
-  'lib/layout/attrs.js', 'lib/layout/common.js', 'lib/layout/relations.js',
-  'views/containment/view.js', 'views/graph/view.js', 'views/compass/view.js'
+  'lib/layout/attrs.js', 'lib/layout/common.js', 'lib/layout/relations.js', 'lib/layout/relprose.js',
+  'views/containment/view.js', 'views/graph/00-model.js', 'views/graph/view.js', 'views/compass/view.js'
 ]) {
   vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
 }
@@ -730,7 +776,7 @@ globalThis.Cart = {
 for (const f of [
   'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js',
   'lib/forms/schema-slots.js', 'lib/layout/attrs.js', 'lib/layout/common.js',
-  'lib/layout/force.js', 'lib/layout/panzoom.js', 'lib/layout/relations.js',
+  'lib/layout/force.js', 'lib/layout/panzoom.js', 'lib/layout/relations.js', 'lib/layout/relprose.js',
   'views/inspector/view.js', 'views/cards/view.js', 'views/compass/view.js', 'views/gaps/view.js'
 ]) {
   vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
@@ -1075,8 +1121,9 @@ globalThis.Cart = {
 };
 for (const f of [
   'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js',
-  'lib/layout/attrs.js',
-  'views/query/view.js', 'views/inspector/view.js', 'views/cards/view.js'
+  'lib/layout/attrs.js', 'lib/layout/relations.js', 'lib/layout/relprose.js', 'lib/query/clauses.js',
+  'views/query/00-engine.js', 'views/query/10-presets.js', 'views/query/20-codec-history.js', 'views/query/view.js',
+  'views/inspector/view.js', 'views/cards/view.js'
 ]) {
   vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
 }
@@ -1447,9 +1494,13 @@ globalThis.requestAnimationFrame = () => {};
 globalThis.cancelAnimationFrame = () => {};
 
 for (const f of [
-  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js', 'core/40-cmd.js', 'core/50-shell.js',
-  'lib/layout/attrs.js', 'lib/layout/common.js', 'lib/layout/force.js', 'lib/layout/panzoom.js', 'lib/layout/relations.js',
-  'views/query/view.js', 'views/graph/view.js', 'views/inspector/view.js', 'views/cards/view.js', 'views/compass/view.js'
+  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js',
+  'core/40-dialogs.js', 'core/42-cmd.js', 'core/45-edit-queue.js', 'core/50-shell.js', 'core/60-palettes.js',
+  'lib/layout/attrs.js', 'lib/layout/common.js', 'lib/layout/force.js', 'lib/layout/panzoom.js',
+  'lib/layout/relations.js', 'lib/layout/relprose.js', 'lib/query/clauses.js',
+  'views/query/00-engine.js', 'views/query/10-presets.js', 'views/query/20-codec-history.js', 'views/query/view.js',
+  'views/graph/00-model.js', 'views/graph/view.js',
+  'views/inspector/view.js', 'views/cards/view.js', 'views/compass/view.js'
 ]) {
   vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
 }
@@ -1882,8 +1933,10 @@ globalThis.requestAnimationFrame = () => {};
 globalThis.cancelAnimationFrame = () => {};
 
 for (const f of [
-  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js', 'core/40-cmd.js', 'core/50-shell.js',
-  'lib/layout/attrs.js', 'lib/forms/schema-slots.js', 'lib/forms/widgets.js',
+  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js',
+  'core/40-dialogs.js', 'core/42-cmd.js', 'core/45-edit-queue.js', 'core/50-shell.js', 'core/60-palettes.js',
+  'lib/layout/attrs.js', 'lib/layout/relations.js', 'lib/layout/relprose.js',
+  'lib/forms/schema-slots.js', 'lib/forms/widgets.js',
   'views/matrix/view.js'
 ]) {
   vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
@@ -2576,10 +2629,12 @@ globalThis.fetch = function (url, init) {
 };
 
 for (const f of [
-  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js', 'core/40-cmd.js',
+  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js',
+  'core/40-dialogs.js', 'core/42-cmd.js', 'core/45-edit-queue.js',
   'lib/forms/schema-slots.js', 'lib/forms/widgets.js',
-  'lib/layout/common.js', 'lib/layout/force.js', 'lib/layout/layered.js', 'lib/layout/panzoom.js', 'lib/layout/jtms-sim.js',
-  'views/inspector/view.js', 'views/frame/view.js', 'views/jtms/view.js'
+  'lib/layout/common.js', 'lib/layout/relations.js', 'lib/layout/relprose.js',
+  'lib/layout/force.js', 'lib/layout/layered.js', 'lib/layout/panzoom.js', 'lib/layout/jtms-sim.js',
+  'views/inspector/view.js', 'views/frame/view.js', 'views/jtms/00-nogoods.js', 'views/jtms/view.js'
 ]) {
   vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
 }
@@ -3215,9 +3270,13 @@ globalThis.fetch = function (url, init) {
 };
 
 for (const f of [
-  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js', 'core/40-cmd.js', 'core/50-shell.js',
-  'lib/layout/attrs.js', 'lib/layout/common.js', 'lib/layout/force.js', 'lib/layout/layered.js', 'lib/layout/panzoom.js', 'lib/layout/jtms-sim.js',
-  'views/jtms/view.js', 'views/rules/view.js', 'views/query/view.js'
+  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js',
+  'core/40-dialogs.js', 'core/42-cmd.js', 'core/45-edit-queue.js', 'core/50-shell.js', 'core/60-palettes.js',
+  'lib/layout/attrs.js', 'lib/layout/common.js', 'lib/layout/force.js', 'lib/layout/layered.js',
+  'lib/layout/panzoom.js', 'lib/layout/jtms-sim.js', 'lib/query/clauses.js',
+  'views/jtms/00-nogoods.js', 'views/jtms/view.js',
+  'views/rules/view.js',
+  'views/query/00-engine.js', 'views/query/10-presets.js', 'views/query/20-codec-history.js', 'views/query/view.js'
 ]) {
   vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
 }
@@ -4034,11 +4093,14 @@ globalThis.fetch = function (url) {
 
 const load = rel => vm.runInThisContext(';(function(){' + fs.readFileSync(dir + rel, 'utf8') + '\\n})();', {filename: rel});
 for (const f of [
-  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js', 'core/40-cmd.js', 'core/50-shell.js',
+  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js',
+  'core/40-dialogs.js', 'core/42-cmd.js', 'core/45-edit-queue.js', 'core/50-shell.js', 'core/60-palettes.js',
   'lib/forms/schema-slots.js', 'lib/forms/widgets.js',
-  'lib/layout/common.js', 'lib/layout/export.js', 'lib/layout/force.js', 'lib/layout/panzoom.js', 'lib/layout/attrs.js', 'lib/layout/relations.js',
-  'lib/layout/layered.js', 'lib/layout/jtms-sim.js',
-  'views/cards/view.js', 'views/miller/view.js', 'views/query/view.js',
+  'lib/layout/common.js', 'lib/layout/export.js', 'lib/layout/force.js', 'lib/layout/panzoom.js',
+  'lib/layout/attrs.js', 'lib/layout/relations.js', 'lib/layout/relprose.js',
+  'lib/layout/layered.js', 'lib/layout/jtms-sim.js', 'lib/query/clauses.js',
+  'views/cards/view.js', 'views/miller/view.js',
+  'views/query/00-engine.js', 'views/query/10-presets.js', 'views/query/20-codec-history.js', 'views/query/view.js',
   'views/clusters/view.js', 'views/compass/view.js', 'views/wiki/view.js'
 ]) load(f);
 
@@ -4342,3 +4404,243 @@ const tick = () => new Promise(r => setTimeout(r, 15));
                    "Compass refresh updates datalist options")
         (fiveam:is-true (gethash "compassCancelledRaf" res) "Compass unmount cancels pending RAF")
         (fiveam:is-true (gethash "wikiFocusTimerCancelled" res) "Wiki unmount cancels deferred focus timer"))))
+
+;;; Phase 3 UI Deduplication, Multi-File Views, Monolith Splits & CSS Tokens
+
+(defparameter *ui-phase3-harness* "
+const fs = require('fs'), vm = require('vm');
+const [dir] = process.argv.slice(1);
+
+class FakeNode {
+  constructor() { this.childNodes = []; this.parentNode = null; }
+  get firstChild() { return this.childNodes[0] || null; }
+  appendChild(c) {
+    if (c.parentNode) c.parentNode.removeChild(c);
+    c.parentNode = this;
+    this.childNodes.push(c);
+    return c;
+  }
+  removeChild(c) {
+    const i = this.childNodes.indexOf(c);
+    if (i >= 0) this.childNodes.splice(i, 1);
+    c.parentNode = null;
+    return c;
+  }
+  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  get textContent() { return this.childNodes.map(c => c.textContent || '').join(''); }
+  set textContent(v) { this.childNodes = [new FakeText(String(v))]; }
+}
+class FakeText extends FakeNode {
+  constructor(s) { super(); this._t = String(s); }
+  get textContent() { return this._t; }
+  set textContent(v) { this._t = String(v); }
+}
+class FakeEl extends FakeNode {
+  constructor(tag) {
+    super();
+    this.tagName = String(tag).toUpperCase();
+    this.attrs = {}; this.dataset = {}; this.style = {}; this.listeners = {};
+    this.className = ''; this.value = ''; this.hidden = false; this.disabled = false;
+    this.classList = {
+      add: (...cs) => { const s = new Set(this.className.split(/\\s+/).filter(Boolean)); cs.forEach(c => s.add(c)); this.className = [...s].join(' '); },
+      remove: (...cs) => { const s = new Set(this.className.split(/\\s+/).filter(Boolean)); cs.forEach(c => s.delete(c)); this.className = [...s].join(' '); },
+      toggle: (c, f) => { const has = this.classList.contains(c); const on = f === undefined ? !has : !!f; if (on) this.classList.add(c); else this.classList.remove(c); return on; },
+      contains: (c) => this.className.split(/\\s+/).includes(c)
+    };
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this.className = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  removeEventListener(ev, fn) { const a = this.listeners[ev]; if (a) { const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); } }
+  focus() { globalThis.document.activeElement = this; }
+  select() {}
+  scrollIntoView() {}
+  querySelectorAll() { return []; }
+  querySelector() { return null; }
+  closest() { return null; }
+  getBoundingClientRect() { return {left: 0, top: 0, width: 600, height: 400, right: 600, bottom: 400}; }
+}
+const docEl = new FakeEl('html');
+const bodyEl = new FakeEl('body');
+globalThis.Node = FakeNode;
+globalThis.document = {
+  documentElement: docEl, body: bodyEl, activeElement: null,
+  createElement: t => new FakeEl(t),
+  createElementNS: (_ns, t) => new FakeEl(t),
+  createTextNode: s => new FakeText(s),
+  addEventListener: () => {}, removeEventListener: () => {},
+  querySelector: () => null, querySelectorAll: () => []
+};
+globalThis.window = globalThis;
+globalThis.localStorage = {getItem: () => null, setItem: () => {}};
+globalThis.location = {hash: '', origin: 'http://localhost:7070', pathname: '/ui', search: ''};
+globalThis.history = {pushState: () => {}, replaceState: () => {}};
+globalThis.requestAnimationFrame = () => 1;
+globalThis.cancelAnimationFrame = () => {};
+globalThis.addEventListener = () => {};
+globalThis.removeEventListener = () => {};
+globalThis.fetch = async () => ({ok: true, status: 200, text: async () => '{}', json: async () => ({})});
+
+const load = rel => vm.runInThisContext(';(function(){' + fs.readFileSync(dir + rel, 'utf8') + '\\n})();', {filename: rel});
+
+// 1. Load core + lib + inspector/wiki/matrix/gaps WITHOUT cards/view.js!
+for (const f of [
+  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js',
+  'core/40-dialogs.js', 'core/42-cmd.js', 'core/45-edit-queue.js', 'core/50-shell.js', 'core/60-palettes.js',
+  'lib/forms/schema-slots.js', 'lib/forms/widgets.js',
+  'lib/layout/common.js', 'lib/layout/export.js', 'lib/layout/force.js', 'lib/layout/panzoom.js',
+  'lib/layout/attrs.js', 'lib/layout/relations.js', 'lib/layout/relprose.js',
+  'lib/layout/layered.js', 'lib/layout/jtms-sim.js', 'lib/query/clauses.js',
+  'views/inspector/view.js', 'views/wiki/view.js', 'views/matrix/view.js', 'views/gaps/view.js',
+  'views/rules/view.js',
+  'views/query/00-engine.js', 'views/query/10-presets.js', 'views/query/20-codec-history.js', 'views/query/view.js',
+  'views/graph/00-model.js', 'views/graph/view.js',
+  'views/jtms/00-nogoods.js', 'views/jtms/view.js',
+  'views/clusters/view.js', 'views/feed/view.js', 'views/compass/view.js', 'views/containment/view.js',
+  'views/synthesis-legacy/view.js', 'views/diff/view.js', 'views/miller/view.js', 'views/hierarchy/view.js',
+  'views/frame/view.js', 'views/alignment/view.js'
+]) load(f);
+
+const relproseWithoutCards = !!(Cart.relprose && typeof Cart.relprose.prose === 'function');
+const deadViewsShimRemoved = !Cart.views;
+
+// Now load cards/view.js as well to check all 19 view orders
+load('views/cards/view.js');
+
+const views = Cart.shell.views().slice();
+const viewIds = views.map(v => v.id);
+const viewOrders = views.map(v => v.order);
+const uniqueOrders = new Set(viewOrders).size === viewOrders.length;
+
+// 2. Shared clauses parser
+const CParse = Cart.lib.query.clauses;
+const parsedBracket = CParse.parseClauseInput('[?x is-a concept]\\n[?x contains ?y]');
+const parsedPattern = CParse.parsePatternInput('[?e material iron] [?e ac ?a]');
+const parsedJson = CParse.parseClauseInput('[[\"?a\", \"uses\", \"?b\"]]');
+
+// 3. Shared Model.prototype helpers
+const snap = {
+  cluster: {id: 'c1', version: 1, imports: []},
+  records: {
+    'source-anchor': [
+      {id: 'a1', anchor_key: 'src/a.c:10', kind: 'symbol', locator: 'src/a.c:10'}
+    ],
+    entity: [
+      {qid: 'c1#alpha', slug: 'alpha', canonical_name: 'Alpha Widget', meta_kind: 'concept', type: 'widget'},
+      {qid: 'c1#beta', slug: 'beta', canonical_name: 'Beta Gadget', meta_kind: 'concept', type: 'gadget'},
+      {qid: 'c1#gamma', slug: 'gamma', canonical_name: 'Gamma Widget', meta_kind: 'concept', type: 'widget'},
+      {qid: 'c1#rel-owns', slug: 'alpha-owns-beta', canonical_name: 'owns', meta_kind: 'relation', type: 'relation'}
+    ],
+    fact: [
+      {id: 'f1', subject: 'c1#rel-owns', predicate: 'domain', status: 'active', object: {entity: 'c1#alpha'}},
+      {id: 'f1b', subject: 'c1#rel-owns', predicate: 'range', status: 'active', object: {entity: 'c1#beta'}},
+      {id: 'f1c', subject: 'c1#rel-owns', predicate: 'relation-kind', status: 'active', object: {literal: 'owns'}},
+      {id: 'f2', subject: 'c1#alpha', predicate: 'anchored-in', status: 'active', object: {literal: 'src/a.c:10'}}
+    ]
+  }
+};
+const m = new Cart.store.Model(snap, {id: 'c1', layer_kind: 'general'});
+const tc = m.typeCounts({sort: 'desc'});
+const ak = m.anchorKeysFor(['c1#alpha']);
+const resolvedSlug = m.resolveRef('alpha');
+const resolvedName = m.resolveRef('Beta Gadget');
+const resolvedQid = m.resolveRef('c1#gamma');
+
+// 4. gaps/view.js consumes store findings without duplicate get_gaps call
+let getGapsCalls = 0;
+(async () => {
+  const gapsView = views.find(v => v.id === 'gaps');
+  const findings = [{kind: 'stub-entity', entity: 'c1#alpha', severity: 'advisory', detail: 'stub'}];
+  m.findings = findings;
+  m.findingsPromise = Promise.resolve(findings);
+  const host = new FakeEl('div');
+  const ctx = {
+    cluster: {id: 'c1', layer_kind: 'general'},
+    model: m,
+    store: {
+      peek: () => m,
+      findings: async () => findings
+    },
+    api: {
+      tool: async (name) => {
+        if (name === 'get_gaps') getGapsCalls++;
+        return {findings: [], counts: {}};
+      }
+    },
+    present: Cart.present,
+    dom: Cart.dom,
+    shell: Cart.shell,
+    state: {}
+  };
+  gapsView.mount(host, ctx);
+  await new Promise(r => setTimeout(r, 15));
+
+  // 5. queue.subscribe returns unsubscribe function
+  let qCalls = 0;
+  const unsub = Cart.cmd.queue.subscribe(() => { qCalls++; });
+  Cart.cmd.queue.begin();
+  const callsBeforeUnsub = qCalls;
+  unsub();
+  Cart.cmd.queue.abort();
+  const callsAfterUnsub = qCalls;
+
+  // 6. Cart.relprose renders cleanly
+  const rp = Cart.relprose.prose(m, 'c1#alpha');
+
+  console.log(JSON.stringify({
+    relproseWithoutCards,
+    deadViewsShimRemoved,
+    viewIds,
+    uniqueOrders,
+    parsedBracketLen: Array.isArray(parsedBracket) ? parsedBracket.length : 0,
+    parsedPatternLen: parsedPattern.clauses && parsedPattern.clauses.length,
+    parsedJsonLen: Array.isArray(parsedJson) ? parsedJson.length : 0,
+    typeCountsTop: tc.types && tc.types[0] && [tc.types[0].type, tc.types[0].count],
+    anchorKeys: ak,
+    resolvedSlug,
+    resolvedName,
+    resolvedQid,
+    getGapsCalls,
+    unsubWorks: typeof unsub === 'function' && callsAfterUnsub === callsBeforeUnsub,
+    relproseRendered: !!(rp && rp.lines && rp.lines.length === 1 && rp.node && rp.node.textContent.includes('Owns') && rp.node.textContent.includes('c1#beta'))
+  }));
+  process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });
+")
+
+(fiveam:test ui-phase3-refactors-and-isolation
+  (let ((base (fourth (find "ui/core/base.css" gw::*ui-assets* :key #'first :test #'string=)))
+        (genera (fourth (find "ui/core/theme-genera.css" gw::*ui-assets* :key #'first :test #'string=))))
+    (dolist (tok '("--radius-pill:" "--radius-chip:" "--shadow-pop:" "--border-strong:"))
+      (fiveam:is (search tok base) "base.css defines ~A" tok)
+      (fiveam:is (search tok genera) "theme-genera.css defines ~A" tok))
+    (fiveam:is (not (search ".ragged" genera)) "dead .ragged rule removed from theme-genera.css")
+    (fiveam:is (not (search ".av-end .primary::after" genera)) "dead .av-end .primary::after removed"))
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; Phase 3 UI refactors not checked")
+      (let* ((root (namestring (ui-source-root)))
+             (res (parse-json (uiop:run-program (list "node" "-e" *ui-phase3-harness* root)
+                                                :output :string :error-output :string))))
+        (fiveam:is-true (gethash "relproseWithoutCards" res) "Cart.relprose available when cards/view.js excluded")
+        (fiveam:is-true (gethash "deadViewsShimRemoved" res) "dead Cart.views shim removed from lib/layout/common.js")
+        (fiveam:is-true (gethash "uniqueOrders" res) "all 19 views have distinct non-colliding order values")
+        (fiveam:is (equal '("clusters" "feed" "query" "compass" "gaps" "containment"
+                            "synthesis-legacy" "diff" "inspector" "rules" "cards"
+                            "graph" "miller" "wiki" "hierarchy" "matrix" "frame"
+                            "jtms" "alignment")
+                          (coerce (gethash "viewIds" res) 'list))
+                   "distinct view orders preserve exact existing tab order")
+        (fiveam:is (= 2 (gethash "parsedBracketLen" res)) "shared clauses.js parses multi-line bracket clauses")
+        (fiveam:is (= 2 (gethash "parsedPatternLen" res)) "shared clauses.js parses query pattern clauses")
+        (fiveam:is (= 1 (gethash "parsedJsonLen" res)) "shared clauses.js parses JSON clauses")
+        (fiveam:is (equal '("widget" 2) (coerce (gethash "typeCountsTop" res) 'list))
+                   "Model.prototype.typeCounts counts & sorts entity types")
+        (fiveam:is (equal '("src/a.c:10") (coerce (gethash "anchorKeys" res) 'list))
+                   "Model.prototype.anchorKeysFor extracts source anchors")
+        (fiveam:is (equal "c1#alpha" (gethash "resolvedSlug" res)))
+        (fiveam:is (equal "c1#beta" (gethash "resolvedName" res)))
+        (fiveam:is (equal "c1#gamma" (gethash "resolvedQid" res)))
+        (fiveam:is (= 0 (gethash "getGapsCalls" res))
+                   "gaps/view.js consumes store findings without duplicate get_gaps fetch")
+        (fiveam:is-true (gethash "unsubWorks" res) "edit-queue subscribe returns working unsubscribe function")
+        (fiveam:is-true (gethash "relproseRendered" res) "Cart.relprose renders relation prose cleanly"))))

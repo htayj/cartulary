@@ -1,8 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(apply-derivation recompute-synthesis-gate synthesis-gate-counts unaccounted-by-source-counts)))
-
 ;;; Layer 2 guards: a synthesis is only written through derivations, and only about entities
 ;;; its imported catalogs actually define.
 
@@ -115,10 +112,6 @@ derivation remains; a ready synthesis that regresses drops to :draft. → the cu
     (:subsumed (require-field by "by" operator))
     (:defer (require-field (and (stringp until) (plusp (length (string-trim " " until)))) "until" operator))
     (:drop (require-field reason "reason" operator))))
-
-(defun own-defined-entity (wm qid)
-  (let ((entity (gethash qid (wm-entities wm))))
-    (and entity (not (entity-stub-p entity)) entity)))
 
 (defun check-own-or-imported (cluster wm qid field &key extra)
   "QID names a defined entity of this synthesis (or one of EXTRA, created by this derivation) or of an import."
@@ -243,9 +236,7 @@ recomputed afterwards."
               (alexandria:when-let ((premise (derivation-jtms-fact-id superseded)))
                 (when (cartulary.jtms:node-known-p jtms premise)
                   (cartulary.jtms:retract-node jtms premise)
-                  (dolist (update (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id)))
-                                                 (cartulary.jtms:status-updates jtms :retracted-at now)))
-                    (apply #'changeset-update changeset :fact-status update))))
+                  (apply-jtms-retractions changeset wm jtms now :settle nil)))
               (changeset-update changeset :derivation-status :derivation-id (derivation-id superseded)
                                                              :status :superseded)))
           (let ((premise-id (derived-fact changeset synth-cluster-id (first sources) "derivation"

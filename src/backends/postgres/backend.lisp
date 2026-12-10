@@ -169,10 +169,7 @@ and explicit initargs override the connection settings."
                        (new-qid (arg :new-qid))
                        (new-slug (arg :new-slug))
                        (aliases-json (json-string (coerce (arg :aliases) 'vector))))
-                   (unless (and (string= (qid-cluster-id old-qid) cluster-id)
-                                (string= (qid-cluster-id new-qid) cluster-id)
-                                (string= new-qid (make-qid cluster-id new-slug)))
-                     (invalid "new_slug" "Rename must stay within cluster ~A." cluster-id))
+                   (check-entity-rename-bounds cluster-id old-qid new-qid new-slug)
                    (when (pg:query "SELECT 1 FROM entities WHERE cluster_id = $1 AND qid = $2"
                                    cluster-id new-qid :single)
                      (error 'duplicate-entity :field "new_slug" :existing-qid new-qid
@@ -349,8 +346,8 @@ and explicit initargs override the connection settings."
   (with-backend (backend)
     (pg:with-transaction ()
       (loop for (qid hash embedding) in rows do
-        (unless (typep embedding '(simple-array single-float (384)))
-          (invalid "embedding" "Expected 384 single-floats for ~A." qid))
+        (unless (typep embedding `(simple-array single-float (,+embedding-dimension+)))
+          (invalid "embedding" "Expected ~D single-floats for ~A." +embedding-dimension+ qid))
         (pg:execute "INSERT INTO entity_vectors (cluster_id, qid, model, text_hash, embedding)
                      VALUES ($1, $2, $3, $4, $5::vector)
                      ON CONFLICT (cluster_id, model, qid) DO UPDATE
@@ -362,8 +359,8 @@ and explicit initargs override the connection settings."
   (with-backend (backend)
     (let* ((rows (pg:query "SELECT qid, embedding::real[], text_hash FROM entity_vectors
                             WHERE cluster_id = $1 AND model = $2 ORDER BY qid" cluster-id model))
-           (matrix (make-array (* 384 (length rows)) :element-type 'single-float))
-           (qids (loop for (qid embedding) in rows for offset from 0 by 384
+           (matrix (make-array (* +embedding-dimension+ (length rows)) :element-type 'single-float))
+           (qids (loop for (qid embedding) in rows for offset from 0 by +embedding-dimension+
                        do (replace matrix embedding :start1 offset)
                        collect qid)))
       (values qids matrix (map 'simple-vector #'third rows)))))

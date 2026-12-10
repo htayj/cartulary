@@ -32,7 +32,7 @@
 [data-view="jtms"] .jreverse-lbl{cursor:pointer;user-select:none}
 [data-view="jtms"] .jstatus{font-family:var(--mono)}
 [data-view="jtms"] .jlegend{display:inline-flex;flex-wrap:wrap;gap:3px}
-[data-view="jtms"] .jpill{display:inline-block;padding:0 6px;border-radius:9px;border:1px solid var(--line);font-size:11px;white-space:nowrap}
+[data-view="jtms"] .jpill{display:inline-block;padding:0 6px;border-radius:var(--radius-chip);border:1px solid var(--line);font-size:11px;white-space:nowrap}
 [data-view="jtms"] .jpill.s-retracted{color:var(--bad);border-color:var(--bad);text-decoration:line-through}
 [data-view="jtms"] .jpill.s-cascaded{color:var(--warn);border-color:var(--warn)}
 [data-view="jtms"] .jpill.s-reactivated{color:var(--ok);border-color:var(--ok);background:var(--sel);font-weight:600}
@@ -106,37 +106,21 @@
 [data-view="jtms"] .jbanner-box.ok{border-left-color:var(--ok)}
 [data-view="jtms"] .jbanner-box.bad{border-left-color:var(--bad)}
 [data-view="jtms"] .jbanner-box.warn{border-left-color:var(--warn)}
-html[data-theme^=genera] [data-view="jtms"] .jside,html[data-theme^=genera] [data-view="jtms"] .jsvg,html[data-theme^=genera] [data-view="jtms"] .jwhatif,html[data-theme^=genera] [data-view="jtms"] .jbanner-box,html[data-theme^=genera] [data-view="jtms"] .jnogoods{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg)}
-html[data-theme^=genera] [data-view="jtms"] .jnogoods{border-left:4px solid var(--g-bad)}
-html[data-theme^=genera] [data-view="jtms"] .jbanner-box.ok{border-left:4px solid var(--g-ok)}
-html[data-theme^=genera] [data-view="jtms"] .jbanner-box.warn{border-left:4px solid var(--g-warn)}
-html[data-theme^=genera] [data-view="jtms"] .jbanner-box.bad{border-left:4px solid var(--g-bad);font-weight:bold}
+html[data-theme^=genera] [data-view="jtms"] .jnogoods{border-color:var(--g-fg);border-left-color:var(--g-bad)}
+html[data-theme^=genera] [data-view="jtms"] .jbanner-box.bad{font-weight:bold}
 html[data-theme^=genera] [data-view="jtms"] .jrow.current{background:var(--g-fg);color:var(--g-bg)}
 html[data-theme^=genera] [data-view="jtms"] .jrow.current .pres{color:var(--g-bg)}
-html[data-theme^=genera] [data-view="jtms"] .jpill{border-radius:0;color:var(--g-fg);border-color:var(--g-fg)}
 html[data-theme^=genera] [data-view="jtms"] .jpill.s-retracted,html[data-theme^=genera] [data-view="jtms"] .jpill.jculprit-pill{background:var(--g-bad);color:var(--g-bg);border-color:var(--g-bad)}
-html[data-theme^=genera] [data-view="jtms"] .jpill.s-cascaded{color:var(--g-warn);border-color:var(--g-warn)}
-html[data-theme^=genera] [data-view="jtms"] .jpill.s-reactivated{color:var(--g-ok);border-color:var(--g-ok);background:var(--g-tint)}
 html[data-theme^=genera] [data-view="jtms"] .jpill.s-survives,html[data-theme^=genera] [data-view="jtms"] .jpill.backup-key{color:var(--g-ok);border-color:var(--g-ok);border-bottom:3px solid var(--g-ok)}
-html[data-theme^=genera] [data-view="jtms"] .jrect,html[data-theme^=genera] [data-view="jtms"] .jf .jrect{fill:var(--g-bg);stroke:var(--g-fg)}
 html[data-theme^=genera] [data-view="jtms"] .jf.culprit .jrect{stroke:var(--g-bad);stroke-width:3}
-html[data-theme^=genera] [data-view="jtms"] .jj .jrect{fill:var(--g-tint)}
-html[data-theme^=genera] [data-view="jtms"] .jt1,html[data-theme^=genera] [data-view="jtms"] .jt2,html[data-theme^=genera] [data-view="jtms"] .jst{fill:var(--g-fg)}
-html[data-theme^=genera] [data-view="jtms"] .jf.s-retracted .jrect{fill:var(--g-bad);stroke:var(--g-bad)}
-html[data-theme^=genera] [data-view="jtms"] .jf.s-retracted .jt1,html[data-theme^=genera] [data-view="jtms"] .jf.s-retracted .jt2,html[data-theme^=genera] [data-view="jtms"] .jf.s-retracted .jst{fill:var(--g-bg)}
-html[data-theme^=genera] [data-view="jtms"] .jf.s-cascaded .jrect{fill:var(--g-bg);stroke:var(--g-warn);stroke-width:2.5;stroke-dasharray:6 3}
-html[data-theme^=genera] [data-view="jtms"] .jf.s-reactivated .jrect{fill:var(--g-tint);stroke:var(--g-ok);stroke-width:3}
+html[data-theme^=genera] [data-view="jtms"] .jt2{fill:var(--g-fg)}
+html[data-theme^=genera] [data-view="jtms"] .jf.s-retracted .jt2{fill:var(--g-bg)}
+html[data-theme^=genera] [data-view="jtms"] .jf.s-cascaded .jrect{fill:var(--g-bg)}
 html[data-theme^=genera] [data-view="jtms"] .jf.s-survives .jrect,html[data-theme^=genera] [data-view="jtms"] .jf.backup .jrect,html[data-theme^=genera] [data-view="jtms"] .jj.backup .jrect{stroke:var(--g-ok);stroke-width:3.5}
-html[data-theme^=genera] [data-view="jtms"] .jf.s-out .jrect{stroke:var(--g-mut)}
 html[data-theme^=genera] [data-view="jtms"] .jf:hover .jrect,html[data-theme^=genera] [data-view="jtms"] .jf:focus .jrect,html[data-theme^=genera] [data-view="jtms"] .jj:hover .jrect,html[data-theme^=genera] [data-view="jtms"] .jj:focus .jrect{stroke:var(--g-acc);stroke-width:3}
 html[data-theme^=genera] [data-view="jtms"] .je,html[data-theme^=genera] [data-view="jtms"] .je.support{stroke:var(--g-fg)}
 html[data-theme^=genera] [data-view="jtms"] .je.lost{stroke:var(--g-warn)}
 html[data-theme^=genera] [data-view="jtms"] .je.backup{stroke:var(--g-ok);stroke-width:3.5}
 html[data-theme^=genera] [data-view="jtms"] .je.je-neg{stroke:var(--g-bad);stroke-dasharray:6 3}
 html[data-theme^=genera] [data-view="jtms"] .je.je-neg.cleared{stroke:var(--g-ok)}
-html[data-theme^=genera] [data-view="jtms"] .jneg-circle{fill:var(--g-bg);stroke:var(--g-bad)}
-html[data-theme^=genera] [data-view="jtms"] .jneg-badge.blocking .jneg-circle{fill:var(--g-bad)}
-html[data-theme^=genera] [data-view="jtms"] .jneg-text{fill:var(--g-bad)}
-html[data-theme^=genera] [data-view="jtms"] .jneg-badge.blocking .jneg-text{fill:var(--g-bg)}
 html[data-theme^=genera] [data-view="jtms"] .arrowhead{fill:var(--g-fg)}
-html[data-theme^=genera] [data-view="jtms"] .arrowhead-neg{fill:var(--g-bad)}

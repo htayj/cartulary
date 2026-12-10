@@ -1,8 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(analyze-cluster-contradictions)))
-
 (defun make-finding* (kind cluster-id subjects &key (severity :blocking) detail)
   (make-instance 'finding :kind kind :cluster-id cluster-id :subjects subjects
                           :severity severity :detail detail))
@@ -199,12 +196,11 @@ relation and no schema card with a parent type."
 
 (defun fact-support-antecedents (wm jtms fact-id)
   "Return (values antecedent-ids rule-name) for FACT-ID's active support in JTMS or WM."
-  (let ((node (and jtms (cartulary.jtms::find-node jtms fact-id))))
-    (if (and node (cartulary.jtms::node-support node))
-        (let ((link (cartulary.jtms::node-support node)))
-          (values (mapcar #'cartulary.jtms::node-id (cartulary.jtms::link-antecedents link))
-                  (cartulary.jtms::link-rule-name link)))
-        (let ((just (find-if-not #'justification-disabled-p (gethash fact-id (wm-justifications-by-fact wm)))))
+  (multiple-value-bind (ants rule-name)
+      (when jtms (cartulary.jtms:node-support-info jtms fact-id))
+    (if (or ants rule-name (and jtms (cartulary.jtms:node-in-p jtms fact-id)))
+        (values ants rule-name)
+        (let ((just (find-if-not #'justification-disabled-p (wm-justifications-of wm fact-id))))
           (if just
               (values (justification-antecedents just) (justification-rule-name just))
               (values nil nil))))))
@@ -264,61 +260,52 @@ relation and no schema card with a parent type."
           (when predicate (setf (gethash "predicate" obj) predicate))
           obj)))))
 
+(defgeneric cluster-extra-contradictions (cluster wm jtms)
+  (:documentation "Return layer-specific LTMS contradiction nogood objects for CLUSTER (e.g. synthesis invariant conflicts).")
+  (:method ((cluster cluster) wm jtms)
+    (declare (ignore wm jtms))
+    '()))
+
 (defun analyze-cluster-contradictions (wm jtms)
   "Extract structured LTMS nogoods & culprit premise sets for single-valued contradictions,
-absence contradictions, and unresolved synthesis invariant conflicts in WM/JTMS."
-  (let ((results '()))
-    ;; 1. Single-valued and absence contradictions
-    (maphash
-     (lambda (key facts)
-       (when (rest facts)
-         (let* ((subject (car key))
-                (predicate (cdr key))
-                (absent (remove-if-not (lambda (f) (absent-object-p (fact-object f))) facts))
-                (positive (remove-if (lambda (f) (absent-object-p (fact-object f))) facts)))
-           (when (and absent positive)
-             (let ((all-ids (mapcar #'fact-id facts))
-                   (pairs (loop for a in absent
-                                append (loop for p in positive
-                                             collect (cons (fact-id a) (fact-id p))))))
-               (push (run-conflict-ltms wm jtms :absence-contradiction
-                                        (format nil "absence:~A:~A" subject predicate)
-                                        (list subject) predicate all-ids pairs)
-                     results)))
-           (when (and (wm-single-valued-p wm predicate) (rest positive))
-             (let ((distinct (remove-duplicates positive :key #'fact-object-key :test #'string=)))
-               (when (rest distinct)
-                 (let ((pos-ids (mapcar #'fact-id positive))
-                       (pairs (loop for (a . rest) on positive
-                                    append (loop for b in rest
-                                                 unless (string= (fact-object-key a) (fact-object-key b))
-                                                   collect (cons (fact-id a) (fact-id b))))))
-                   (push (run-conflict-ltms wm jtms :single-valued-contradiction
-                                            (format nil "single-valued:~A:~A" subject predicate)
-                                            (list subject) predicate pos-ids pairs)
-                         results))))))))
-     (wm-facts-by-subject-predicate wm))
-    ;; 2. Synthesis invariant conflicts (only on synthesis clusters)
-    (when (typep (wm-cluster wm) 'synthesis-cluster)
-      (let ((fn (find-symbol "INVARIANT-CONFLICTS" '#:cartulary.engine)))
-        (when (and fn (fboundp fn))
-          (dolist (conflict (funcall fn wm))
-            (destructuring-bind (family a b resolution) conflict
-              (declare (ignore family))
-              (unless resolution
-                (let* ((qa (funcall (find-symbol "EFFECTIVE-INVARIANT-QID" '#:cartulary.engine) a))
-                       (qb (funcall (find-symbol "EFFECTIVE-INVARIANT-QID" '#:cartulary.engine) b))
-                       (fa (invariant-establishing-fact-ids wm qa))
-                       (fb (invariant-establishing-fact-ids wm qb))
-                       (all-ids (remove-duplicates (append fa fb) :test #'string=))
-                       (pairs (loop for x in fa append (loop for y in fb collect (cons x y))))
-                       (subjects (sort (list qa qb) #'string<)))
-                  (when pairs
-                    (push (run-conflict-ltms wm jtms :invariant-conflict
-                                             (format nil "invariant-conflict:~A:~A" (first subjects) (second subjects))
-                                             subjects nil all-ids pairs)
-                          results)))))))))
-    (sort results #'string< :key (lambda (o) (gethash "mnemonic" o)))))
+absence contradictions, and layer-specific conflicts in WM/JTMS. Memoized per (WM, JTMS)."
+  (wm-memo wm (cons :cluster-contradictions jtms)
+           (lambda ()
+             (let ((results '()))
+               ;; 1. Single-valued and absence contradictions
+               (maphash
+                (lambda (key facts)
+                  (when (rest facts)
+                    (let* ((subject (car key))
+                           (predicate (cdr key))
+                           (absent (remove-if-not (lambda (f) (absent-object-p (fact-object f))) facts))
+                           (positive (remove-if (lambda (f) (absent-object-p (fact-object f))) facts)))
+                      (when (and absent positive)
+                        (let ((all-ids (mapcar #'fact-id facts))
+                              (pairs (loop for a in absent
+                                           append (loop for p in positive
+                                                        collect (cons (fact-id a) (fact-id p))))))
+                          (push (run-conflict-ltms wm jtms :absence-contradiction
+                                                   (format nil "absence:~A:~A" subject predicate)
+                                                   (list subject) predicate all-ids pairs)
+                                results)))
+                      (when (and (wm-single-valued-p wm predicate) (rest positive))
+                        (let ((distinct (remove-duplicates positive :key #'fact-object-key :test #'string=)))
+                          (when (rest distinct)
+                            (let ((pos-ids (mapcar #'fact-id positive))
+                                  (pairs (loop for (a . rest) on positive
+                                               append (loop for b in rest
+                                                            unless (string= (fact-object-key a) (fact-object-key b))
+                                                              collect (cons (fact-id a) (fact-id b))))))
+                              (push (run-conflict-ltms wm jtms :single-valued-contradiction
+                                                       (format nil "single-valued:~A:~A" subject predicate)
+                                                       (list subject) predicate pos-ids pairs)
+                                    results))))))))
+                (wm-facts-by-subject-predicate wm))
+               ;; 2. Layer-specific contradictions (e.g., synthesis invariant conflicts)
+               (dolist (extra (cluster-extra-contradictions (wm-cluster wm) wm jtms))
+                 (push extra results))
+               (sort results #'string< :key (lambda (o) (gethash "mnemonic" o)))))))
 
 (defun enrich-contradiction-findings (wm jtms findings)
   "Attach LTMS culprit_fact_ids and nogood_summary to contradiction finding details."

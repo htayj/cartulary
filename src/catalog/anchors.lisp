@@ -1,9 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(+forbidden-catalog-predicates+ check-catalog-anchors check-catalog-assertions require-source-catalog
-            seed-source-anchors mark-anchor-out-of-scope)))
-
 (alexandria:define-constant +forbidden-catalog-predicates+
     '("proposed-feature" "spike-plan" "ui-mockup" "milestone" "derives-from" "derived-from"
       "realizes" "tests-invariant")

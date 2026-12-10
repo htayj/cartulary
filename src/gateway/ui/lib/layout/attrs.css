@@ -8,7 +8,7 @@
 .attr-k{color:var(--mut);font-family:var(--mono);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;max-width:58%}
 .attr-v{font-family:var(--mono);font-size:12px;text-align:right;overflow-wrap:anywhere;min-width:0}
 .attr-bools{display:flex;flex-wrap:wrap;gap:4px}
-.attr-bool{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:10px;border:1px solid var(--line);font:11px var(--mono);background:var(--bg)}
+.attr-bool{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:var(--radius-pill);border:1px solid var(--line);font:11px var(--mono);background:var(--bg)}
 .attr-bool.is-true{border-color:var(--ok);color:var(--fg)}
 .attr-bool.is-true .attr-bmark{color:var(--ok);font-weight:700}
 .attr-bool.is-false{opacity:.7;color:var(--mut)}
@@ -18,18 +18,13 @@
 .attr-tags-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px;padding:3px 7px;border:1px solid var(--line);border-radius:var(--radius);background:var(--bg);font-size:12px}
 .attr-tags-row .attr-k{max-width:none}
 .attr-tag-list{display:inline-flex;flex-wrap:wrap;gap:3px 4px;align-items:center}
-.attr-chip-wrap{display:inline-flex;align-items:center;padding:0 6px;border-radius:9px;border:1px solid var(--line);background:var(--card);font:11px/1.55 var(--mono)}
+.attr-chip-wrap{display:inline-flex;align-items:center;padding:0 6px;border-radius:var(--radius-chip);border:1px solid var(--line);background:var(--card);font:11px/1.55 var(--mono)}
 .attr-more{background:none;border:0;color:var(--acc);cursor:pointer;font:11px var(--mono);padding:0 3px}
 .attr-prose{display:flex;flex-direction:column;gap:3px}
 .attr-prose-row{font-size:13px;line-height:1.45;padding:3px 7px;border-left:2px solid var(--line);background:var(--bg)}
-.attr-absent{display:inline-flex;align-items:center;padding:0 6px;border-radius:9px;border:1px dashed var(--line);background:var(--code);color:var(--mut);font:italic 11px/1.55 var(--mono);white-space:nowrap;flex-shrink:0}
+.attr-absent{display:inline-flex;align-items:center;padding:0 6px;border-radius:var(--radius-chip);border:1px dashed var(--line);background:var(--code);color:var(--mut);font:italic 11px/1.55 var(--mono);white-space:nowrap;flex-shrink:0}
 .attr-cell.is-absent{border-style:dashed;opacity:.85}
 .attr-cell.is-absent .attr-k{flex-shrink:1;min-width:0;max-width:none}
 .attr-cell.is-absent .attr-v{flex-shrink:0}
-html[data-theme^=genera] .attr-cell,html[data-theme^=genera] .attr-tags-row,html[data-theme^=genera] .attr-prose-row{border-color:var(--g-fg);border-radius:0;background:var(--g-bg)}
-html[data-theme^=genera] .attr-bool,html[data-theme^=genera] .attr-chip-wrap{border-color:var(--g-fg);border-radius:0;background:var(--g-bg);color:var(--g-fg)}
-html[data-theme^=genera] .attr-bool.is-true{border-color:var(--g-ok)}
-html[data-theme^=genera] .attr-bool.is-true .attr-bmark{color:var(--g-ok)}
 html[data-theme^=genera] .attr-bool.is-false{border-style:dashed;opacity:.75}
-html[data-theme^=genera] .attr-absent{border:1px dashed var(--g-mut);border-radius:0;background:var(--g-tint);color:var(--g-mut)}
-html[data-theme^=genera] .attr-cell.is-absent{border-style:dashed;border-color:var(--g-mut)}
+html[data-theme^=genera] .attr-absent,html[data-theme^=genera] .attr-cell.is-absent{border-color:var(--g-mut)}

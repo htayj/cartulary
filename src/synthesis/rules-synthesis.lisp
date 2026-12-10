@@ -1,13 +1,5 @@
 (in-package #:cartulary.engine)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (export '(*homonym-head-terms* +inheriting-operators+ +disposition-operators+ +promotion-alignment-rels+
-            +synthesis-gate-finding-kinds+ +weight-inversion-margin+
-            source-catalog-imports accounting-derivations inherited-source-qids accounted-source-qids
-            unaccounted-source-entities
-            effective-invariants invariant-conflicts stale-derivations-to-review
-            high-weight-candidates-to-promote deriving-derivations dangling-disposition-targets)))
-
 ;;; Layer 2 rule pack. Every rule reads the synthesis cluster's wm-index and the indexes of
 ;;; its imported source catalogs; nothing here is persisted.
 
@@ -145,9 +137,9 @@ and relations under an inheriting operator, and invariants it drops explicitly."
   (origin "" :type string)
   (targets '() :type list))
 
-(defun live-own-entity-p (wm qid)
+(defun own-defined-entity (wm qid)
   (let ((entity (gethash qid (wm-entities wm))))
-    (and entity (not (entity-stub-p entity)))))
+    (and entity (not (entity-stub-p entity)) entity)))
 
 (defun effective-invariants (wm)
   "Invariants in force on the synthesis targets: imported ones inherited through live
@@ -169,9 +161,10 @@ inherits-invariant facts, and the synthesis cluster's own invariants that apply 
                      (when info
                        (note qid (invariant-info-family info) (fact-subject fact)))))
                  (dolist (fact (wm-facts-with-predicate wm "applies-to"))
-                   (let ((subject (fact-subject fact)))
-                     (when (and (live-own-entity-p wm subject)
-                                (eq :invariant (entity-meta-kind (gethash subject (wm-entities wm))))
+                   (let* ((subject (fact-subject fact))
+                          (ent (own-defined-entity wm subject)))
+                     (when (and ent
+                                (eq :invariant (entity-meta-kind ent))
                                 (object-qid (fact-object fact)))
                        (note subject (vocab-or-nil 'invariant-family (wm-first-value wm subject "invariant-family"))
                              (object-qid (fact-object fact)))))))
@@ -238,6 +231,21 @@ within dispatch-order and within lifetime-decoupling."
                                                                    :test #'string=)
                                                                   #'string<)
                                                             'vector)))))
+
+(defmethod cluster-extra-contradictions ((cluster synthesis-cluster) wm jtms)
+  (loop for (nil a b resolution) in (invariant-conflicts wm)
+        unless resolution
+          append (let* ((qa (effective-invariant-qid a))
+                        (qb (effective-invariant-qid b))
+                        (fa (invariant-establishing-fact-ids wm qa))
+                        (fb (invariant-establishing-fact-ids wm qb))
+                        (all-ids (remove-duplicates (append fa fb) :test #'string=))
+                        (pairs (loop for x in fa append (loop for y in fb collect (cons x y))))
+                        (subjects (sort (list qa qb) #'string<)))
+                   (when pairs
+                     (list (run-conflict-ltms wm jtms :invariant-conflict
+                                              (format nil "invariant-conflict:~A:~A" (first subjects) (second subjects))
+                                              subjects nil all-ids pairs))))))
 
 ;;; Preference weights: stale derivations, inversions and promotions
 

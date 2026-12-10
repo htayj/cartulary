@@ -219,13 +219,7 @@ function diff(m, cluster, qid, draft) {
 }
 
 function anchorKeysFor(m, subjects) {
-  var keys = [];
-  if (!m) return keys;
-  subjects.forEach(function (q) {
-    if (!m.entities.has(q)) return;
-    m.anchorsOfEntity(q).forEach(function (a) { if (!a.missing && keys.indexOf(a.anchor_key) < 0) keys.push(a.anchor_key); });
-  });
-  return keys;
+  return m ? m.anchorKeysFor(subjects, {ownOnly: true}) : [];
 }
 
 function supertypeChain(m, qid) {
@@ -277,18 +271,7 @@ function entitiesOfType(m, type) {
 }
 
 function resolveRef(m, text) {
-  var t = String(text || '').trim();
-  if (!t || !m) return t;
-  if (m.entity(t)) return t;
-  if (t.indexOf('#') > 0) return t;
-  if (m.entities.has(m.id + '#' + t)) return m.id + '#' + t;
-  var lower = t.toLowerCase();
-  var hit = null;
-  m.entities.forEach(function (e) {
-    if (hit) return;
-    if ((e.canonical_name || '').toLowerCase() === lower || (e.aliases || []).some(function (a) { return String(a).toLowerCase() === lower; })) hit = e.qid;
-  });
-  return hit || t;
+  return m ? m.resolveRef(text, {allowUnknownQid: true, fallbackRaw: true}) : String(text || '').trim();
 }
 
 function parseValue(m, kind, text, datatype) {
