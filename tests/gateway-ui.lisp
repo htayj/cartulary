@@ -119,11 +119,11 @@
       (fiveam:is (member path paths :test #'string=) "bundle has ~A" path))
     (dolist (view '("clusters" "feed" "gaps" "synthesis-legacy" "diff"
                     "inspector" "cards" "wiki"
-                    "graph" "hierarchy" "jtms"
+                    "graph" "hierarchy" "jtms" "rules"
                     "miller" "matrix" "frame" "alignment"
                     "compass" "containment" "query"))
       (fiveam:is (member (format nil "ui/views/~A/view.js" view) paths :test #'string=) "bundle has view ~A" view))
-    (dolist (view '("compass" "containment" "gaps" "query"))
+    (dolist (view '("compass" "containment" "gaps" "query" "rules"))
       (fiveam:is (member (format nil "ui/views/~A/view.css" view) paths :test #'string=) "bundle has ~A styles" view))
     (dolist (lib '("ui/lib/layout/attrs.js" "ui/lib/layout/attrs.css"
                    "ui/lib/layout/force.js" "ui/lib/layout/layered.js" "ui/lib/layout/jtms-sim.js"
@@ -3021,3 +3021,775 @@ for (const f of [
           (fiveam:is (equal "j-enabled" (gethash "jid" (first ucalls))))
           (fiveam:is (equal "bad source citation" (gethash "reason" (first ucalls))))
           (fiveam:is (= 3 (gethash "expected_version" (gethash "opts" (first ucalls)))))))))
+
+;;; Wave B UI + Wave C1 Statice Browser Ergonomics tests
+
+(defparameter *ui-waveb-wavec1-harness* "
+const fs = require('fs'), vm = require('vm');
+const [dir] = process.argv.slice(1);
+
+class FakeNode {
+  constructor() { this.childNodes = []; this.parentNode = null; }
+  get firstChild() { return this.childNodes[0] || null; }
+  appendChild(c) {
+    if (c.parentNode) c.parentNode.removeChild(c);
+    c.parentNode = this;
+    this.childNodes.push(c);
+    return c;
+  }
+  removeChild(c) {
+    const i = this.childNodes.indexOf(c);
+    if (i >= 0) { this.childNodes.splice(i, 1); c.parentNode = null; }
+    return c;
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+    return false;
+  }
+  get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
+}
+class FakeText extends FakeNode {
+  constructor(s) { super(); this._t = String(s); }
+  get textContent() { return this._t; }
+}
+class FakeEl extends FakeNode {
+  constructor(tag) {
+    super();
+    this.tagName = String(tag).toUpperCase();
+    this.attrs = {};
+    this.style = {};
+    this.dataset = {};
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.open = false;
+    this.type = '';
+    this.name = '';
+    this._listeners = {};
+    this.offsetWidth = 320;
+    this.offsetHeight = 180;
+    this.classList = {
+      add: (...cs) => { const set = new Set((this.attrs['class'] || '').split(/\\s+/).filter(Boolean)); cs.forEach(c => set.add(c)); this.attrs['class'] = Array.from(set).join(' '); },
+      remove: (...cs) => { const set = new Set((this.attrs['class'] || '').split(/\\s+/).filter(Boolean)); cs.forEach(c => set.delete(c)); this.attrs['class'] = Array.from(set).join(' '); },
+      toggle: (c, on) => { const has = this.classList.contains(c); const next = on === undefined ? !has : !!on; if (next) this.classList.add(c); else this.classList.remove(c); return next; },
+      contains: c => (this.attrs['class'] || '').split(/\\s+/).includes(c)
+    };
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === 'type') this.type = String(v);
+    if (k === 'name') this.name = String(v);
+    if (k === 'value') this.value = String(v);
+  }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+  removeEventListener(ev, fn) { this._listeners[ev] = (this._listeners[ev] || []).filter(f => f !== fn); }
+  fire(ev, detail) {
+    const e = Object.assign({target: this, currentTarget: this, preventDefault: () => {}, stopPropagation: () => {}}, detail || {});
+    (this._listeners[ev] || []).slice().forEach(fn => fn(e));
+    return e;
+  }
+  click(detail) {
+    if (this.tagName === 'A' && this.attrs.href) globalThis.__downloadedUrls.push(this.attrs.href);
+    this.fire('click', detail);
+    if (this.type === 'submit' && this.parentNode) {
+      let cur = this.parentNode;
+      while (cur && cur.tagName !== 'FORM') cur = cur.parentNode;
+      if (cur) cur.fire('submit');
+    }
+  }
+  focus() { globalThis.document.activeElement = this; }
+  select() {}
+  scrollIntoView() {}
+  getBoundingClientRect() { return {width: 800, height: 600, left: 40, top: 80, right: 840, bottom: 100}; }
+  closest(sel) {
+    let cur = this;
+    while (cur && cur.tagName) {
+      if (sel.startsWith('.') && cur.classList.contains(sel.slice(1))) return cur;
+      if (sel.startsWith('[') && sel.endsWith(']')) {
+        const attr = sel.slice(1, -1);
+        if (cur.getAttribute && cur.getAttribute(attr) !== null) return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  get className() { return this.attrs['class'] || ''; }
+  set className(v) { this.attrs['class'] = String(v); }
+  walk(fn) { fn(this); this.childNodes.forEach(c => { if (c.walk) c.walk(fn); }); }
+  findAll(pred) { const out = []; this.walk(el => { if (pred(el)) out.push(el); }); return out; }
+  matchesSimple(sel) {
+    const parts = sel.split('.');
+    const tag = parts[0];
+    const classes = parts.slice(1);
+    if (tag && tag.startsWith('#')) { if (this.attrs.id !== tag.slice(1)) return false; }
+    else if (tag && this.tagName !== tag.toUpperCase()) return false;
+    return classes.every(c => this.classList.contains(c));
+  }
+  querySelectorAll(sel) {
+    if (sel.includes(',')) {
+      const parts = sel.split(',').map(s => s.trim());
+      const seen = new Set(), out = [];
+      parts.forEach(p => this.querySelectorAll(p).forEach(el => { if (!seen.has(el)) { seen.add(el); out.push(el); } }));
+      return out;
+    }
+    const chain = sel.trim().split(/\\s+/);
+    let roots = [this];
+    for (let i = 0; i < chain.length; i++) {
+      const token = chain[i];
+      const next = [];
+      const seen = new Set();
+      roots.forEach(r => r.findAll(el => el !== r && el.matchesSimple(token)).forEach(el => { if (!seen.has(el)) { seen.add(el); next.push(el); } }));
+      if (i === 0 && this.matchesSimple(token) && !seen.has(this)) next.unshift(this);
+      roots = next;
+    }
+    return roots;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const docListeners = {};
+const lsMap = new Map([['cart.agent', 'human:tester'], ['cart.theme', 'neutral']]);
+globalThis.__downloadedUrls = [];
+globalThis.Node = FakeNode;
+globalThis.localStorage = {
+  getItem: k => lsMap.has(k) ? lsMap.get(k) : null,
+  setItem: (k, v) => lsMap.set(k, String(v)),
+  removeItem: k => lsMap.delete(k)
+};
+const bodyEl = new FakeEl('body');
+const docEl = new FakeEl('html');
+docEl.appendChild(bodyEl);
+globalThis.document = {
+  documentElement: docEl,
+  body: bodyEl,
+  activeElement: bodyEl,
+  createElement: tag => new FakeEl(tag),
+  createElementNS: (_ns, tag) => new FakeEl(tag),
+  createTextNode: s => new FakeText(s),
+  getElementById: id => docEl.findAll(el => el.attrs && el.attrs.id === id)[0] || null,
+  querySelector: sel => docEl.querySelector(sel),
+  querySelectorAll: sel => docEl.querySelectorAll(sel),
+  contains: node => docEl.contains(node),
+  addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+  removeEventListener: (ev, fn) => { docListeners[ev] = (docListeners[ev] || []).filter(f => f !== fn); },
+  fire: (ev, detail) => {
+    const e = Object.assign({target: globalThis.document.activeElement || bodyEl, preventDefault: () => {}, stopPropagation: () => {}}, detail || {});
+    (docListeners[ev] || []).slice().forEach(fn => fn(e));
+    return e;
+  }
+};
+globalThis.window = globalThis;
+globalThis.innerWidth = 1280;
+globalThis.innerHeight = 800;
+globalThis.location = {hash: '', search: '', pathname: '/ui', origin: 'http://localhost'};
+globalThis.history = {pushState: (_s, _t, h) => { globalThis.location.hash = h; }, replaceState: (_s, _t, h) => { globalThis.location.hash = h; }};
+globalThis.addEventListener = () => {};
+globalThis.removeEventListener = () => {};
+globalThis.requestAnimationFrame = fn => setTimeout(() => fn(Date.now()), 0);
+globalThis.cancelAnimationFrame = id => clearTimeout(id);
+
+let fetchLog = [];
+let mockVersion = 3;
+let mockExportJsonl = '';
+let mockQueryResponse = {bindings: [], total: 0, variables: []};
+let mockRulesResponse = null;
+
+globalThis.fetch = function (url, init) {
+  const body = init && init.body ? JSON.parse(init.body) : null;
+  fetchLog.push({url, method: (init && init.method) || 'GET', body});
+  const ok = obj => Promise.resolve({ok: true, status: 200, text: () => Promise.resolve(typeof obj === 'string' ? obj : JSON.stringify(obj))});
+  if (url.includes('/api/tools/list_clusters')) return ok({clusters: [{id: 'nh', layer_kind: 'general', gate_status: 'draft', version: mockVersion, imports: []}]});
+  if (url.includes('/api/tools/get_gaps')) return ok({findings: [], counts: {}});
+  if (url.includes('/export?format=jsonl')) return ok(mockExportJsonl);
+  if (url.includes('/api/tools/mutate')) return ok({retracted: [], cascaded: [], fact_ids: ['f-new'], created_entities: [], updated_entities: [], cluster_version: mockVersion + 1, missing_expected_facets: [], frontier_stubs: [], active_contradictions: [], possible_duplicates: []});
+  if (url.includes('/api/tools/query')) return ok(mockQueryResponse);
+  if (url.includes('/api/tools/list_rules')) return ok({rules: mockRulesResponse || [], total: (mockRulesResponse || []).length});
+  if (url.includes('/api/tools/define_rule')) return ok({rule: Object.assign({cluster: body.cluster, name: body.name, direction: body.direction, importance: body.importance, body: body.body, head: body.head, enabled: body.enabled, description: body.description || null}, {}), cluster_version: mockVersion + 1, derived_fact_count: 2});
+  if (url.includes('/api/tools/undefine_rule')) return ok({deleted: body.name, cluster_version: mockVersion + 1});
+  if (url.includes('/api/tools/explain')) return ok({fact: null, tree: {}, nogoods: []});
+  return ok({});
+};
+
+for (const f of [
+  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js', 'core/40-cmd.js', 'core/50-shell.js',
+  'lib/layout/attrs.js', 'lib/layout/common.js', 'lib/layout/force.js', 'lib/layout/layered.js', 'lib/layout/panzoom.js', 'lib/layout/jtms-sim.js',
+  'views/jtms/view.js', 'views/rules/view.js', 'views/query/view.js'
+]) {
+  vm.runInThisContext(';(function(){' + fs.readFileSync(dir + f, 'utf8') + '\\n})();', {filename: f});
+}
+
+(async () => {
+  const registeredViews = {};
+  Cart.shell.views().forEach(v => { registeredViews[v.id] = v; });
+
+  // =========================================================================
+  // 1. Wave B JTMS: OUT-list non-monotonic re-activation, 3-valued UNKNOWN,
+  //    OUT-antecedent ¬ badges, nogood culprit Retract, & Reverse arrows (Joshua)
+  // =========================================================================
+  const jtmsSnap = {
+    cluster: {id: 'nh', version: 3, imports: []},
+    records: {
+      entity: [
+        {qid: 'nh#tweety', slug: 'tweety', canonical_name: 'Tweety', meta_kind: 'concept', type: 'animal', is_stub: false},
+        {qid: 'nh#paradox', slug: 'paradox', canonical_name: 'Paradox', meta_kind: 'concept', type: 'animal', is_stub: false}
+      ],
+      fact: [
+        {id: 'f-bird', subject: 'nh#tweety', predicate: 'is-bird', status: 'active', source_ref: 'doc:birds', object: {literal: true}},
+        {id: 'f-penguin', subject: 'nh#tweety', predicate: 'is-penguin', status: 'active', source_ref: 'doc:birds', object: {literal: true}},
+        {id: 'f-flies', subject: 'nh#tweety', predicate: 'can-fly', status: 'active', source_ref: 'rule:default-fly', object: {literal: true}},
+        {id: 'f-odd', subject: 'nh#paradox', predicate: 'self-neg', status: 'active', source_ref: 'rule:odd', object: {literal: true}},
+        {id: 'f-color-red', subject: 'nh#tweety', predicate: 'color', status: 'disputed', source_ref: 'doc:a', object: {literal: 'red'}},
+        {id: 'f-color-blue', subject: 'nh#tweety', predicate: 'color', status: 'disputed', source_ref: 'doc:b', object: {literal: 'blue'}}
+      ],
+      justification: [
+        {id: 'j-bird', fact_id: 'f-bird', support: 'source', antecedents: [], out_antecedents: []},
+        {id: 'j-penguin', fact_id: 'f-penguin', support: 'source', antecedents: [], out_antecedents: []},
+        {id: 'j-flies', fact_id: 'f-flies', support: 'rule', rule_name: 'default-fly', antecedents: ['f-bird'], out_antecedents: ['f-penguin']},
+        {id: 'j-odd', fact_id: 'f-odd', support: 'rule', rule_name: 'odd-cycle', antecedents: [], out_antecedents: ['f-odd']}
+      ]
+    }
+  };
+  const jtmsModel = new Cart.store.Model(jtmsSnap, {id: 'nh', layer_kind: 'general', version: 3});
+  jtmsModel.setFindings([
+    {
+      kind: 'single-valued-contradiction',
+      severity: 'blocking',
+      subjects: ['nh#tweety'],
+      detail: {
+        predicate: 'color',
+        fact_ids: ['f-color-red', 'f-color-blue'],
+        culprit_fact_ids: ['f-color-red', 'f-color-blue'],
+        nogood_summary: 'Nogood (single-valued:color): retract at least one culprit premise'
+      }
+    }
+  ]);
+  Cart.state.model = jtmsModel;
+
+  const J = Cart.lib.layout.jtms;
+  const net = J.build(jtmsModel);
+  const baseLab = J.label(net);
+  const simRetractPenguin = J.simulate(net, ['f-penguin'], baseLab);
+  const jtmsSimResult = {
+    hasOutAntecedents: net.hasOutAntecedents,
+    baseBirdIn: baseLab.in.has('f-bird'),
+    basePenguinIn: baseLab.in.has('f-penguin'),
+    baseFliesIn: baseLab.in.has('f-flies'),
+    baseFliesLabel: baseLab.labels.get('f-flies'),
+    baseOddLabel: baseLab.labels.get('f-odd'),
+    afterFliesIn: simRetractPenguin.after.in.has('f-flies'),
+    reactivated: simRetractPenguin.reactivated,
+    fliesStateAfter: simRetractPenguin.state('f-flies')
+  };
+
+  // Mount JTMS view on f-flies and inspect OUT-antecedent edge, ¬ badge, culprit retract, and Reverse arrows toggle
+  const origUntell = Cart.cmd.untell;
+  const untellSpy = [];
+  Cart.cmd.untell = (c, fid, reason, opts) => { untellSpy.push({c, fid, reason, opts}); return Promise.resolve({retracted: fid, cascaded: []}); };
+
+  const jtmsEl = new FakeEl('div');
+  const jtmsMounted = registeredViews.jtms.mount(jtmsEl, {
+    cluster: 'nh', model: jtmsModel, mode: 'general', focus: {obj: jtmsModel.facts.get('f-flies'), type: 'fact'},
+    isEnabled: () => true, navigate: () => {}, setFocus: () => {}, refresh: () => {}, api: Cart.api
+  });
+  await new Promise(r => setTimeout(r, 30));
+  const negEdges = jtmsEl.querySelectorAll('.je-neg');
+  const negBadges = jtmsEl.querySelectorAll('.jneg-badge');
+  const negBadgeText = negBadges.map(b => b.textContent);
+  const forwardReverseAttr = jtmsEl.querySelector('.jtmsview').getAttribute('data-reverse');
+  const culpritBtn = jtmsEl.querySelector('.jbtn-retract-culprit');
+  const nogoodText = jtmsEl.querySelector('.jnogoods') ? jtmsEl.querySelector('.jnogoods').textContent : '';
+  if (culpritBtn) culpritBtn.click();
+  // Toggle Reverse arrows (Joshua)
+  const revChk = jtmsEl.querySelector('.jreverse-chk');
+  revChk.checked = true;
+  revChk.fire('change');
+  await new Promise(r => setTimeout(r, 30));
+  const reversedAttr = jtmsEl.querySelector('.jtmsview').getAttribute('data-reverse');
+  const reversedEdgeCount = jtmsEl.querySelectorAll('.je').length;
+  jtmsMounted.unmount();
+  Cart.cmd.untell = origUntell;
+
+  // =========================================================================
+  // 2. New Rules View (order: 68): listing, body->head, match counts, Define & Undefine
+  // =========================================================================
+  const rulesSnap = {
+    cluster: {id: 'nh', version: 4, imports: []},
+    records: {
+      entity: [
+        {qid: 'nh#silver-mail', slug: 'silver-mail', canonical_name: 'Silver Dragon Scale Mail', meta_kind: 'concept', type: 'armor', is_stub: false},
+        {qid: 'nh#reflection', slug: 'reflection', canonical_name: 'Reflection', meta_kind: 'concept', type: 'intrinsic', is_stub: false},
+        {qid: 'nh#breath-ray', slug: 'breath-ray', canonical_name: 'Breath Ray', meta_kind: 'concept', type: 'attack', is_stub: false}
+      ],
+      fact: [
+        {id: 'f-g1', subject: 'nh#silver-mail', predicate: 'grants-intrinsic', status: 'active', object: {entity: 'nh#reflection'}},
+        {id: 'f-b1', subject: 'nh#reflection', predicate: 'blocks-attack', status: 'active', object: {entity: 'nh#breath-ray'}},
+        {id: 'f-p1', subject: 'nh#silver-mail', predicate: 'protects-against', status: 'active', object: {entity: 'nh#breath-ray'}}
+      ],
+      justification: [
+        {id: 'j-p1', fact_id: 'f-p1', support: 'rule', rule_name: 'armor-protects', antecedents: ['f-g1', 'f-b1']}
+      ],
+      rule: [
+        {
+          cluster: 'nh', name: 'armor-protects', direction: 'forward', importance: 10, enabled: true,
+          description: 'Armor protects against attacks blocked by its intrinsic',
+          body: [{subject: '?armor', predicate: 'grants-intrinsic', object: '?i'}, {subject: '?i', predicate: 'blocks-attack', object: '?atk'}],
+          head: {subject: '?armor', predicate: 'protects-against', object: '?atk'}
+        },
+        {
+          cluster: 'nh', name: 'lazy-guard', direction: 'backward', importance: 5, enabled: false,
+          body: {subject: '?x', predicate: 'grants-intrinsic', object: '?y'},
+          head: {subject: '?x', predicate: 'has-trait', object: '?y'}
+        }
+      ]
+    }
+  };
+  const rulesModel = new Cart.store.Model(rulesSnap, {id: 'nh', layer_kind: 'general', version: 4});
+  mockRulesResponse = rulesSnap.records.rule.slice();
+  fetchLog = [];
+  const rulesEl = new FakeEl('div');
+  const rulesMounted = registeredViews.rules.mount(rulesEl, {
+    cluster: 'nh', model: rulesModel, mode: 'general', focus: null,
+    isEnabled: () => true, navigate: () => {}, setFocus: () => {}, refresh: () => {}, api: Cart.api
+  });
+  await new Promise(r => setImmediate(r));
+  const ruleCards = rulesEl.querySelectorAll('.rule-card');
+  const armorCard = ruleCards.find(c => c.getAttribute('data-rule-name') === 'armor-protects');
+  const rulesRenderChecks = {
+    viewOrder: registeredViews.rules.order,
+    cardCount: ruleCards.length,
+    armorHasForwardDir: !!(armorCard && armorCard.querySelector('.dir-forward')),
+    armorText: armorCard ? armorCard.textContent : '',
+    armorMatchesText: armorCard && armorCard.querySelector('.rule-matches') ? armorCard.querySelector('.rule-matches').textContent : '',
+    armorDerivedText: armorCard && armorCard.querySelector('.rule-derived') ? armorCard.querySelector('.rule-derived').textContent : ''
+  };
+  // Submit Define Rule form using concise bracket syntax
+  rulesEl.querySelector('.rf-name').value = 'new-chain';
+  rulesEl.querySelector('.rf-dir').value = 'backward';
+  rulesEl.querySelector('.rf-imp').value = '7';
+  rulesEl.querySelector('.rf-body').value = '[grants-intrinsic ?a ?i] & [blocks-attack ?i ?atk]';
+  rulesEl.querySelector('.rf-head').value = '[shields-from ?a ?atk]';
+  rulesEl.querySelector('.rules-form').fire('submit');
+  await new Promise(r => setImmediate(r));
+  const defineCall = fetchLog.find(c => c.url.includes('/api/tools/define_rule'));
+  // Click Undefine on lazy-guard
+  const undefBtn = rulesEl.querySelectorAll('.rule-undefine-btn').find(b => b.getAttribute('data-rule-name') === 'lazy-guard');
+  if (undefBtn) undefBtn.click();
+  await new Promise(r => setImmediate(r));
+  const undefCall = fetchLog.find(c => c.url.includes('/api/tools/undefine_rule'));
+  rulesMounted.unmount();
+
+  // =========================================================================
+  // 3. Query View: Queries history (15 cap), C-n/C-p & j/k stepper, Pattern (?var) mode
+  // =========================================================================
+  Cart.queryView.clearHistory('nh');
+  const queryFocusLog = [];
+  const queryNavLog = [];
+  const qEl = new FakeEl('div');
+  const qMounted = registeredViews.query.mount(qEl, {
+    cluster: 'nh', model: rulesModel, mode: 'general', focus: null, hashQuery: '',
+    isEnabled: () => true,
+    navigate: (v, obj, type) => queryNavLog.push({v, obj, type}),
+    setFocus: (obj, type) => queryFocusLog.push({obj, type}),
+    setHashQuery: () => {},
+    api: Cart.api
+  });
+  // Initial query recorded in history; run another filter (type = armor) so history has 2 chips
+  const typeSel = qEl.querySelector('.q-type-sel');
+  typeSel.value = 'armor';
+  typeSel.fire('change');
+  const histChipsAfterType = qEl.querySelectorAll('.q-hist-chip');
+  // Click back to the older history chip (All entities) to restore 3 rows instantly
+  const allChip = histChipsAfterType.find(c => c.textContent.includes('All entities'));
+  if (allChip) allChip.click();
+  const rowsAfterRestore = qEl.querySelectorAll('tbody tr').length;
+
+  // Test Ctrl-N / Ctrl-P and j/k candidate stepping driving ctx.setFocus(qid, 'entity')
+  const firstRowQid = qEl.querySelectorAll('tbody tr')[0].getAttribute('data-qid');
+  const secondRowQid = qEl.querySelectorAll('tbody tr')[1].getAttribute('data-qid');
+  document.fire('keydown', {key: 'n', ctrlKey: true});
+  const afterCtrlN = qEl.querySelector('tbody tr.q-cursor').getAttribute('data-qid');
+  document.fire('keydown', {key: 'p', ctrlKey: true});
+  const afterCtrlP = qEl.querySelector('tbody tr.q-cursor').getAttribute('data-qid');
+  const tableWrap = qEl.querySelector('.q-table-wrap');
+  tableWrap.focus();
+  tableWrap.fire('keydown', {key: 'j'});
+  const afterJ = qEl.querySelector('tbody tr.q-cursor').getAttribute('data-qid');
+  tableWrap.fire('keydown', {key: 'k'});
+  const afterK = qEl.querySelector('tbody tr.q-cursor').getAttribute('data-qid');
+
+  // Test history cap of 15 entries
+  for (let i = 0; i < 20; i++) {
+    Cart.queryView.recordHistory('nh', {mode: 'faceted', key: 'k' + i, label: 'q' + i, count: i, spec: {type: '', search: 'q' + i, clauses: []}});
+  }
+  const histCappedLen = Cart.queryView.getHistory('nh').length;
+
+  // Test Pattern (?var) mode with bracket syntax + include_proofs=true + Explain jump to JTMS
+  mockQueryResponse = {
+    variables: ['?armor', '?i', '?atk'],
+    total: 1,
+    bindings: [
+      {
+        '?armor': 'nh#silver-mail',
+        '?i': 'nh#reflection',
+        '?atk': 'nh#breath-ray',
+        _proof: {fact_ids: ['f-g1', 'f-b1'], steps: [{fact_id: 'f-g1'}, {fact_id: 'f-b1'}]}
+      }
+    ]
+  };
+  fetchLog = [];
+  const patBtn = qEl.querySelectorAll('.q-mode-btn').find(b => b.getAttribute('data-mode') === 'pattern');
+  patBtn.click();
+  qEl.querySelector('.q-pat-input').value = '[grants-intrinsic ?armor ?i] & [blocks-attack ?i ?atk]';
+  qEl.querySelector('.q-pat-run').click();
+  await new Promise(r => setImmediate(r));
+  const patQueryCall = fetchLog.find(c => c.url.includes('/api/tools/query'));
+  const patPresCount = qEl.querySelectorAll('.q-pat-table .pres-entity').length;
+  const explainBtn = qEl.querySelector('.q-explain-btn');
+  if (explainBtn) explainBtn.click();
+  qMounted.unmount();
+
+  // =========================================================================
+  // 4. Statice Browser 3-Way End Edits Conflict Resolution
+  // =========================================================================
+  const makeSnapJsonl = (ver, weightVal, colorVal, noteVal) => [
+    JSON.stringify({record: 'cluster', id: 'nh', version: ver, imports: []}),
+    JSON.stringify({record: 'entity', qid: 'nh#sword', slug: 'sword', canonical_name: 'Sword', meta_kind: 'concept', type: 'weapon', is_stub: false}),
+    JSON.stringify({record: 'predicate-def', cluster: 'nh', slug: 'weight', cardinality: 'single', value_kind: 'literal', literal_datatype: 'integer'}),
+    JSON.stringify({record: 'predicate-def', cluster: 'nh', slug: 'color', cardinality: 'single', value_kind: 'literal', literal_datatype: 'string'}),
+    JSON.stringify({record: 'predicate-def', cluster: 'nh', slug: 'note', cardinality: 'single', value_kind: 'literal', literal_datatype: 'string'}),
+    JSON.stringify({record: 'fact', id: 'fw-' + ver, subject: 'nh#sword', predicate: 'weight', status: 'active', object: {literal: weightVal, datatype: 'integer'}}),
+    JSON.stringify({record: 'fact', id: 'fc-' + ver, subject: 'nh#sword', predicate: 'color', status: 'active', object: {literal: colorVal, datatype: 'string'}}),
+    JSON.stringify({record: 'fact', id: 'fn-' + ver, subject: 'nh#sword', predicate: 'note', status: 'active', object: {literal: noteVal, datatype: 'string'}})
+  ].join('\\n');
+
+  // Load base v3
+  mockVersion = 3;
+  mockExportJsonl = makeSnapJsonl(3, 10, 'iron', 'base-note');
+  Cart.store.invalidate('nh');
+  const baseM = await Cart.store.cluster('nh');
+
+  // Begin Edits and queue changes to weight (10 -> 20) and color (iron -> gold), leaving note untouched
+  Cart.cmd.queue.begin();
+  await Cart.cmd.untell('nh', 'fw-3', 'change weight');
+  await Cart.cmd.tell('nh', [{subject: 'nh#sword', predicate: 'weight', object: {literal: 20, datatype: 'integer'}}]);
+  await Cart.cmd.untell('nh', 'fc-3', 'change color');
+  await Cart.cmd.tell('nh', [{subject: 'nh#sword', predicate: 'color', object: {literal: 'gold', datatype: 'string'}}]);
+
+  // Simulate concurrent server update to v5: weight=15, color=silver, note=concurrent-note
+  mockVersion = 5;
+  mockExportJsonl = makeSnapJsonl(5, 15, 'silver', 'concurrent-note');
+  const freshSnap = Cart.api.parseJsonl(mockExportJsonl);
+  const freshM = new Cart.store.Model(freshSnap, {id: 'nh', layer_kind: 'general', version: 5});
+
+  const cNone = Cart.cmd.conflictsFor('nh', baseM, freshM, 'none');
+  const cChanged = Cart.cmd.conflictsFor('nh', baseM, freshM, 'changed');
+  const cAll = Cart.cmd.conflictsFor('nh', baseM, freshM, 'all');
+
+  // Test Difference Action = abort: preserves queue, sends 0 mutate calls
+  fetchLog = [];
+  Cart.cmd.queue.setComparePolicy('changed');
+  Cart.cmd.queue.setDifferenceAction('abort');
+  const abortRes = await Cart.cmd.queue.end();
+  const abortMutateCalls = fetchLog.filter(c => c.url.includes('/api/tools/mutate')).length;
+  const abortQueueKept = Cart.cmd.queue.isOpen() && Cart.cmd.queue.size() === 4;
+
+  // Test Difference Action = query: render modal, pick Old for weight, Current for color, Proposed for note (with All), commit against v5!
+  fetchLog = [];
+  Cart.cmd.queue.setComparePolicy('all');
+  Cart.cmd.queue.setDifferenceAction('query');
+  const endPromise = Cart.cmd.queue.end();
+  await new Promise(r => setTimeout(r, 15));
+  const crDlg = document.querySelector('.cr-dialog');
+  const crRows = crDlg ? crDlg.querySelectorAll('.cr-row') : [];
+  // weight -> old, color -> current, note -> current (default for untouched)
+  const weightRow = crRows.find(r => r.getAttribute('data-predicate') === 'weight');
+  const colorRow = crRows.find(r => r.getAttribute('data-predicate') === 'color');
+  const noteRow = crRows.find(r => r.getAttribute('data-predicate') === 'note');
+  // Also let's test Proposed on color? Let's pick Old on weight, Current on color, Old on note? Even better:
+  // pick Old on weight (restores 10), Current on note (keeps concurrent-note), Proposed on color (applies gold)!
+  const wOld = weightRow.querySelector('.cr-radio-old'); wOld.checked = true; wOld.fire('change');
+  const cProp = colorRow.querySelector('.cr-radio-proposed'); cProp.checked = true; cProp.fire('change');
+  const nCur = noteRow.querySelector('.cr-radio-current'); nCur.checked = true; nCur.fire('change');
+  crDlg.querySelector('.cr-commit').click();
+  await endPromise;
+  const resolvedMutate = fetchLog.find(c => c.url.includes('/api/tools/mutate'));
+  Cart.cmd.queue.setComparePolicy('changed');
+  Cart.cmd.queue.setDifferenceAction('query');
+
+  // =========================================================================
+  // 5. Middle-Click 'Describe Predicate' Transient Typeout (Space & Esc dismiss)
+  // =========================================================================
+  const richPredSnap = {
+    cluster: {id: 'nh', version: 5, imports: []},
+    records: {
+      entity: [{qid: 'nh#sword', slug: 'sword', canonical_name: 'Sword', meta_kind: 'concept', type: 'weapon', is_stub: false}],
+      'predicate-def': [{
+        cluster: 'nh', slug: 'rarity', cardinality: 'single', value_kind: 'literal', literal_datatype: 'string',
+        domain_types: ['weapon'], range_types: [], allowed_values: ['common', 'rare', 'legendary'],
+        inverse: 'rarity-of', unique: false, read_only: true, description: 'Rarity tier of an item'
+      }],
+      fact: [{id: 'fr1', subject: 'nh#sword', predicate: 'rarity', status: 'active', object: {literal: 'rare'}}]
+    }
+  };
+  Cart.state.model = new Cart.store.Model(richPredSnap, {id: 'nh', layer_kind: 'general', version: 5});
+  const predEl = Cart.present('rarity', 'predicate');
+  bodyEl.appendChild(predEl);
+  Cart.presentation.gesture(predEl, 'middle');
+  const typeoutOpen1 = Cart.presentation.isTypeoutOpen();
+  const typeoutEl1 = document.querySelector('.typeout');
+  const typeoutText = typeoutEl1 ? typeoutEl1.textContent : '';
+  // Dismiss with Space
+  document.fire('keydown', {key: ' ', code: 'Space'});
+  const typeoutAfterSpace = Cart.presentation.isTypeoutOpen();
+  // Re-open and dismiss with Escape
+  Cart.presentation.gesture(predEl, 'middle');
+  const typeoutOpen2 = Cart.presentation.isTypeoutOpen();
+  document.fire('keydown', {key: 'Escape'});
+  const typeoutAfterEsc = Cart.presentation.isTypeoutOpen();
+
+  // =========================================================================
+  // 6. Global ':' Command Palette
+  // =========================================================================
+  Cart.state.clusterId = 'nh';
+  Cart.state.info = {id: 'nh', layer_kind: 'general', version: 5, gate_status: 'draft'};
+  const allCmdNames = Cart.shell.buildCommands().map(c => c.name);
+  const cpEl = Cart.shell.openCommandPalette();
+  const cpInput = cpEl.querySelector('.cp-input');
+  cpInput.value = 'Export Statice';
+  cpInput.fire('input');
+  const staticeFiltered = cpEl.querySelectorAll('.cp-item').map(x => x.getAttribute('data-cmd-id'));
+  cpInput.fire('keydown', {key: 'Enter'});
+  const cpClosedAfterRun = !document.querySelector('.cp-backdrop');
+
+  // Invoke Export Joshua & Toggle Theme & Begin Edits via command palette
+  Cart.shell.openCommandPalette();
+  const cpIn2 = document.querySelector('.cp-input');
+  cpIn2.value = 'Export Joshua'; cpIn2.fire('input'); cpIn2.fire('keydown', {key: 'Enter'});
+
+  const themeBefore = localStorage.getItem('cart.theme');
+  Cart.shell.openCommandPalette();
+  const cpIn3 = document.querySelector('.cp-input');
+  cpIn3.value = 'Toggle Theme'; cpIn3.fire('input'); cpIn3.fire('keydown', {key: 'Enter'});
+  const themeAfter = localStorage.getItem('cart.theme');
+
+  Cart.shell.openCommandPalette();
+  const cpIn4 = document.querySelector('.cp-input');
+  cpIn4.value = 'Begin Edits'; cpIn4.fire('input'); cpIn4.fire('keydown', {key: 'Enter'});
+  const editingAfterCmd = Cart.cmd.queue.isOpen();
+  Cart.cmd.queue.abort();
+
+  console.log(JSON.stringify({
+    jtmsSimResult,
+    jtmsView: {
+      negEdgeCount: negEdges.length,
+      negBadgeCount: negBadges.length,
+      negBadgeText,
+      forwardReverseAttr,
+      reversedAttr,
+      reversedEdgeCount,
+      nogoodHasSummary: nogoodText.includes('Nogood (single-valued:color)'),
+      culpritRetractCalls: untellSpy
+    },
+    rulesRenderChecks,
+    defineCall: defineCall ? {url: defineCall.url, body: defineCall.body} : null,
+    undefCall: undefCall ? {url: undefCall.url, body: undefCall.body} : null,
+    queryChecks: {
+      histCountBeforeCap: histChipsAfterType.length,
+      rowsAfterRestore,
+      firstRowQid,
+      secondRowQid,
+      afterCtrlN,
+      afterCtrlP,
+      afterJ,
+      afterK,
+      focusLogLen: queryFocusLog.length,
+      lastFocusQids: queryFocusLog.slice(-4).map(x => x.obj),
+      histCappedLen,
+      patQueryCall: patQueryCall ? {url: patQueryCall.url, body: patQueryCall.body} : null,
+      patPresCount,
+      queryNavLog
+    },
+    conflictChecks: {
+      cNoneLen: cNone.length,
+      cChangedPreds: cChanged.map(r => r.predicate).sort(),
+      cAllPreds: cAll.map(r => r.predicate).sort(),
+      abortAborted: !!(abortRes && abortRes.aborted),
+      abortMutateCalls,
+      abortQueueKept,
+      crRowCount: crRows.length,
+      resolvedMutate: resolvedMutate ? {url: resolvedMutate.url, body: resolvedMutate.body} : null
+    },
+    typeoutChecks: {
+      typeoutOpen1,
+      typeoutAfterSpace,
+      typeoutOpen2,
+      typeoutAfterEsc,
+      hasCardinality: typeoutText.includes('single'),
+      hasValueKind: typeoutText.includes('literal'),
+      hasDatatype: typeoutText.includes('string'),
+      hasDomain: typeoutText.includes('weapon'),
+      hasAllowed: typeoutText.includes('legendary'),
+      hasInverse: typeoutText.includes('rarity-of'),
+      hasReadOnly: typeoutText.includes('read_only') && typeoutText.includes('true'),
+      hasDescription: typeoutText.includes('Rarity tier of an item')
+    },
+    paletteChecks: {
+      hasBeginEdits: allCmdNames.includes('Begin Edits'),
+      hasEndEdits: allCmdNames.includes('End Edits'),
+      hasAbortEdits: allCmdNames.includes('Abort Edits'),
+      hasRefresh: allCmdNames.includes('Refresh'),
+      hasExportJsonl: allCmdNames.includes('Export JSONL'),
+      hasExportStatice: allCmdNames.includes('Export Statice'),
+      hasExportJoshua: allCmdNames.includes('Export Joshua'),
+      hasToggleTheme: allCmdNames.includes('Toggle Theme'),
+      hasSwitchRules: allCmdNames.includes('Switch View: Rules'),
+      hasSwitchQuery: allCmdNames.includes('Switch View: Query'),
+      staticeFiltered,
+      cpClosedAfterRun,
+      downloadedUrls: globalThis.__downloadedUrls,
+      themeBefore,
+      themeAfter,
+      editingAfterCmd
+    }
+  }));
+  process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });
+")
+
+(fiveam:test ui-waveb-and-wavec1-statice-ergonomics
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; Wave B & Wave C1 UI not checked")
+      (let* ((root (namestring (ui-source-root)))
+             (res (parse-json (uiop:run-program (list "node" "-e" *ui-waveb-wavec1-harness* root)
+                                                :output :string :error-output :string)))
+             (js (gethash "jtmsSimResult" res))
+             (jv (gethash "jtmsView" res))
+             (rc (gethash "rulesRenderChecks" res))
+             (qc (gethash "queryChecks" res))
+             (cc (gethash "conflictChecks" res))
+             (tc (gethash "typeoutChecks" res))
+             (pc (gethash "paletteChecks" res)))
+        ;; 1. Wave B JTMS sim + view
+        (fiveam:is-true (gethash "hasOutAntecedents" js))
+        (fiveam:is-true (gethash "baseBirdIn" js))
+        (fiveam:is-true (gethash "basePenguinIn" js))
+        (fiveam:is (null (gethash "baseFliesIn" js)) "flies is OUT while exception penguin is IN")
+        (fiveam:is (equal "out" (gethash "baseFliesLabel" js)))
+        (fiveam:is (equal "unknown" (gethash "baseOddLabel" js)) "odd negative cycle labels as unknown")
+        (fiveam:is-true (gethash "afterFliesIn" js) "retracting exception penguin re-activates flies IN")
+        (fiveam:is (equal '("f-flies") (coerce (gethash "reactivated" js) 'list)))
+        (fiveam:is (equal "reactivated" (gethash "fliesStateAfter" js)))
+        (fiveam:is (>= (gethash "negEdgeCount" jv) 1))
+        (fiveam:is (>= (gethash "negBadgeCount" jv) 1))
+        (fiveam:is (equal '("¬") (coerce (gethash "negBadgeText" jv) 'list)))
+        (fiveam:is (equal "false" (gethash "forwardReverseAttr" jv)))
+        (fiveam:is (equal "true" (gethash "reversedAttr" jv)))
+        (fiveam:is (>= (gethash "reversedEdgeCount" jv) 2))
+        (fiveam:is-true (gethash "nogoodHasSummary" jv))
+        (let ((rcalls (coerce (gethash "culpritRetractCalls" jv) 'list)))
+          (fiveam:is (= 1 (length rcalls)))
+          (fiveam:is (equal "f-color-red" (gethash "fid" (first rcalls)))))
+
+        ;; 2. Rules view
+        (fiveam:is (= 68 (gethash "viewOrder" rc)))
+        (fiveam:is (= 2 (gethash "cardCount" rc)))
+        (fiveam:is-true (gethash "armorHasForwardDir" rc))
+        (fiveam:is (search "grants-intrinsic" (gethash "armorText" rc)))
+        (fiveam:is (search "→" (gethash "armorText" rc)))
+        (fiveam:is (equal "1 match" (gethash "armorMatchesText" rc)))
+        (fiveam:is (equal "1 derived" (gethash "armorDerivedText" rc)))
+        (let ((dc (gethash "defineCall" res))
+              (uc (gethash "undefCall" res)))
+          (fiveam:is-true dc)
+          (fiveam:is (search "/api/tools/define_rule?mode=general" (gethash "url" dc)))
+          (fiveam:is (equal "new-chain" (gethash "name" (gethash "body" dc))))
+          (fiveam:is (equal "backward" (gethash "direction" (gethash "body" dc))))
+          (fiveam:is (= 7 (gethash "importance" (gethash "body" dc))))
+          (fiveam:is (= 2 (length (gethash "body" (gethash "body" dc)))))
+          (fiveam:is (equal "shields-from" (gethash "predicate" (gethash "head" (gethash "body" dc)))))
+          (fiveam:is-true uc)
+          (fiveam:is (search "/api/tools/undefine_rule?mode=general" (gethash "url" uc)))
+          (fiveam:is (equal "lazy-guard" (gethash "name" (gethash "body" uc)))))
+
+        ;; 3. Query history, C-n/C-p & j/k stepper, Pattern (?var) mode
+        (fiveam:is (= 2 (gethash "histCountBeforeCap" qc)))
+        (fiveam:is (= 3 (gethash "rowsAfterRestore" qc)))
+        (fiveam:is (equal (gethash "secondRowQid" qc) (gethash "afterCtrlN" qc)))
+        (fiveam:is (equal (gethash "firstRowQid" qc) (gethash "afterCtrlP" qc)))
+        (fiveam:is (equal (gethash "secondRowQid" qc) (gethash "afterJ" qc)))
+        (fiveam:is (equal (gethash "firstRowQid" qc) (gethash "afterK" qc)))
+        (fiveam:is (= 4 (gethash "focusLogLen" qc)))
+        (fiveam:is (= 15 (gethash "histCappedLen" qc)))
+        (let ((pq (gethash "patQueryCall" qc)))
+          (fiveam:is-true pq)
+          (fiveam:is (search "/api/tools/query?mode=general" (gethash "url" pq)))
+          (fiveam:is-true (gethash "include_proofs" (gethash "body" pq)))
+          (fiveam:is (= 2 (length (gethash "clauses" (gethash "body" pq))))))
+        (fiveam:is (= 3 (gethash "patPresCount" qc)))
+        (let ((navs (coerce (gethash "queryNavLog" qc) 'list)))
+          (fiveam:is (= 1 (length navs)))
+          (fiveam:is (equal "jtms" (gethash "v" (first navs))))
+          (fiveam:is (equal "fact" (gethash "type" (first navs)))))
+
+        ;; 4. Statice 3-way End Edits conflict resolution
+        (fiveam:is (= 0 (gethash "cNoneLen" cc)))
+        (fiveam:is (equal '("color" "weight") (coerce (gethash "cChangedPreds" cc) 'list)))
+        (fiveam:is (equal '("color" "note" "weight") (coerce (gethash "cAllPreds" cc) 'list)))
+        (fiveam:is-true (gethash "abortAborted" cc))
+        (fiveam:is (= 0 (gethash "abortMutateCalls" cc)))
+        (fiveam:is-true (gethash "abortQueueKept" cc))
+        (fiveam:is (= 3 (gethash "crRowCount" cc)))
+        (let* ((rm (gethash "resolvedMutate" cc))
+               (mb (and rm (gethash "body" rm))))
+          (fiveam:is-true rm)
+          (fiveam:is (= 5 (gethash "expected_version" mb)) "commits cleanly against fresh expected_version=5")
+          ;; weight restored to Old (10), color applied Proposed ('gold'), note kept Current (untouched)
+          (let ((facts (coerce (gethash "facts" mb) 'list))
+                (untells (coerce (gethash "untells" mb) 'list)))
+            (fiveam:is (= 2 (length facts)))
+            (fiveam:is (= 2 (length untells)))
+            (fiveam:is-true (find-if (lambda (f) (and (equal "weight" (gethash "predicate" f))
+                                                      (= 10 (gethash "literal" (gethash "object" f))))) facts))
+            (fiveam:is-true (find-if (lambda (f) (and (equal "color" (gethash "predicate" f))
+                                                      (equal "gold" (gethash "literal" (gethash "object" f))))) facts))
+            (fiveam:is (null (find-if (lambda (f) (equal "note" (gethash "predicate" f))) facts)))
+            (fiveam:is-true (find-if (lambda (u) (equal "fw-5" (gethash "fact_id" u))) untells))
+            (fiveam:is-true (find-if (lambda (u) (equal "fc-5" (gethash "fact_id" u))) untells))))
+
+        ;; 5. Middle-click Describe Predicate transient typeout
+        (fiveam:is-true (gethash "typeoutOpen1" tc))
+        (fiveam:is (null (gethash "typeoutAfterSpace" tc)) "Space dismisses transient typeout")
+        (fiveam:is-true (gethash "typeoutOpen2" tc))
+        (fiveam:is (null (gethash "typeoutAfterEsc" tc)) "Escape dismisses transient typeout")
+        (fiveam:is-true (gethash "hasCardinality" tc))
+        (fiveam:is-true (gethash "hasValueKind" tc))
+        (fiveam:is-true (gethash "hasDatatype" tc))
+        (fiveam:is-true (gethash "hasDomain" tc))
+        (fiveam:is-true (gethash "hasAllowed" tc))
+        (fiveam:is-true (gethash "hasInverse" tc))
+        (fiveam:is-true (gethash "hasReadOnly" tc))
+        (fiveam:is-true (gethash "hasDescription" tc))
+
+        ;; 6. Global ':' Command Palette
+        (fiveam:is-true (gethash "hasBeginEdits" pc))
+        (fiveam:is-true (gethash "hasEndEdits" pc))
+        (fiveam:is-true (gethash "hasAbortEdits" pc))
+        (fiveam:is-true (gethash "hasRefresh" pc))
+        (fiveam:is-true (gethash "hasExportJsonl" pc))
+        (fiveam:is-true (gethash "hasExportStatice" pc))
+        (fiveam:is-true (gethash "hasExportJoshua" pc))
+        (fiveam:is-true (gethash "hasToggleTheme" pc))
+        (fiveam:is-true (gethash "hasSwitchRules" pc))
+        (fiveam:is-true (gethash "hasSwitchQuery" pc))
+        (fiveam:is (equal '("export-statice") (coerce (gethash "staticeFiltered" pc) 'list)))
+        (fiveam:is-true (gethash "cpClosedAfterRun" pc))
+        (let ((dls (coerce (gethash "downloadedUrls" pc) 'list)))
+          (fiveam:is (member "/api/clusters/nh/export?format=statice" dls :test #'string=))
+          (fiveam:is (member "/api/clusters/nh/export?format=joshua" dls :test #'string=)))
+        (fiveam:is (equal "neutral" (gethash "themeBefore" pc)))
+        (fiveam:is (equal "genera" (gethash "themeAfter" pc)))
+        (fiveam:is-true (gethash "editingAfterCmd" pc)))))

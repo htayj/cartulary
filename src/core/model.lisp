@@ -218,6 +218,7 @@
   (type-slug :slug :wire-key "type")
   (meta-kind (:keyword meta-kind) :initform :general :required t)
   (stub-p :boolean :wire-key "is_stub")
+  (tombstoned-p :boolean :initform nil :wire-key "tombstoned")
   (created-by :string)
   (created-at :timestamp))
 
@@ -263,9 +264,18 @@
   (cluster-id :cluster-id :wire-key "cluster" :required t)
   (type-slug :slug :wire-key "type" :required t)
   (parent-type-slug :slug :wire-key "parent_type")
+  (parent-type-slugs (:list :slug) :initform nil :wire-key "parent_types")
   (meta-kind (:keyword meta-kind) :initform :general :required t)
   (expected-predicates (:list :slug))
   (updated-at :timestamp))
+
+(defun schema-card-parents (card)
+  "All direct parent type slugs of CARD, merging singular parent_type and parent_types."
+  (when card
+    (let ((single (schema-card-parent-type-slug card))
+          (multi (schema-card-parent-type-slugs card)))
+      (remove-duplicates (if single (cons single multi) (copy-list multi))
+                         :test #'string= :from-end t))))
 
 (define-record predicate-def () (:wire-name "predicate-def" :key (cluster-id slug))
   (cluster-id :cluster-id :wire-key "cluster" :required t)

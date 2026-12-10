@@ -1,0 +1,30 @@
+[data-view="rules"] .rules-view{display:flex;flex-direction:column;gap:10px}
+[data-view="rules"] .rules-toolbar{margin-bottom:0;gap:8px 12px}
+[data-view="rules"] .rule-spacer{flex:1 1 auto}
+[data-view="rules"] .rules-count{font-family:var(--mono);font-size:12px}
+[data-view="rules"] .rules-define-card{margin-bottom:0}
+[data-view="rules"] .rules-define-sum{font-weight:600;font-size:13px}
+[data-view="rules"] .rules-form{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+[data-view="rules"] .rules-form-grid{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+[data-view="rules"] .rules-form-clauses{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+[data-view="rules"] .rules-ta-field{display:flex;flex-direction:column;gap:4px;font-size:12px}
+[data-view="rules"] .rules-ta-field textarea{width:100%;font-family:var(--mono);font-size:12px}
+[data-view="rules"] .rules-form-actions{margin-bottom:0}
+[data-view="rules"] .rules-list{display:flex;flex-direction:column;gap:8px}
+[data-view="rules"] .rule-card{margin-bottom:0}
+[data-view="rules"] .rule-card.is-disabled{opacity:.72}
+[data-view="rules"] .rule-head{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px}
+[data-view="rules"] .rule-name{font-family:var(--mono);font-size:13px}
+[data-view="rules"] .rule-dir.dir-forward{color:var(--ok);border-color:var(--ok)}
+[data-view="rules"] .rule-dir.dir-backward{color:var(--acc);border-color:var(--acc)}
+[data-view="rules"] .rule-imp{font-family:var(--mono);font-size:11px;color:var(--mut)}
+[data-view="rules"] .rule-matches,[data-view="rules"] .rule-derived{font-family:var(--mono);font-size:11px}
+[data-view="rules"] .rule-desc{font-size:12px;margin-bottom:4px}
+[data-view="rules"] .rule-expr{font-family:var(--mono);font-size:12px;background:var(--code);padding:6px 8px;border-radius:var(--radius);border:1px solid var(--line);overflow-x:auto}
+[data-view="rules"] .rule-arrow{font-weight:700;color:var(--acc)}
+[data-view="rules"] .rule-undefine-btn:hover{color:var(--bad);border-color:var(--bad)}
+[data-view="rules"] .rules-empty{padding:8px 2px}
+html[data-theme^=genera] [data-view="rules"] .rule-expr{border:1px solid var(--g-fg);border-radius:0;background:var(--g-tint)}
+html[data-theme^=genera] [data-view="rules"] .rule-dir.dir-forward{color:var(--g-ok);border-color:var(--g-ok)}
+html[data-theme^=genera] [data-view="rules"] .rule-dir.dir-backward{color:var(--g-acc);border-color:var(--g-acc)}
+html[data-theme^=genera] [data-view="rules"] .rule-undefine-btn:hover{color:var(--g-bad);border-color:var(--g-bad)}

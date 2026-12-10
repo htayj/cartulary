@@ -276,16 +276,17 @@
   (remove-duplicates (mapcar #'fact-predicate (wm-facts-about wm subject)) :test #'string=))
 
 (defun wm-entities-with-term (wm term)
-  "Own entities whose slug, canonical name or an alias normalizes to NORMALIZE-TERM of TERM."
+  "Own non-tombstoned entities whose slug, canonical name or an alias normalizes to NORMALIZE-TERM of TERM."
   (gethash (normalize-term term)
            (wm-memo wm :term-index
                     (lambda ()
                       (let ((index (make-hash-table :test 'equal)))
                         (loop for entity being the hash-values of (wm-entities wm)
-                              do (dolist (text (list* (entity-slug entity) (entity-canonical-name entity)
-                                                      (entity-aliases entity)))
-                                   (when text
-                                     (pushnew entity (gethash (normalize-term text) index)))))
+                              unless (entity-tombstoned-p entity)
+                                do (dolist (text (list* (entity-slug entity) (entity-canonical-name entity)
+                                                        (entity-aliases entity)))
+                                     (when text
+                                       (pushnew entity (gethash (normalize-term text) index)))))
                         index)))))
 
 ;;; Types & schema cards
@@ -294,19 +295,25 @@
   (gethash type (wm-schema-cards wm)))
 
 (defun wm-type-ancestors (wm type)
-  "TYPE followed by its schema-card ancestors, nearest first; parent cycles are cut."
+  "TYPE followed by its schema-card ancestors, nearest first (BFS); traverses both parent_type and parent_types; parent cycles are cut."
   (let ((cache (wm-memo wm :type-ancestors (lambda () (make-hash-table :test 'equal)))))
     (multiple-value-bind (value found) (gethash type cache)
       (if found
           value
           (setf (gethash type cache)
-                (loop with seen = '()
-                      for current = type
-                        then (alexandria:when-let ((card (wm-schema-card wm current)))
-                               (schema-card-parent-type-slug card))
-                      while (and current (not (member current seen :test #'string=)))
-                      do (push current seen)
-                      finally (return (nreverse seen))))))))
+                (let ((seen (make-hash-table :test 'equal))
+                      (queue (list type))
+                      (result '()))
+                  (setf (gethash type seen) t)
+                  (loop while queue
+                        for current = (pop queue)
+                        do (push current result)
+                           (alexandria:when-let ((card (wm-schema-card wm current)))
+                             (dolist (parent (schema-card-parents card))
+                               (unless (gethash parent seen)
+                                 (setf (gethash parent seen) t)
+                                 (setf queue (nconc queue (list parent)))))))
+                  (nreverse result)))))))
 
 (defun wm-expected-predicates (wm type)
   "Expected predicates of TYPE including every inherited schema card, sorted."
@@ -323,13 +330,14 @@
                       #'string<))))))
 
 (defun wm-type-descendants (wm type)
-  "TYPE and every type whose schema-card chain reaches it, sorted."
+  "TYPE and every type whose schema-card chain reaches it, sorted; traverses both parent_type and parent_types."
   (let ((children (wm-memo wm :type-children
                            (lambda ()
                              (let ((index (make-hash-table :test 'equal)))
                                (loop for card being the hash-values of (wm-schema-cards wm)
-                                     for parent = (schema-card-parent-type-slug card)
-                                     when parent do (push (schema-card-type-slug card) (gethash parent index)))
+                                     do (dolist (parent (schema-card-parents card))
+                                          (pushnew (schema-card-type-slug card) (gethash parent index)
+                                                   :test #'string=)))
                                index)))))
     (let ((seen '()))
       (labels ((walk (current)
@@ -339,9 +347,11 @@
         (walk type))
       (sort seen #'string<))))
 
-(defun wm-entities-of-type (wm type &key (include-subtypes t))
+(defun wm-entities-of-type (wm type &key (include-subtypes t) include-tombstoned)
   (sort (loop for each in (if include-subtypes (wm-type-descendants wm type) (list type))
-              append (gethash each (wm-entities-by-type wm)))
+              append (loop for entity in (gethash each (wm-entities-by-type wm))
+                           when (or include-tombstoned (not (entity-tombstoned-p entity)))
+                             collect entity))
         #'string< :key #'entity-qid))
 
 ;;; Layer 1 / Layer 2 accessors
@@ -414,9 +424,11 @@
 (defun vocab-or-nil (vocabulary value)
   (and (stringp value) (find value (vocabulary-members vocabulary) :key #'vocab-string :test #'string=)))
 
-(defun wm-entities-of-meta-kind (wm meta-kind)
+(defun wm-entities-of-meta-kind (wm meta-kind &key include-tombstoned)
   (sort (loop for entity being the hash-values of (wm-entities wm)
-              when (and (eq (entity-meta-kind entity) meta-kind) (not (entity-stub-p entity)))
+              when (and (eq (entity-meta-kind entity) meta-kind)
+                        (not (entity-stub-p entity))
+                        (or include-tombstoned (not (entity-tombstoned-p entity))))
                 collect entity)
         #'string< :key #'entity-qid))
 

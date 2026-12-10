@@ -27,12 +27,15 @@ CREATE TABLE IF NOT EXISTS entities (
     type_slug text,
     meta_kind text NOT NULL DEFAULT 'general' CHECK (meta_kind IN ('concept', 'relation', 'invariant', 'operation', 'lifecycle-state', 'scenario', 'component', 'general')),
     is_stub boolean NOT NULL,
+    tombstoned boolean NOT NULL DEFAULT false,
     created_by text,
     created_at timestamptz,
     created_at_wire text,
     CHECK (qid = cluster_id || '#' || slug),
     UNIQUE (cluster_id, qid)
 );
+
+ALTER TABLE entities ADD COLUMN IF NOT EXISTS tombstoned boolean NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS facts (
     id uuid PRIMARY KEY,
@@ -76,12 +79,15 @@ CREATE TABLE IF NOT EXISTS schema_cards (
     cluster_id text NOT NULL REFERENCES clusters(id),
     type_slug text NOT NULL,
     parent_type_slug text,
+    parent_type_slugs text[] NOT NULL DEFAULT '{}',
     meta_kind text NOT NULL DEFAULT 'general' CHECK (meta_kind IN ('concept', 'relation', 'invariant', 'operation', 'lifecycle-state', 'scenario', 'component', 'general')),
     expected_predicates text[] NOT NULL DEFAULT '{}',
     updated_at timestamptz,
     updated_at_wire text,
     PRIMARY KEY (cluster_id, type_slug)
 );
+
+ALTER TABLE schema_cards ADD COLUMN IF NOT EXISTS parent_type_slugs text[] NOT NULL DEFAULT '{}';
 
 CREATE TABLE IF NOT EXISTS predicates (
     cluster_id text NOT NULL REFERENCES clusters(id),

@@ -15,6 +15,8 @@
    #:derivation-status #:+derivation-statuses+ #:severity #:+severities+
    #:drop-reason #:+drop-reasons+ #:literal-datatype #:+literal-datatypes+
    #:on-conflict-policy #:+on-conflict-policies+ #:tool-mode #:+tool-modes+
+   #:on-references-policy #:+on-references-policies+
+   #:import-format #:+import-formats+
    #:export-format #:+export-formats+ #:match-kind #:+match-kinds+
    #:export-status #:+export-statuses+ #:export-encoding #:+export-encodings+
    #:export-anchor-mode #:+export-anchor-modes+
@@ -52,6 +54,7 @@
    #:revision-immutable #:revision-immutable-cluster-id #:revision-immutable-superseded-by
    #:uniqueness-violation #:uniqueness-violation-predicate #:uniqueness-violation-subject
    #:uniqueness-violation-existing-subject #:uniqueness-violation-existing-fact-ids
+   #:entity-referenced #:entity-referenced-qid #:entity-referenced-referencing-fact-ids
    #:backend-error #:backend-error-backend #:backend-error-cause
    #:invalid
    ;; record machinery
@@ -74,7 +77,7 @@
    ;; entity
    #:entity #:make-entity #:entity-qid #:entity-cluster-id #:entity-slug
    #:entity-canonical-name #:entity-aliases #:entity-summary #:entity-type-slug
-   #:entity-meta-kind #:entity-stub-p #:entity-created-by #:entity-created-at
+   #:entity-meta-kind #:entity-stub-p #:entity-tombstoned-p #:entity-created-by #:entity-created-at
    ;; fact
    #:fact #:fact-id #:fact-cluster-id #:fact-subject #:fact-predicate #:fact-object
    #:fact-asserted-by #:fact-source-ref #:fact-anchor-ids #:fact-confidence
@@ -85,7 +88,8 @@
    #:justification-detail #:justification-created-at #:justification-disabled-p
    ;; schema cards, predicates & rules
    #:schema-card #:schema-card-cluster-id #:schema-card-type-slug
-   #:schema-card-parent-type-slug #:schema-card-meta-kind #:schema-card-expected-predicates
+   #:schema-card-parent-type-slug #:schema-card-parent-type-slugs #:schema-card-parents
+   #:schema-card-meta-kind #:schema-card-expected-predicates
    #:schema-card-updated-at
    #:predicate-def #:predicate-def-cluster-id #:predicate-def-slug #:predicate-def-cardinality
    #:predicate-def-value-kind #:predicate-def-inverse-slug #:predicate-def-description
@@ -139,6 +143,7 @@
    #:list-cluster-records #:load-cluster-snapshot #:commit-changeset
    #:ensure-competency-pack #:list-events #:store-entity-vectors #:load-entity-vectors
    #:export-cluster #:write-snapshot #:replace-cluster-snapshot #:import-cluster
+   #:register-cluster-change-listener #:unregister-cluster-change-listener #:notify-cluster-change
    ;; entity-resolver protocol
    #:entity-resolver #:resolver-name #:index-cluster #:note-entities
    #:drop-cluster-index #:resolve-candidates
@@ -151,6 +156,7 @@
    ;; protocol of inference
    #:tell #:untell #:mutate #:unjustify #:ask #:ask-continuations #:query
    #:define-rule #:list-rules #:undefine-rule
+   #:delete-entity #:rename-entity #:update-type
    #:list-all #:explain #:get-gaps #:get-frontier
    #:derive-findings #:rule-packs
    ;; wire / json
@@ -163,6 +169,7 @@
    #:normalize-term #:slugify
    #:encode-export-string #:prepare-export-snapshot
    #:snapshot->jsonl #:snapshot->jsonl-string #:jsonl->snapshot
+   #:read-sexp-forms #:statice-dump->snapshot #:parse-joshua-derivations
    #:snapshot->statice #:snapshot->joshua
    ;; rdf terms & trig
    #:+meta+ #:+rdf+ #:+xsd+ #:cat #:cy #:rdf #:xsd #:entity-iri #:predicate-iri #:cluster-iri

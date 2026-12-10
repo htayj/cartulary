@@ -655,3 +655,98 @@
           (fiveam:is (string= "ancestor-rule" (rule-name stored-bw)))
           (fiveam:is (= 20 (rule-importance stored-bw)))
           (fiveam:is (null (rule-enabled-p stored-bw))))))))
+
+(fiveam:test storage-wave-c-tombstone-rename-multiparent-and-statice-roundtrip
+  (fiveam:with-fixture conformance-store ()
+    (let* ((id "conformance-wave-c")
+           (cluster (conformance-cluster id :layer :general))
+           (e-old (make-entity :cluster-id id :slug "old-node" :canonical-name "Old Node"
+                               :aliases '("legacy") :type-slug "hybrid"))
+           (e-peer (make-entity :cluster-id id :slug "peer-node" :canonical-name "Peer Node"
+                                :type-slug "base-a"))
+           (e-inv (make-entity :cluster-id id :slug "inv-1" :canonical-name "Invariant 1"
+                               :meta-kind :invariant))
+           (sc-a (make-instance 'schema-card :cluster-id id :type-slug "base-a"
+                                             :expected-predicates '("p-a")
+                                             :updated-at *storage-conformance-time*))
+           (sc-b (make-instance 'schema-card :cluster-id id :type-slug "base-b"
+                                             :expected-predicates '("p-b")
+                                             :updated-at *storage-conformance-time*))
+           (sc-h (make-instance 'schema-card :cluster-id id :type-slug "hybrid"
+                                             :parent-type-slug "base-a"
+                                             :parent-type-slugs '("base-a" "base-b")
+                                             :expected-predicates '("links")
+                                             :updated-at *storage-conformance-time*))
+           (f-subj (make-instance 'fact :id (make-uuid-v7) :cluster-id id
+                                        :subject (entity-qid e-old) :predicate "links"
+                                        :object (make-entity-object (entity-qid e-peer))
+                                        :source-ref "s1" :created-at *storage-conformance-time*))
+           (f-obj (make-instance 'fact :id (make-uuid-v7) :cluster-id id
+                                       :subject (entity-qid e-peer) :predicate "depends-on"
+                                       :object (make-entity-object (entity-qid e-old))
+                                       :source-ref "s1" :created-at *storage-conformance-time*))
+           (f-ret (make-instance 'fact :id (make-uuid-v7) :cluster-id id
+                                       :subject (entity-qid e-old) :predicate "old-note"
+                                       :object (make-literal-object "historical" :string)
+                                       :status :retracted :retracted-at *storage-conformance-time*
+                                       :source-ref "s0" :created-at *storage-conformance-time*))
+           (al (make-instance 'alignment :id (make-uuid-v7) :synth-cluster-id id
+                                         :left-qid (entity-qid e-old) :right-qid (entity-qid e-peer)
+                                         :alignment-rel :partial-analog
+                                         :distinguishing-invariant-qids (list (entity-qid e-old) (entity-qid e-inv))
+                                         :notes "rename check" :created-at *storage-conformance-time*)))
+      (fiveam:is (= 1 (conformance-changes backend id 0 :cluster cluster
+                                           :inserts (list e-old e-peer e-inv f-subj f-obj f-ret al)
+                                           :upserts (list sc-a sc-b sc-h))))
+      ;; Re-open backend to verify idempotent DDL (tombstoned + parent_type_slugs ALTER TABLE)
+      (backend-close backend)
+      (backend-open backend)
+      (let* ((snap (load-cluster-snapshot backend id))
+             (stored-h (find "hybrid" (snapshot-schema-cards snap) :key #'schema-card-type-slug :test #'string=)))
+        (fiveam:is (equal '("base-a" "base-b") (schema-card-parent-type-slugs stored-h)))
+        (fiveam:is (null (entity-tombstoned-p (find (entity-qid e-old) (snapshot-entities snap)
+                                                    :key #'entity-qid :test #'string=)))))
+      ;; Atomic :entity-rename cascade across entity, live/retracted facts, and alignments
+      (let ((new-qid (make-qid id "new-node")))
+        (fiveam:is (= 2 (conformance-changes
+                         backend id 1
+                         :updates (list (list :entity-rename
+                                              :old-qid (entity-qid e-old)
+                                              :new-qid new-qid
+                                              :new-slug "new-node"
+                                              :aliases '("legacy" "old-node"))))))
+        (let* ((snap2 (load-cluster-snapshot backend id))
+               (renamed (find new-qid (snapshot-entities snap2) :key #'entity-qid :test #'string=))
+               (old-gone (find (entity-qid e-old) (snapshot-entities snap2) :key #'entity-qid :test #'string=))
+               (sf-subj (find (fact-id f-subj) (snapshot-facts snap2) :key #'fact-id :test #'string=))
+               (sf-obj (find (fact-id f-obj) (snapshot-facts snap2) :key #'fact-id :test #'string=))
+               (sf-ret (find (fact-id f-ret) (snapshot-facts snap2) :key #'fact-id :test #'string=))
+               (sal (first (snapshot-alignments snap2))))
+          (fiveam:is (null old-gone))
+          (fiveam:is (not (null renamed)))
+          (fiveam:is (string= "new-node" (entity-slug renamed)))
+          (fiveam:is (equal '("legacy" "old-node") (entity-aliases renamed)))
+          (fiveam:is (string= new-qid (fact-subject sf-subj)))
+          (fiveam:is (string= new-qid (object-qid (fact-object sf-obj))))
+          (fiveam:is (string= new-qid (fact-subject sf-ret)))
+          (fiveam:is (string= new-qid (alignment-left-qid sal)))
+          (fiveam:is (equal (list new-qid (entity-qid e-inv)) (alignment-distinguishing-invariant-qids sal))))
+        ;; Atomic :entity-tombstone persists across reload
+        (fiveam:is (= 3 (conformance-changes
+                         backend id 2
+                         :updates (list (list :entity-tombstone :qid new-qid :tombstoned t)))))
+        (let* ((snap3 (load-cluster-snapshot backend id))
+               (tomb (find new-qid (snapshot-entities snap3) :key #'entity-qid :test #'string=)))
+          (fiveam:is (eq t (entity-tombstoned-p tomb))))
+        ;; Round-trip Statice dump export -> import into a fresh cluster across all 3 backends
+        (let* ((kb (cartulary.engine:make-kb :backend backend))
+               (statice-dump (cartulary.engine:export-cluster-text kb id :statice :profile :reified-466 :status :active))
+               (imported (import-cluster kb "conformance-wave-c-statice" statice-dump
+                                         :format :statice-dump :if-exists :error :agent-id "importer"))
+               (restored (load-cluster-snapshot backend "conformance-wave-c-statice")))
+          (fiveam:is (= 3 (gethash "entities" (getf imported :imported-counts))))
+          (fiveam:is (= 2 (gethash "facts" (getf imported :imported-counts))))
+          (fiveam:is (= 3 (length (snapshot-entities restored))))
+          (fiveam:is (= 2 (length (snapshot-facts restored))))
+          (fiveam:is (find "conformance-wave-c-statice#new-node" (snapshot-entities restored)
+                           :key #'entity-qid :test #'string=)))))))

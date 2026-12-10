@@ -450,3 +450,96 @@
          :mode mode :tms tms
          (when include-justifications-p
            (list :include-justifications include-justifications))))
+
+;;; Round-Trip Joshua Derivation S-Expression Parser
+
+(defun joshua-sexp->string (val field)
+  (cond ((stringp val) val)
+        ((and (consp val) (eq (first val) :sym)) (string-downcase (second val)))
+        ((keywordp val) (string-downcase (symbol-name val)))
+        (t (invalid field "Expected a string or symbol for ~A, got ~S." field val))))
+
+(defun joshua-sexp->object-ref (val cluster-id)
+  (cond
+    ((eq val :absent) (make-absent-object))
+    ((and (consp val) (eq (first val) :absent) (null (rest val))) (make-absent-object))
+    ((and (consp val) (eq (first val) :entity))
+     (make-entity-object (resolve-ref (joshua-sexp->string (second val) "object.entity")
+                                      cluster-id :field "object.entity")))
+    ((and (consp val) (eq (first val) :literal))
+     (let* ((lval (second val))
+            (raw-dt (third val))
+            (dt (when raw-dt
+                  (parse-vocab 'literal-datatype (joshua-sexp->string raw-dt "object.datatype")
+                               :field "object.datatype"))))
+       (make-literal-object (if (and (consp lval) (eq (first lval) :sym)) (second lval) lval) dt)))
+    ((and (consp val) (eq (first val) :sym))
+     (make-entity-object (resolve-ref (string-downcase (second val)) cluster-id :field "object")))
+    ((stringp val)
+     (if (valid-qid-p val)
+         (make-entity-object val)
+         (make-literal-object val :string)))
+    ((integerp val) (make-literal-object val :integer))
+    ((realp val) (make-literal-object val :decimal))
+    ((or (eq val t) (null val)) (make-literal-object val :boolean))
+    (t (invalid "object" "Unsupported Joshua derivation object form ~S." val))))
+
+(defun joshua-sexp->id-list (val field)
+  (cond ((null val) '())
+        ((listp val)
+         (mapcar (lambda (item) (joshua-sexp->string item field)) val))
+        (t (invalid field "Expected a list of antecedent IDs for ~A, got ~S." field val))))
+
+(defun parse-joshua-derivations (source cluster-id)
+  "Parse Lisp S-expression Joshua derivation records (:derived :subject ... :predicate ... :object ...
+:rule ... :antecedents (...) :out-antecedents (...) :confidence ...) from string or stream SOURCE."
+  (let* ((raw-forms (read-sexp-forms source))
+         ;; Also accept a single wrapped list of (:derived ...) forms
+         (forms (if (and (= 1 (length raw-forms))
+                         (consp (first raw-forms))
+                         (consp (first (first raw-forms)))
+                         (eq (first (first (first raw-forms))) :derived))
+                    (first raw-forms)
+                    raw-forms))
+         (parsed '()))
+    (unless forms
+      (invalid "joshua-derivations" "No (:derived ...) records found in input."))
+    (dolist (form forms (nreverse parsed))
+      (unless (and (consp form) (eq (first form) :derived))
+        (invalid "joshua-derivations" "Expected a (:derived ...) form, got ~S." form))
+      (let ((plist (rest form)))
+        (unless (evenp (length plist))
+          (invalid "joshua-derivations" "Malformed plist in ~S." form))
+        (let* ((subj-raw (getf plist :subject))
+               (pred-raw (getf plist :predicate))
+               (obj-present (not (null (get-properties plist '(:object)))))
+               (obj-raw (getf plist :object))
+               (rule-raw (or (getf plist :rule) (getf plist :rule-name) "joshua-derivation"))
+               (ants (joshua-sexp->id-list (getf plist :antecedents) "antecedents"))
+               (out-ants (joshua-sexp->id-list (getf plist :out-antecedents) "out_antecedents"))
+               (conf (getf plist :confidence 1))
+               (source-ref (getf plist :source-ref)))
+          (unless subj-raw
+            (invalid "subject" "Derivation record is missing :subject."))
+          (unless pred-raw
+            (invalid "predicate" "Derivation record is missing :predicate."))
+          (unless obj-present
+            (invalid "object" "Derivation record is missing :object."))
+          (unless (and (realp conf) (<= 0 conf 1))
+            (invalid "confidence" "Derivation :confidence ~S is not in [0, 1]." conf))
+          (let* ((subject (resolve-ref (joshua-sexp->string subj-raw "subject") cluster-id :field "subject"))
+                 (predicate (check-slug (joshua-sexp->string pred-raw "predicate") :field "predicate"))
+                 (object (joshua-sexp->object-ref obj-raw cluster-id))
+                 (rule-name (joshua-sexp->string rule-raw "rule"))
+                 (eff-source (if source-ref
+                                 (joshua-sexp->string source-ref "source_ref")
+                                 (format nil "joshua:~A" rule-name))))
+            (push (list :subject subject
+                        :predicate predicate
+                        :object object
+                        :rule rule-name
+                        :antecedents ants
+                        :out-antecedents out-ants
+                        :confidence conf
+                        :source-ref eff-source)
+                  parsed)))))))

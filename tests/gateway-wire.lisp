@@ -35,6 +35,7 @@
     (stale-cluster-version -32013 409 :expected 1 :actual 2)
     (revision-immutable -32014 409 :superseded-by "a@rev2")
     (uniqueness-violation -32015 409 :predicate "serial" :subject "a#x" :existing-subject "a#y")
+    (entity-referenced -32016 409 :qid "a#x" :referencing-fact-ids '("01a24a3d-4a32-7000-8000-000000000001"))
     (backend-error -32603 503 :backend "store" :cause "offline")))
 
 (defun wire-registry ()
@@ -351,3 +352,32 @@
       (fiveam:is (eq t (gethash "isError" (wire-path (call-mcp "undefine_rule" del-args) "result"))))
       (fiveam:is (eq nil (gethash "isError" (wire-path (call-mcp "undefine_rule" del-args :agent "author") "result") :missing)))
       (fiveam:is (= -32602 (wire-path (call-mcp "define_rule" def-args :mode "catalog" :agent "author") "error" "code"))))))
+
+(fiveam:test wave-c-tools-import-formats-and-events-routes-over-http
+  (with-wire-server ()
+    ;; delete_entity, rename_entity, update_type are :general write tools
+    (let ((del-args (j "{'cluster':'nh','qid':'red-dsm','on_references':'retract','reason':'cleanup'}"))
+          (ren-args (j "{'cluster':'nh','old_slug':'red-dsm','new_slug':'red-dragon-scale-mail'}"))
+          (upd-args (j "{'cluster':'nh','type':'armor','parent_types':['equip','magic'],'preview':true}")))
+      (dolist (pair (list (cons "delete_entity" del-args)
+                          (cons "rename_entity" ren-args)
+                          (cons "update_type" upd-args)))
+        (fiveam:is (eq t (gethash "isError" (wire-path (call-mcp (car pair) (cdr pair)) "result"))))
+        (fiveam:is (eq nil (gethash "isError" (wire-path (call-mcp (car pair) (cdr pair) :agent "author") "result") :missing)))
+        (fiveam:is (= -32602 (wire-path (call-mcp (car pair) (cdr pair) :mode "catalog" :agent "author") "error" "code")))))
+    ;; POST /api/clusters/:id/import forwards ?format=statice-dump and ?format=joshua-derivations
+    (let ((st-reply (wire-request "/api/clusters/nh/import?format=statice-dump&if_exists=replace"
+                                  :method :post :body "(:COMMIT-DOMAINS)"
+                                  :headers '(("X-Cartulary-Agent" . "restorer"))))
+          (jo-reply (wire-request "/api/clusters/nh/import?format=joshua-derivations"
+                                  :method :post :body "(:derived :subject \"a\" :predicate \"p\" :object 1)"
+                                  :headers '(("X-Cartulary-Agent" . "joshua")))))
+      (fiveam:is (equal "statice-dump" (wire-path st-reply "args" "format")))
+      (fiveam:is (equal "replace" (wire-path st-reply "args" "if_exists")))
+      (fiveam:is (equal "joshua-derivations" (wire-path jo-reply "args" "format"))))
+    ;; GET /api/clusters/:id/version returns 404 for unknown cluster on mock backend
+    (wire-request "/api/clusters/missing/version" :method :get :status 404)
+    ;; GET /api/events/stream?timeout=0 returns SSE connected event and closes cleanly
+    (let ((sse (wire-request "/api/events/stream?timeout=0" :method :get :type "text/event-stream")))
+      (fiveam:is (search "event: connected" sse))
+      (fiveam:is (search "retry: 3000" sse)))))

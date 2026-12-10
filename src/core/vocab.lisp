@@ -83,6 +83,12 @@
 (define-vocabulary on-conflict-policy +on-conflict-policies+
   :dispute :reject)
 
+(define-vocabulary on-references-policy +on-references-policies+
+  :reject :retract)
+
+(define-vocabulary import-format +import-formats+
+  :jsonl :joshua-derivations :statice-dump)
+
 (define-vocabulary tool-mode +tool-modes+
   :general :catalog :synthesize :design)
 

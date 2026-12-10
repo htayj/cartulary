@@ -40,13 +40,18 @@
     (maphash (lambda (term qids) (setf (gethash term index) (sort qids #'string<))) index)
     index))
 
-(defun exact-matches (state names)
-  "QIDs whose normalized slug, canonical name or alias equals a normalized NAME, sorted."
-  (let ((index (state-term-index state)))
+(defun exact-matches (state names &key include-tombstoned)
+  "QIDs whose normalized slug, canonical name or alias equals a normalized NAME, sorted.
+Excludes tombstoned entities unless INCLUDE-TOMBSTONED is true."
+  (let ((index (state-term-index state))
+        (wm (state-wm state)))
     (sort (remove-duplicates
            (loop for name in names
                  when (stringp name)
-                   append (copy-list (gethash (normalize-term name) index)))
+                   append (loop for qid in (gethash (normalize-term name) index)
+                                for ent = (gethash qid (wm-entities wm))
+                                when (or include-tombstoned (null ent) (not (entity-tombstoned-p ent)))
+                                  collect qid))
            :test #'string=)
           #'string<)))
 
@@ -186,6 +191,57 @@ any other non-local exit drops the cached state so a half-applied JTMS is never 
                    (:entity-aliases
                     (setf (entity-aliases (editable 'cartulary.core::entities #'entity-qid (arg :qid)))
                           (copy-field-tree (arg :aliases))))
+                   (:entity-tombstone
+                    (setf (entity-tombstoned-p (editable 'cartulary.core::entities #'entity-qid (arg :qid)))
+                          (and (arg :tombstoned) t)))
+                   (:entity-rename
+                    (let* ((old-qid (arg :old-qid))
+                           (new-qid (arg :new-qid))
+                           (new-slug (arg :new-slug))
+                           (aliases (copy-field-tree (arg :aliases)))
+                           (cell (gethash old-qid (cells 'cartulary.core::entities #'entity-qid)))
+                           (old-ent (car cell)))
+                      (setf (car cell)
+                            (make-entity :cluster-id (entity-cluster-id old-ent) :slug new-slug
+                                         :canonical-name (copy-field-tree (entity-canonical-name old-ent))
+                                         :aliases aliases
+                                         :summary (copy-field-tree (entity-summary old-ent))
+                                         :type-slug (copy-field-tree (entity-type-slug old-ent))
+                                         :meta-kind (entity-meta-kind old-ent)
+                                         :stub-p (entity-stub-p old-ent)
+                                         :tombstoned-p (entity-tombstoned-p old-ent)
+                                         :created-by (copy-field-tree (entity-created-by old-ent))
+                                         :created-at (copy-field-tree (entity-created-at old-ent))))
+                      (setf (slot-value snapshot 'cartulary.core::facts)
+                            (mapcar (lambda (f)
+                                      (let ((s-hit (string= (fact-subject f) old-qid))
+                                            (o-hit (and (entity-object-p (fact-object f))
+                                                        (string= (object-qid (fact-object f)) old-qid))))
+                                        (if (or s-hit o-hit)
+                                            (let ((copy (copy-state-record f)))
+                                              (when s-hit (setf (fact-subject copy) (copy-seq new-qid)))
+                                              (when o-hit (setf (fact-object copy) (make-entity-object (copy-seq new-qid))))
+                                              copy)
+                                            f)))
+                                    (slot-value snapshot 'cartulary.core::facts)))
+                      (setf (slot-value snapshot 'cartulary.core::alignments)
+                            (mapcar (lambda (al)
+                                      (let ((l-hit (string= (alignment-left-qid al) old-qid))
+                                            (r-hit (string= (alignment-right-qid al) old-qid))
+                                            (d-hit (member old-qid (alignment-distinguishing-invariant-qids al)
+                                                           :test #'string=)))
+                                        (if (or l-hit r-hit d-hit)
+                                            (let ((copy (copy-state-record al)))
+                                              (when l-hit (setf (alignment-left-qid copy) (copy-seq new-qid)))
+                                              (when r-hit (setf (alignment-right-qid copy) (copy-seq new-qid)))
+                                              (when d-hit
+                                                (setf (alignment-distinguishing-invariant-qids copy)
+                                                      (mapcar (lambda (q) (if (string= q old-qid) (copy-seq new-qid) q))
+                                                              (alignment-distinguishing-invariant-qids copy))))
+                                              copy)
+                                            al)))
+                                    (slot-value snapshot 'cartulary.core::alignments)))
+                      (clrhash indexes)))
                    (:anchor-coverage
                     (let ((r (editable 'cartulary.core::anchors #'source-anchor-id (arg :anchor-id))))
                       (setf (source-anchor-coverage-status r) (arg :status))

@@ -935,23 +935,322 @@ function renderCellValue(resolved) {
   return h('span', {'class': 'q-cell-vals'}, nodes);
 }
 
+var HISTORY_LIMIT = 15;
 var savedByCluster = {};
+var historyByCluster = {};
+var histSeq = 0;
 var dlSeq = 0;
+
+function freshPatternState() {
+  return {
+    input: '',
+    select: '',
+    orderBy: '',
+    includeProofs: true,
+    includeInferred: true,
+    doBackwardRules: true,
+    includeImports: false,
+    lastResult: null
+  };
+}
 
 function freshState() {
   return {
+    mode: 'faceted',
     type: '',
     search: '',
     clauses: [{predicate: '', op: 'eq', value: ''}],
     sort: 'name:asc',
-    excludeStubs: false
+    excludeStubs: false,
+    pattern: freshPatternState()
   };
+}
+
+function cloneFacetedSpec(st) {
+  return {
+    type: st.type || '',
+    search: st.search || '',
+    clauses: (st.clauses || []).map(function (c) { return {predicate: c.predicate, op: c.op, value: c.value}; }),
+    sort: st.sort || 'name:asc',
+    excludeStubs: !!st.excludeStubs
+  };
+}
+
+function pad2(n) { return n < 10 ? '0' + n : String(n); }
+function formatHistTime(ts) {
+  var dt = new Date(ts || Date.now());
+  if (isNaN(dt.getTime())) return '';
+  return pad2(dt.getHours()) + ':' + pad2(dt.getMinutes()) + ':' + pad2(dt.getSeconds());
+}
+
+function facetedSummaryLabel(st) {
+  var parts = [];
+  if (st.type) parts.push(st.type === '__untyped__' ? '(untyped)' : st.type);
+  if (st.search && st.search.trim()) parts.push('"' + st.search.trim() + '"');
+  (st.clauses || []).filter(isClauseActive).forEach(function (c) {
+    var op = normalizeOp(c.op);
+    if (isUnaryOp(op)) parts.push(c.predicate + ' ' + op);
+    else parts.push(c.predicate + ' ' + (op === 'eq' ? '=' : op === 'neq' ? '!=' : op) + ' ' + String(c.value).trim());
+  });
+  var lbl = parts.length ? parts.join(' · ') : 'All entities';
+  return lbl.length > 46 ? lbl.slice(0, 45) + '…' : lbl;
+}
+
+function patternSummaryLabel(raw) {
+  var s = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!s) return 'Pattern query';
+  return s.length > 46 ? s.slice(0, 45) + '…' : s;
+}
+
+function getHistory(clusterId) {
+  if (!clusterId) return [];
+  return (historyByCluster[clusterId] || []).slice();
+}
+
+function clearHistory(clusterId) {
+  if (clusterId) historyByCluster[clusterId] = [];
+}
+
+function recordHistory(clusterId, entry) {
+  if (!clusterId || !entry) return null;
+  var list = historyByCluster[clusterId] || (historyByCluster[clusterId] = []);
+  var existingIdx = -1;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].key === entry.key && list[i].mode === entry.mode) { existingIdx = i; break; }
+  }
+  var item = Object.assign({id: ++histSeq, ts: Date.now()}, entry);
+  if (existingIdx >= 0) {
+    item.id = list[existingIdx].id;
+    list.splice(existingIdx, 1);
+  }
+  list.unshift(item);
+  if (list.length > HISTORY_LIMIT) list.length = HISTORY_LIMIT;
+  return item;
+}
+
+function tokenizeBracket(inner) {
+  var toks = [], i = 0, n = inner.length;
+  while (i < n) {
+    while (i < n && /\s/.test(inner.charAt(i))) i++;
+    if (i >= n) break;
+    var ch = inner.charAt(i);
+    if (ch === '"' || ch === '\'') {
+      var q = ch, s = '';
+      i++;
+      while (i < n && inner.charAt(i) !== q) {
+        if (inner.charAt(i) === '\\' && i + 1 < n) { i++; s += inner.charAt(i++); }
+        else s += inner.charAt(i++);
+      }
+      if (i >= n) throw new Error('Unterminated string literal in bracket clause.');
+      i++;
+      toks.push({quoted: true, value: s});
+    } else {
+      var start = i;
+      while (i < n && !/\s/.test(inner.charAt(i))) i++;
+      toks.push({quoted: false, value: inner.slice(start, i)});
+    }
+  }
+  return toks;
+}
+
+function parseAtomVal(tok) {
+  if (!tok) return '_';
+  if (tok.quoted) return {literal: tok.value};
+  var v = tok.value;
+  if (v === '_' || v.charAt(0) === '?') return v;
+  if (v === 'true') return {literal: true};
+  if (v === 'false') return {literal: false};
+  if (v === 'absent' || v === 'ABSENT') return {absent: true};
+  if (/^-?\d+$/.test(v)) return {literal: parseInt(v, 10)};
+  if (/^-?\d+\.\d+$/.test(v)) return {literal: parseFloat(v)};
+  return v;
+}
+
+function parseSingleBracket(inner) {
+  var toks = tokenizeBracket(inner);
+  if (toks.length < 2) throw new Error('Bracket clause [' + inner + '] needs at least 2 terms.');
+  var head = toks[0].value;
+  var headLow = head.toLowerCase();
+  if (headLow === 'type' && toks.length === 3 && toks[1].value.charAt(0) === '?') {
+    return {type: {var: toks[1].value, type: toks[2].value}};
+  }
+  if ((headLow === 'meta_kind' || headLow === 'meta-kind') && toks.length === 3 && toks[1].value.charAt(0) === '?') {
+    return {meta_kind: {var: toks[1].value, meta_kind: toks[2].value}};
+  }
+  if (headLow === 'absent' && toks.length === 3) {
+    return {absent: {subject: toks[1].value, predicate: toks[2].value}};
+  }
+  if (headLow === 'filter' && toks.length >= 3) {
+    var f = {var: toks[1].value, op: toks[2].value};
+    if (toks.length >= 4) {
+      var fv = parseAtomVal(toks[3]);
+      f.value = fv && typeof fv === 'object' && 'literal' in fv ? fv.literal : fv;
+    }
+    return {filter: f};
+  }
+  if (head.charAt(0) === '?' && toks.length >= 2 && /^(?:=|!=|<=|>=|<|>|contains|contains-exact|prefix|prefix-exact|present|absent|missing)$/i.test(toks[1].value)) {
+    var ff = {var: head, op: toks[1].value};
+    if (toks.length >= 3) {
+      var v2 = parseAtomVal(toks[2]);
+      ff.value = v2 && typeof v2 === 'object' && 'literal' in v2 ? v2.literal : v2;
+    }
+    return {filter: ff};
+  }
+  if (toks.length !== 3) throw new Error('Triple clause [' + inner + '] expects [predicate subject object].');
+  return {predicate: toks[0].value, subject: toks[1].value, object: parseAtomVal(toks[2])};
+}
+
+function parsePatternInput(raw) {
+  var text = String(raw || '').trim();
+  if (!text) throw new Error('Enter JSON clauses or bracket patterns like [grants-intrinsic ?armor ?i] & [blocks-attack ?i ?atk].');
+  if (text.charAt(0) === '{' || (text.charAt(0) === '[' && /^\[\s*[\{\[]/.test(text))) {
+    var parsed;
+    try { parsed = JSON.parse(text); } catch (e) { throw new Error('Invalid JSON: ' + e.message); }
+    if (parsed && !Array.isArray(parsed) && typeof parsed === 'object' && (parsed.clauses || parsed.where)) {
+      return parsed;
+    }
+    return {clauses: parsed};
+  }
+  var orGroups = [], curGroup = [];
+  var i = 0, n = text.length, pendingMod = null;
+  while (i < n) {
+    while (i < n && /[\s,&;]/.test(text.charAt(i))) i++;
+    if (i >= n) break;
+    var rest = text.slice(i);
+    if (/^(?:\||OR\b)/i.test(rest)) {
+      if (!curGroup.length) throw new Error('Unexpected OR/| without preceding clause.');
+      orGroups.push(curGroup.length === 1 ? curGroup[0] : {and: curGroup});
+      curGroup = [];
+      i += rest.charAt(0) === '|' ? 1 : 2;
+      continue;
+    }
+    if (/^AND\b/i.test(rest)) { i += 3; continue; }
+    if (/^(?:NOT\b|!|¬)/i.test(rest)) {
+      pendingMod = 'not';
+      i += /^NOT\b/i.test(rest) ? 3 : 1;
+      continue;
+    }
+    if (/^OPTIONAL\b/i.test(rest)) {
+      pendingMod = 'optional';
+      i += 8;
+      continue;
+    }
+    if (text.charAt(i) !== '[') {
+      throw new Error('Expected "[" near "' + rest.slice(0, 24) + '" (use JSON or [predicate subject object]).');
+    }
+    var end = -1, inStr = null;
+    for (var j = i + 1; j < n; j++) {
+      var c = text.charAt(j);
+      if (inStr) {
+        if (c === '\\') { j++; continue; }
+        if (c === inStr) inStr = null;
+      } else if (c === '"' || c === '\'') {
+        inStr = c;
+      } else if (c === ']') {
+        end = j;
+        break;
+      }
+    }
+    if (end < 0) throw new Error('Unclosed "[" in pattern.');
+    var cl = parseSingleBracket(text.slice(i + 1, end));
+    if (pendingMod === 'not') cl = {not: [cl]};
+    else if (pendingMod === 'optional') cl = {optional: [cl]};
+    pendingMod = null;
+    curGroup.push(cl);
+    i = end + 1;
+  }
+  if (!curGroup.length) throw new Error('No clauses parsed.');
+  if (orGroups.length) {
+    orGroups.push(curGroup.length === 1 ? curGroup[0] : {and: curGroup});
+    return {clauses: {or: orGroups}};
+  }
+  return {clauses: curGroup};
+}
+
+function parseOrderByText(text) {
+  var raw = String(text || '').trim();
+  if (!raw) return null;
+  var out = [];
+  raw.split(/[,;]+/).forEach(function (part) {
+    var toks = part.trim().split(/\s+/).filter(Boolean);
+    if (!toks.length) return;
+    var v = toks[0];
+    if (v.charAt(0) !== '?') return;
+    var dir = toks[1] && /^desc/i.test(toks[1]) ? 'desc' : 'asc';
+    out.push(toks[1] ? {var: v, direction: dir} : v);
+  });
+  return out.length ? out : null;
+}
+
+function buildPatternRequest(clusterId, pat) {
+  var parsed = parsePatternInput(pat.input);
+  var req = Object.assign({
+    cluster: clusterId,
+    include_proofs: pat.includeProofs !== false,
+    include_inferred: pat.includeInferred !== false,
+    do_backward_rules: pat.doBackwardRules !== false,
+    include_imports: !!pat.includeImports
+  }, parsed);
+  req.cluster = clusterId;
+  if (!req.select && pat.select && pat.select.trim()) {
+    var sel = pat.select.trim().split(/[\s,]+/).filter(function (s) { return s.charAt(0) === '?'; });
+    if (sel.length) req.select = sel;
+  }
+  if (!req.order_by && pat.orderBy && pat.orderBy.trim()) {
+    var ob = parseOrderByText(pat.orderBy);
+    if (ob) req.order_by = ob;
+  }
+  return req;
+}
+
+function openPatternForCluster(clusterId, patternText) {
+  var st = savedByCluster[clusterId] || (savedByCluster[clusterId] = freshState());
+  st.mode = 'pattern';
+  st.pattern = st.pattern || freshPatternState();
+  if (patternText !== undefined) st.pattern.input = patternText;
+}
+
+function isEntityLike(m, v) {
+  if (typeof v !== 'string') return false;
+  if (m && m.entity && m.entity(v)) return true;
+  return v.indexOf('#') > 0 && v.indexOf(' ') < 0;
+}
+
+function primaryQidForBinding(m, row, vars) {
+  for (var i = 0; i < vars.length; i++) {
+    var v = row[vars[i]];
+    if (isEntityLike(m, v)) return v;
+  }
+  return null;
+}
+
+function renderPatternCell(m, val) {
+  if (val === null || val === undefined) return h('span', {'class': 'mut'}, '—');
+  if (typeof val === 'object' && val.absent === true) {
+    return h('span', {'class': 'attr-absent'}, 'none (verified)');
+  }
+  if (isEntityLike(m, val)) return P(val, 'entity');
+  var bv = boolVal(val);
+  if (bv !== null) {
+    return h('span', {'class': 'attr-bool ' + (bv ? 'is-true' : 'is-false')},
+      h('span', {'class': 'attr-bmark', 'aria-hidden': 'true'}, bv ? '✓' : '×'),
+      bv ? 'true' : 'false');
+  }
+  if (typeof val === 'object') return h('code', {'class': 'q-scalar'}, JSON.stringify(val));
+  return h('span', {'class': 'q-scalar'}, formatScalar(val));
+}
+
+function isTextInputEl(el) {
+  if (!el) return false;
+  var tag = String(el.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
 }
 
 Cart.queryView = {
   OPERATORS: OPERATORS,
   PAGE_SIZE: PAGE_SIZE,
   GRAPH_SUBSET_CAP: GRAPH_SUBSET_CAP,
+  HISTORY_LIMIT: HISTORY_LIMIT,
   normalizeOp: normalizeOp,
   isUnaryOp: isUnaryOp,
   toNumber: toNumber,
@@ -969,7 +1268,13 @@ Cart.queryView = {
   buildShareUrl: buildShareUrl,
   buildGraphSubset: buildGraphSubset,
   formatTsv: formatTsv,
-  formatJson: formatJson
+  formatJson: formatJson,
+  parsePatternInput: parsePatternInput,
+  buildPatternRequest: buildPatternRequest,
+  recordHistory: recordHistory,
+  getHistory: getHistory,
+  clearHistory: clearHistory,
+  openPatternForCluster: openPatternForCluster
 };
 
 Cart.registerView({
@@ -979,9 +1284,12 @@ Cart.registerView({
     var inv = buildInverseMap(m);
     var st = savedByCluster[m.id] || (savedByCluster[m.id] = freshState());
     if (!st.clauses || !st.clauses.length) st.clauses = [{predicate: '', op: 'eq', value: ''}];
+    if (!st.pattern) st.pattern = freshPatternState();
+    if (!st.mode) st.mode = 'faceted';
 
     function applyDecoded(decoded) {
       if (!decoded) return false;
+      st.mode = 'faceted';
       st.type = decoded.type || '';
       st.search = decoded.search || '';
       st.clauses = (decoded.clauses && decoded.clauses.length)
@@ -995,8 +1303,10 @@ Cart.registerView({
     var hashApplied = applyDecoded(decodeQueryHash(ctx.hashQuery));
     if (!hashApplied && ctx.focus) {
       if (ctx.focus.type === 'type' && typeof ctx.focus.obj === 'string') {
+        st.mode = 'faceted';
         st.type = ctx.focus.obj;
       } else if (ctx.focus.type === 'predicate' && typeof ctx.focus.obj === 'string') {
+        st.mode = 'faceted';
         st.clauses = [{predicate: ctx.focus.obj, op: 'present', value: ''}];
       }
     }
@@ -1004,7 +1314,21 @@ Cart.registerView({
     var shownLimit = PAGE_SIZE;
     var lastResult = null;
     var lastActiveKey = '';
+    var activeHistId = null;
+    var cursorIdx = -1;
+    var currentRowQids = [];
+    var currentTableWrap = null;
+    var currentRowEls = [];
+    var unmounted = false;
 
+    var modeFacetBtn = h('button', {type: 'button', 'class': 'act q-mode-btn', 'data-mode': 'faceted',
+      onclick: function () { setMode('faceted'); }}, 'Faceted');
+    var modePatBtn = h('button', {type: 'button', 'class': 'act q-mode-btn', 'data-mode': 'pattern',
+      onclick: function () { setMode('pattern'); }}, 'Pattern (?var)');
+    var cursorInfoEl = h('span', {'class': 'q-cursor-info mut'});
+    var historyEl = h('div', {'class': 'q-history', hidden: true});
+
+    // Faceted controls
     var typeWrap = h('span', {'class': 'q-type-wrap'});
     var searchInput = h('input', {
       type: 'search', size: 26, value: st.search || '',
@@ -1016,10 +1340,153 @@ Cart.registerView({
     var presetsEl = h('div', {'class': 'q-presets'});
     var sortWrap = h('span', {'class': 'q-sort-wrap'});
     var countEl = h('span', {'class': 'q-count'});
+
+    // Pattern (?var) controls
+    var patInput = h('textarea', {
+      rows: 3, cols: 64, 'class': 'q-pat-input', value: st.pattern.input || '',
+      placeholder: '[grants-intrinsic ?armor ?i] & [blocks-attack ?i ?atk]   (or JSON clauses)',
+      'aria-label': 'Pattern query clauses'
+    });
+    var patSelectIn = h('input', {type: 'text', size: 18, 'class': 'q-pat-select', value: st.pattern.select || '',
+      placeholder: '?armor ?atk', 'aria-label': 'Select variables'});
+    var patOrderIn = h('input', {type: 'text', size: 18, 'class': 'q-pat-order', value: st.pattern.orderBy || '',
+      placeholder: '?armor asc', 'aria-label': 'Order by variables'});
+    var patProofsChk = h('input', {type: 'checkbox', 'class': 'q-pat-proofs', checked: st.pattern.includeProofs !== false, 'aria-label': 'Include proofs'});
+    var patInferredChk = h('input', {type: 'checkbox', checked: st.pattern.includeInferred !== false, 'aria-label': 'Include inferred'});
+    var patBwdChk = h('input', {type: 'checkbox', checked: st.pattern.doBackwardRules !== false, 'aria-label': 'Backward rules'});
+    var patImportsChk = h('input', {type: 'checkbox', checked: !!st.pattern.includeImports, 'aria-label': 'Include imports'});
+    var patCountEl = h('span', {'class': 'q-count q-pat-count'});
+    var patErrEl = h('div', {'class': 'err-inline q-pat-err', role: 'alert'});
+    var patRunBtn = d.button('Run Pattern', function () { runPatternQuery(); }, {'class': 'act primary q-pat-run'});
+
     var resultsEl = h('div', {'class': 'q-results'});
 
     var compassEnabled = !!(ctx.isEnabled && ctx.isEnabled('compass'));
     var graphEnabled = !ctx.isEnabled || !!ctx.isEnabled('graph');
+    var jtmsEnabled = !ctx.isEnabled || !!ctx.isEnabled('jtms');
+
+    function syncCursorUi(notifyFocus) {
+      for (var i = 0; i < currentRowEls.length; i++) {
+        var on = i === cursorIdx;
+        currentRowEls[i].classList.toggle('q-cursor', on);
+        currentRowEls[i].setAttribute('aria-selected', String(on));
+        if (on && currentRowEls[i].scrollIntoView) currentRowEls[i].scrollIntoView({block: 'nearest'});
+      }
+      if (currentRowQids.length && cursorIdx >= 0 && cursorIdx < currentRowQids.length) {
+        d.replace(cursorInfoEl, 'candidate ' + (cursorIdx + 1) + '/' + currentRowQids.length + ' · C-n/C-p or j/k');
+        var qid = currentRowQids[cursorIdx];
+        if (notifyFocus && qid && ctx.setFocus) ctx.setFocus(qid, 'entity');
+      } else {
+        d.replace(cursorInfoEl, currentRowQids.length ? 'C-n/C-p or j/k to step candidates' : '');
+      }
+    }
+
+    function stepCandidate(delta) {
+      if (!currentRowQids.length) return;
+      if (cursorIdx < 0) {
+        cursorIdx = delta > 0 ? 0 : currentRowQids.length - 1;
+      } else {
+        cursorIdx = Math.max(0, Math.min(currentRowQids.length - 1, cursorIdx + delta));
+      }
+      syncCursorUi(true);
+    }
+
+    function attachTableKeys(wrap) {
+      wrap.addEventListener('keydown', function (ev) {
+        if (ev.__cartQueryHandled) return;
+        if (ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+          var k = String(ev.key || '').toLowerCase();
+          if (k === 'n') { ev.__cartQueryHandled = true; ev.preventDefault(); stepCandidate(1); return; }
+          if (k === 'p') { ev.__cartQueryHandled = true; ev.preventDefault(); stepCandidate(-1); return; }
+        }
+        if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !isTextInputEl(ev.target)) {
+          if (ev.key === 'j') { ev.__cartQueryHandled = true; ev.preventDefault(); stepCandidate(1); return; }
+          if (ev.key === 'k') { ev.__cartQueryHandled = true; ev.preventDefault(); stepCandidate(-1); return; }
+        }
+      });
+    }
+
+    function onDocKeydown(ev) {
+      if (unmounted || ev.__cartQueryHandled) return;
+      if (ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        var k = String(ev.key || '').toLowerCase();
+        if (k === 'n') { ev.__cartQueryHandled = true; ev.preventDefault(); stepCandidate(1); return; }
+        if (k === 'p') { ev.__cartQueryHandled = true; ev.preventDefault(); stepCandidate(-1); return; }
+      }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !isTextInputEl(ev.target)) {
+        var tableFocused = currentTableWrap && (document.activeElement === currentTableWrap ||
+          (currentTableWrap.contains && currentTableWrap.contains(document.activeElement)));
+        if (tableFocused) {
+          if (ev.key === 'j') { ev.__cartQueryHandled = true; ev.preventDefault(); stepCandidate(1); return; }
+          if (ev.key === 'k') { ev.__cartQueryHandled = true; ev.preventDefault(); stepCandidate(-1); return; }
+        }
+      }
+    }
+    document.addEventListener('keydown', onDocKeydown);
+
+    function renderHistory() {
+      var list = getHistory(m.id);
+      d.clear(historyEl);
+      if (!list.length) { historyEl.hidden = true; return; }
+      historyEl.hidden = false;
+      d.add(historyEl,
+        h('span', {'class': 'mut q-hist-lbl-h'}, 'Queries:'),
+        list.map(function (item) {
+          var cls = 'q-hist-chip' + (item.id === activeHistId ? ' active' : '') + (item.mode === 'pattern' ? ' is-pattern' : '');
+          return h('button', {
+            type: 'button', 'class': cls, 'data-hist-id': String(item.id),
+            title: (item.mode === 'pattern' ? 'Pattern: ' : 'Faceted: ') + item.label + ' (' + item.count + ' at ' + formatHistTime(item.ts) + ')',
+            onclick: function () { restoreHistory(item); }
+          },
+          item.mode === 'pattern' ? h('span', {'class': 'q-hist-tag'}, '?var') : null,
+          h('span', {'class': 'q-hist-txt'}, item.label),
+          h('span', {'class': 'q-hist-meta mut'}, ' (' + item.count + ' · ' + formatHistTime(item.ts) + ')'));
+        }),
+        list.length > 1 ? h('button', {
+          type: 'button', 'class': 'q-hist-clear mut', title: 'Clear query history for this cluster',
+          onclick: function () { clearHistory(m.id); activeHistId = null; renderHistory(); }
+        }, 'Clear') : null);
+    }
+
+    function restoreHistory(item) {
+      if (!item) return;
+      activeHistId = item.id;
+      if (item.mode === 'pattern' && item.patternState) {
+        st.mode = 'pattern';
+        st.pattern = Object.assign(freshPatternState(), item.patternState);
+        patInput.value = st.pattern.input || '';
+        patSelectIn.value = st.pattern.select || '';
+        patOrderIn.value = st.pattern.orderBy || '';
+        patProofsChk.checked = st.pattern.includeProofs !== false;
+        patInferredChk.checked = st.pattern.includeInferred !== false;
+        patBwdChk.checked = st.pattern.doBackwardRules !== false;
+        patImportsChk.checked = !!st.pattern.includeImports;
+        syncModePanels();
+        if (st.pattern.lastResult) {
+          renderPatternResults(st.pattern.lastResult);
+        } else {
+          runPatternQuery({skipHistory: true});
+        }
+        renderHistory();
+      } else if (item.spec) {
+        st.mode = 'faceted';
+        st.type = item.spec.type || '';
+        st.search = item.spec.search || '';
+        st.clauses = (item.spec.clauses || []).map(function (c) { return {predicate: c.predicate, op: c.op, value: c.value}; });
+        if (!st.clauses.length) st.clauses = [{predicate: '', op: 'eq', value: ''}];
+        st.sort = item.spec.sort || 'name:asc';
+        st.excludeStubs = !!item.spec.excludeStubs;
+        searchInput.value = st.search;
+        stubChk.checked = st.excludeStubs;
+        shownLimit = PAGE_SIZE;
+        lastActiveKey = '';
+        syncModePanels();
+        buildTypeSelect();
+        renderClauses();
+        runQuery({skipHistory: true});
+        renderHistory();
+      }
+    }
 
     function buildTypeSelect() {
       var tc = typeCounts(m, {excludeStubs: st.excludeStubs});
@@ -1169,7 +1636,7 @@ Cart.registerView({
         }));
     }
 
-    function renderRow(row, activePreds) {
+    function renderRow(row, activePreds, idx) {
       var compassBtn = compassEnabled ? h('button', {
         type: 'button', 'class': 'q-compass-btn',
         title: 'Open ' + row.name + ' in Compass',
@@ -1188,7 +1655,10 @@ Cart.registerView({
       });
       var sumCell = h('td', {'class': 'q-sum-cell'},
         row.summary ? h('div', {'class': 'q-sum', title: row.summary}, row.summary) : h('span', {'class': 'mut'}, '—'));
-      return h('tr', {'data-qid': row.qid}, entityCell, typeCell, dynCells, sumCell);
+      return h('tr', {
+        'data-qid': row.qid, 'data-row-idx': String(idx), 'class': 'q-row',
+        onclick: function () { cursorIdx = idx; syncCursorUi(true); }
+      }, entityCell, typeCell, dynCells, sumCell);
     }
 
     function renderResults(res) {
@@ -1205,7 +1675,12 @@ Cart.registerView({
             : 'Show ' + res.totalMatches + ' matched ' + (res.totalMatches === 1 ? 'entity' : 'entities') + ' in Graph');
       }
       d.clear(resultsEl);
+      currentRowQids = [];
+      currentRowEls = [];
+      currentTableWrap = null;
+      cursorIdx = -1;
       if (!res.totalMatches) {
+        syncCursorUi(false);
         d.add(resultsEl, h('p', {'class': 'mut q-empty'}, 'No entities match the current filters.'));
         return;
       }
@@ -1215,8 +1690,18 @@ Cart.registerView({
         h('th', null, 'Type'),
         preds.map(function (p) { return h('th', {'class': 'q-pred-th'}, P(p, 'predicate')); }),
         h('th', null, 'Summary')));
-      var tbody = h('tbody', null, res.rows.map(function (row) { return renderRow(row, preds); }));
-      d.add(resultsEl, h('div', {'class': 'q-table-wrap'}, h('table', {'class': 'grid q-table'}, thead, tbody)));
+      var trs = res.rows.map(function (row, idx) {
+        currentRowQids.push(row.qid);
+        return renderRow(row, preds, idx);
+      });
+      currentRowEls = trs;
+      var tbody = h('tbody', null, trs);
+      var wrap = h('div', {'class': 'q-table-wrap', tabindex: '0', 'aria-label': 'Query results table'}, h('table', {'class': 'grid q-table'}, thead, tbody));
+      attachTableKeys(wrap);
+      currentTableWrap = wrap;
+      cursorIdx = trs.length ? 0 : -1;
+      syncCursorUi(false);
+      d.add(resultsEl, wrap);
       if (res.hasMore) {
         var remaining = res.totalMatches - res.rows.length;
         var nextStep = Math.min(PAGE_SIZE, remaining);
@@ -1236,6 +1721,115 @@ Cart.registerView({
       }
     }
 
+    function renderPatternResults(res) {
+      d.clear(resultsEl);
+      currentRowQids = [];
+      currentRowEls = [];
+      currentTableWrap = null;
+      cursorIdx = -1;
+      if (!res) {
+        d.replace(patCountEl, '');
+        syncCursorUi(false);
+        d.add(resultsEl, h('p', {'class': 'mut q-empty'}, 'Enter a ?var pattern (JSON or bracket clauses like [grants-intrinsic ?armor ?i] & [blocks-attack ?i ?atk]) and click Run Pattern.'));
+        return;
+      }
+      var bindings = res.bindings || [];
+      var vars = Array.isArray(res.variables) && res.variables.length
+        ? res.variables.slice()
+        : (bindings.length ? Object.keys(bindings[0]).filter(function (k) { return k !== '_proof'; }) : []);
+      var hasProofs = bindings.some(function (b) { return b && b._proof; });
+      var total = typeof res.total === 'number' ? res.total : bindings.length;
+      d.replace(patCountEl, total + ' binding' + (total === 1 ? '' : 's') + (vars.length ? ' · ' + vars.join(', ') : ''));
+      if (!bindings.length) {
+        syncCursorUi(false);
+        d.add(resultsEl, h('p', {'class': 'mut q-empty'}, 'Pattern matched 0 bindings.'));
+        return;
+      }
+      var thead = h('thead', null, h('tr', null,
+        vars.map(function (v) { return h('th', {'class': 'q-pred-th'}, v); }),
+        hasProofs ? h('th', null, 'Proof') : null));
+      var trs = bindings.map(function (row, idx) {
+        var qid = primaryQidForBinding(m, row, vars);
+        currentRowQids.push(qid);
+        var cells = vars.map(function (v) {
+          return h('td', {'class': 'q-pat-cell'}, renderPatternCell(m, row[v]));
+        });
+        var proofCell = null;
+        if (hasProofs) {
+          var pf = row._proof;
+          var fids = pf && Array.isArray(pf.fact_ids) ? pf.fact_ids : [];
+          var primaryFid = fids.filter(function (fid) { return m.facts && m.facts.has(fid); })[0] || fids[0] || null;
+          var explainBtn = primaryFid && jtmsEnabled ? d.button('Explain', function (ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            var fObj = (m.facts && m.facts.get(primaryFid)) || {id: primaryFid};
+            ctx.navigate('jtms', fObj, 'fact');
+          }, {'class': 'act q-explain-btn', 'data-fact-id': primaryFid, title: 'Inspect proof fact ' + d.shortId(primaryFid) + ' in JTMS'}) : null;
+          proofCell = h('td', {'class': 'q-proof-cell'},
+            fids.length ? h('span', {'class': 'q-proof-wrap'},
+              h('span', {'class': 'mut q-proof-cnt'}, fids.length + ' fact' + (fids.length === 1 ? '' : 's')),
+              explainBtn) : h('span', {'class': 'mut'}, '—'));
+        }
+        return h('tr', {
+          'data-qid': qid || null, 'data-row-idx': String(idx), 'class': 'q-row',
+          onclick: function () { cursorIdx = idx; syncCursorUi(true); }
+        }, cells, proofCell);
+      });
+      currentRowEls = trs;
+      var tbody = h('tbody', null, trs);
+      var wrap = h('div', {'class': 'q-table-wrap', tabindex: '0', 'aria-label': 'Pattern query results table'}, h('table', {'class': 'grid q-table q-pat-table'}, thead, tbody));
+      attachTableKeys(wrap);
+      currentTableWrap = wrap;
+      cursorIdx = trs.length ? 0 : -1;
+      syncCursorUi(false);
+      d.add(resultsEl, wrap);
+    }
+
+    function runPatternQuery(opts) {
+      d.clear(patErrEl);
+      st.pattern.input = patInput.value;
+      st.pattern.select = patSelectIn.value;
+      st.pattern.orderBy = patOrderIn.value;
+      st.pattern.includeProofs = !!patProofsChk.checked;
+      st.pattern.includeInferred = !!patInferredChk.checked;
+      st.pattern.doBackwardRules = !!patBwdChk.checked;
+      st.pattern.includeImports = !!patImportsChk.checked;
+      var req;
+      try {
+        req = buildPatternRequest(m.id, st.pattern);
+      } catch (e) {
+        d.replace(patErrEl, e.message);
+        return Promise.resolve(null);
+      }
+      var api = ctx.api || Cart.api;
+      if (!api || typeof api.tool !== 'function') {
+        d.replace(patErrEl, 'Query API is unavailable.');
+        return Promise.resolve(null);
+      }
+      d.replace(patCountEl, 'Running…');
+      return Promise.resolve(api.tool('query', 'general', req)).then(function (res) {
+        if (unmounted) return res;
+        st.pattern.lastResult = res;
+        if (!(opts && opts.skipHistory)) {
+          var hist = recordHistory(m.id, {
+            mode: 'pattern',
+            key: JSON.stringify(req),
+            label: patternSummaryLabel(st.pattern.input),
+            count: typeof res.total === 'number' ? res.total : (res.bindings ? res.bindings.length : 0),
+            patternState: Object.assign({}, st.pattern, {lastResult: res})
+          });
+          if (hist) activeHistId = hist.id;
+          renderHistory();
+        }
+        renderPatternResults(res);
+        return res;
+      }, function (e) {
+        if (unmounted) return null;
+        d.replace(patCountEl, '');
+        d.replace(patErrEl, e && e.message ? e.message : String(e));
+        return null;
+      });
+    }
+
     function runQuery(opts) {
       var res = evaluateQuery(m, {
         type: st.type,
@@ -1252,8 +1846,20 @@ Cart.registerView({
         lastActiveKey = activeKey;
         buildSortSelect(res.activePredicates);
       }
+      var qs = encodeQueryHash(st);
       if (!(opts && opts.skipHash) && ctx.setHashQuery) {
-        ctx.setHashQuery(encodeQueryHash(st));
+        ctx.setHashQuery(qs);
+      }
+      if (!(opts && opts.skipHistory)) {
+        var hist = recordHistory(m.id, {
+          mode: 'faceted',
+          key: qs || '__all__',
+          label: facetedSummaryLabel(st),
+          count: res.totalMatches,
+          spec: cloneFacetedSpec(st)
+        });
+        if (hist) activeHistId = hist.id;
+        renderHistory();
       }
       renderResults(res);
     }
@@ -1274,6 +1880,9 @@ Cart.registerView({
       buildTypeSelect();
       renderClauses();
       runQuery();
+    });
+    patInput.addEventListener('keydown', function (ev) {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); runPatternQuery(); }
     });
 
     var addBtn = d.button('+ Add filter', function () {
@@ -1318,7 +1927,7 @@ Cart.registerView({
       copyText(formatJson(lastResult), 'JSON', lastResult.totalMatches);
     }, {title: 'Copy all matching rows as JSON'});
 
-    var builderCard = h('div', {'class': 'card q-builder'},
+    var facetedPanel = h('div', {'class': 'q-faceted-panel'},
       h('div', {'class': 'bar q-top-bar'},
         typeWrap,
         d.field('Search', searchInput),
@@ -1336,12 +1945,61 @@ Cart.registerView({
         jsonBtn),
       presetsEl);
 
+    var patternPanel = h('div', {'class': 'q-pattern-panel', hidden: true},
+      h('div', {'class': 'q-pat-box'}, patInput),
+      h('div', {'class': 'bar q-pat-opts'},
+        d.field('Select', patSelectIn),
+        d.field('Order by', patOrderIn),
+        d.field('Include proofs', patProofsChk),
+        d.field('Inferred', patInferredChk),
+        d.field('Backward rules', patBwdChk),
+        d.field('Imports', patImportsChk),
+        h('span', {'class': 'q-spacer'}),
+        patCountEl,
+        patRunBtn),
+      patErrEl);
+
+    var modeBar = h('div', {'class': 'bar q-mode-bar'},
+      h('span', {'class': 'mut q-mode-lbl'}, 'Mode:'),
+      h('span', {'class': 'q-mode-group', role: 'group', 'aria-label': 'Query mode'}, modeFacetBtn, modePatBtn),
+      h('span', {'class': 'q-spacer'}),
+      cursorInfoEl);
+
+    function syncModePanels() {
+      var isPat = st.mode === 'pattern';
+      facetedPanel.hidden = isPat;
+      patternPanel.hidden = !isPat;
+      modeFacetBtn.classList.toggle('primary', !isPat);
+      modeFacetBtn.setAttribute('aria-pressed', String(!isPat));
+      modePatBtn.classList.toggle('primary', isPat);
+      modePatBtn.setAttribute('aria-pressed', String(isPat));
+    }
+
+    function setMode(nextMode) {
+      if (nextMode !== 'faceted' && nextMode !== 'pattern') return;
+      st.mode = nextMode;
+      syncModePanels();
+      if (nextMode === 'faceted') {
+        runQuery({skipHistory: true});
+      } else {
+        renderPatternResults(st.pattern.lastResult);
+      }
+    }
+
+    var builderCard = h('div', {'class': 'card q-builder'}, modeBar, historyEl, facetedPanel, patternPanel);
+
     d.replace(el, h('div', {'class': 'query-view'}, builderCard, resultsEl));
     buildTypeSelect();
     renderClauses();
     renderPresets();
     buildSortSelect([]);
-    runQuery();
+    syncModePanels();
+    renderHistory();
+    if (st.mode === 'pattern') {
+      renderPatternResults(st.pattern.lastResult);
+    } else {
+      runQuery();
+    }
 
     return {
       onQuery: function (qs) {
@@ -1350,6 +2008,7 @@ Cart.registerView({
           stubChk.checked = !!st.excludeStubs;
           shownLimit = PAGE_SIZE;
           lastActiveKey = '';
+          syncModePanels();
           buildTypeSelect();
           renderClauses();
           runQuery({skipHash: true});
@@ -1357,15 +2016,19 @@ Cart.registerView({
       },
       focus: function (obj, type) {
         if (type === 'type' && typeof obj === 'string') {
+          st.mode = 'faceted';
           st.type = obj;
           shownLimit = PAGE_SIZE;
+          syncModePanels();
           buildTypeSelect();
           renderClauses();
           runQuery();
         } else if (type === 'predicate' && typeof obj === 'string') {
+          st.mode = 'faceted';
           st.clauses = [{predicate: obj, op: 'present', value: ''}];
           shownLimit = PAGE_SIZE;
           lastActiveKey = '';
+          syncModePanels();
           renderClauses();
           runQuery();
         }
@@ -1377,7 +2040,12 @@ Cart.registerView({
         renderClauses();
         renderPresets();
         lastActiveKey = '';
-        runQuery();
+        if (st.mode === 'faceted') runQuery({skipHistory: true});
+        else renderPatternResults(st.pattern.lastResult);
+      },
+      unmount: function () {
+        unmounted = true;
+        document.removeEventListener('keydown', onDocKeydown);
       }
     };
   }

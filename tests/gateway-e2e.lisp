@@ -204,7 +204,22 @@
                 (fiveam:is (equal "lab#bridge" (wire-path qres "bindings" 0 "?x")))
                 (fiveam:is (equal "lab#port" (wire-path qres "bindings" 0 "?y"))))
               (let ((removed (tool "undefine_rule" (j "{'cluster':'lab','name':'bridge-links'}") :actor "author")))
-                (fiveam:is (equal "bridge-links" (gethash "deleted" removed)))))))))
+                (fiveam:is (equal "bridge-links" (gethash "deleted" removed)))))
+            ;; Exercise Wave C tools (update_type, rename_entity, delete_entity) on lab-copy over REST & MCP
+            (let ((upd (tool "update_type"
+                             (j "{'cluster':'lab-copy','type':'device','preview':true,
+                                  'expected_predicates':[{'slug':'serial','cardinality':'single','value_kind':'literal'}]}")
+                             :actor "author")))
+              (fiveam:is (eq t (gethash "preview" upd)))
+              (fiveam:is (eq nil (gethash "applied" upd))))
+            (let ((ren (tool "rename_entity"
+                             (j "{'cluster':'lab-copy','old_slug':'port','new_slug':'uplink-port'}")
+                             :actor "author")))
+              (fiveam:is (equal "lab-copy#uplink-port" (gethash "new_qid" ren))))
+            (let ((del (tool "delete_entity"
+                             (j "{'cluster':'lab-copy','qid':'uplink-port','on_references':'retract','reason':'retired'}")
+                             :actor "author")))
+              (fiveam:is (eq t (gethash "tombstoned" del))))))))
     (nreverse transcript)))
 
 (defun run-baseline-session (transport)
@@ -1168,6 +1183,167 @@
              (progn
                (backend-reset backend)
                (unwind-protect (run-wave-b-e2e backend kb)
+                 (backend-reset backend)))
+          (backend-close backend)))
+      (fiveam:skip "BACKEND is not postgres")))
+
+;;; Wave C E2E (memory + postgres): delete_entity, rename_entity, multi-parent & update_type preview/apply,
+;;; Statice dump & Joshua derivation round-trip, /api/clusters/:id/version, and live SSE /api/events/stream!
+
+(defun run-wave-c-e2e (backend kb)
+  (let* ((server (gw:start-server :port 0 :backend backend :context kb))
+         (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
+    (unwind-protect
+         (flet ((tool (name args &key (actor "agent") (status 200))
+                  (e2e-tool :rest name args :actor actor :status status)))
+           (tool "create_cluster" (j "{'id':'wc-e2e','description':'Wave C E2E','layer_kind':'general'}"))
+           ;; 1. Multiple parent_types + write-time cycle rejection + update_type preview vs apply
+           (tool "define_type"
+                 (j "{'cluster':'wc-e2e','type':'base-a','expected_predicates':[{'slug':'pa','cardinality':'single','value_kind':'literal'}]}"))
+           (tool "define_type"
+                 (j "{'cluster':'wc-e2e','type':'base-b','expected_predicates':[{'slug':'pb','cardinality':'single','value_kind':'literal'}]}"))
+           (let ((child (tool "define_type"
+                              (j "{'cluster':'wc-e2e','type':'child','parent_types':['base-a','base-b'],
+                                   'expected_predicates':[{'slug':'pc','cardinality':'multi','value_kind':'entity'}]}"))))
+             (fiveam:is (equalp #("pa" "pb" "pc") (gethash "inherited_expected" child))))
+           ;; Cycle rejection returns HTTP 400
+           (tool "define_type"
+                 (j "{'cluster':'wc-e2e','type':'base-a','parent_type':'child',
+                      'expected_predicates':[{'slug':'px','cardinality':'single','value_kind':'literal'}]}")
+                 :status 400)
+           (let* ((told (tool "tell"
+                              (j "{'cluster':'wc-e2e','source_ref':'src1',
+                                   'entities':[{'slug':'node-a','canonical_name':'Node A','type':'child'},
+                                               {'slug':'node-b','canonical_name':'Node B','type':'base-a'}],
+                                   'facts':[{'subject':'node-a','predicate':'pc','object':{'entity':'node-b'}},
+                                            {'subject':'node-a','predicate':'pa','object':{'literal':'v1','datatype':'string'}}]}")))
+                  (f-pc (wire-path told "fact_ids" 0))
+                  (ver-before (gethash "cluster_version" told)))
+             ;; update_type preview does not bump version
+             (let ((prev (tool "update_type"
+                               (j "{'cluster':'wc-e2e','type':'child',
+                                    'expected_predicates':[{'slug':'pd','cardinality':'single','value_kind':'literal'}],
+                                    'preview':true}"))))
+               (fiveam:is (eq t (gethash "preview" prev)))
+               (fiveam:is (eq nil (gethash "applied" prev)))
+               (fiveam:is (= ver-before (gethash "cluster_version" prev)))
+               (fiveam:is (= 1 (gethash "affected_entities" prev))))
+             ;; update_type apply bumps version
+             (let ((applied (tool "update_type"
+                                  (j "{'cluster':'wc-e2e','type':'child',
+                                       'expected_predicates':[{'slug':'pd','cardinality':'single','value_kind':'literal'}],
+                                       'preview':false}"))))
+               (fiveam:is (eq t (gethash "applied" applied)))
+               (fiveam:is (= (1+ ver-before) (gethash "cluster_version" applied))))
+             ;; 2. Fast version poll endpoint
+             (let ((vinfo (wire-request "/api/clusters/wc-e2e/version" :method :get)))
+               (fiveam:is (equal "wc-e2e" (gethash "cluster" vinfo)))
+               (fiveam:is (= (1+ ver-before) (gethash "version" vinfo))))
+             ;; 3. Live SSE stream receives a real cluster_version event from a concurrent commit!
+             (let* ((sse-result nil)
+                    (sse-status nil)
+                    (sse-ctype nil)
+                    (sse-error nil)
+                    (url *wire-url*)
+                    (reader (bt:make-thread
+                             (lambda ()
+                               (handler-case
+                                   (multiple-value-bind (body status headers)
+                                       (dex:request (concatenate 'string url "/api/events/stream?cluster=wc-e2e&max_events=1&timeout=5")
+                                                    :method :get :keep-alive nil :proxy nil :force-string t)
+                                     (setf sse-result body
+                                           sse-status status
+                                           sse-ctype (gethash "content-type" headers)))
+                                 (error (e) (setf sse-error e))))
+                             :name "wave-c-sse-reader")))
+               (sleep 0.1)
+               ;; Rename entity while SSE reader is subscribed!
+               (let ((ren (tool "rename_entity"
+                                (j "{'cluster':'wc-e2e','old_slug':'node-a','new_slug':'node-alpha'}"))))
+                 (fiveam:is (equal "wc-e2e#node-alpha" (gethash "new_qid" ren)))
+                 (fiveam:is (= 2 (gethash "updated_facts" ren))))
+               (bt:join-thread reader)
+               (fiveam:is (null sse-error) "SSE reader failed: ~A" sse-error)
+               (fiveam:is (= 200 (or sse-status 0)))
+               (fiveam:is (search "text/event-stream" (or sse-ctype "")))
+               (fiveam:is (search "event: connected" sse-result))
+               (fiveam:is (search "event: cluster_version" sse-result))
+               (fiveam:is (search "\"cluster\":\"wc-e2e\"" sse-result)))
+             ;; 4. Round-trip Statice dump export -> import over HTTP
+             (let* ((dump (wire-request "/api/clusters/wc-e2e/export?format=statice&profile=reified-466&status=active"
+                                        :method :get :type "text/x-lisp"))
+                    (imp (wire-request "/api/clusters/wc-e2e-clone/import?format=statice-dump&if_exists=error"
+                                       :method :post :body dump
+                                       :headers '(("X-Cartulary-Agent" . "restorer")))))
+               (fiveam:is (equal "wc-e2e-clone" (wire-path imp "cluster" "id")))
+               (fiveam:is (= 2 (wire-path imp "imported_counts" "entities")))
+               (fiveam:is (= 2 (wire-path imp "imported_counts" "facts")))
+               (let ((asked (tool "ask" (j "{'cluster':'wc-e2e-clone','pattern':{'subject':'node-alpha'}}"))))
+                 (fiveam:is (= 2 (gethash "total" asked)))))
+             ;; 5. Joshua derivations import over HTTP + explain + untell JTMS cascade
+             (let* ((sexp (format nil "(:derived :subject \"node-alpha\" :predicate \"derived-rel\" :object (:entity \"node-b\")
+                                                 :rule \"e2e-joshua\" :antecedents (~S) :confidence 0.85)"
+                                  f-pc))
+                    (imp (wire-request "/api/clusters/wc-e2e/import?format=joshua-derivations"
+                                       :method :post :body sexp
+                                       :headers '(("X-Cartulary-Agent" . "joshua"))))
+                    (asked (tool "ask" (j "{'cluster':'wc-e2e','pattern':{'subject':'node-alpha','predicate':'derived-rel'}}")))
+                    (dfid (wire-path asked "facts" 0 "id"))
+                    (exp (tool "explain" (json-object "cluster" "wc-e2e" "fact_id" dfid))))
+               (fiveam:is (= 1 (wire-path imp "imported_counts" "facts")))
+               (fiveam:is (equal "rule" (wire-path exp "tree" "support")))
+               (fiveam:is (equal "e2e-joshua" (wire-path exp "tree" "rule")))
+               ;; 6. delete_entity reject (409) vs retract (200) + hidden from list_all/ask unless include_tombstoned
+               (let ((rej (tool "delete_entity"
+                                (j "{'cluster':'wc-e2e','qid':'node-alpha','on_references':'reject'}")
+                                :status 409)))
+                 (fiveam:is (equal "entity-referenced" (wire-path rej "error" "condition"))))
+               (let ((del (tool "delete_entity"
+                                (j "{'cluster':'wc-e2e','qid':'node-alpha','on_references':'retract','reason':'done'}"))))
+                 (fiveam:is (eq t (gethash "tombstoned" del)))
+                 (fiveam:is (>= (length (gethash "retracted_facts" del)) 2)))
+               (fiveam:is (= 0 (gethash "total" (tool "list_all" (j "{'cluster':'wc-e2e','type':'child'}")))))
+               (fiveam:is (= 1 (gethash "total" (tool "list_all" (j "{'cluster':'wc-e2e','type':'child','include_tombstoned':true}"))))))))
+      (gw:stop-server server))))
+
+(fiveam:test wave-c-e2e-memory
+  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
+         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+    (unwind-protect (run-wave-c-e2e backend kb)
+      (backend-close backend))))
+
+(fiveam:test wave-c-e2e-postgres
+  (if (equal (uiop:getenv "BACKEND") "postgres")
+      (let* ((backend (make-conformance-backend))
+             (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
+        (backend-open backend)
+        (unwind-protect
+             (progn
+               (backend-reset backend)
+               (unwind-protect
+                    (progn
+                      (run-wave-c-e2e backend kb)
+                      ;; Verify PostgreSQL pg_notify('cartulary_cluster', ...) fires on commit
+                      (let ((listener (postmodern:connect
+                                       (cartulary.postgres::db-name backend)
+                                       (cartulary.postgres::db-user backend)
+                                       (cartulary.postgres::db-password backend)
+                                       (cartulary.postgres::db-host backend)
+                                       :port (cartulary.postgres::db-port backend))))
+                        (unwind-protect
+                             (let ((postmodern:*database* listener))
+                               (postmodern:execute "LISTEN cartulary_cluster")
+                               (engine:create-cluster kb :id "pg-notify-check"
+                                                         :description "pg_notify verification"
+                                                         :layer-kind :general
+                                                         :agent-id "tester")
+                               (multiple-value-bind (channel payload)
+                                   (cl-postgres:wait-for-notification listener)
+                                 (fiveam:is (equal "cartulary_cluster" channel))
+                                 (let ((parsed (and (stringp payload) (parse-json payload))))
+                                   (fiveam:is (equal "pg-notify-check" (and parsed (gethash "cluster" parsed))))
+                                   (fiveam:is (= 1 (or (and parsed (gethash "version" parsed)) 0))))))
+                          (postmodern:disconnect listener))))
                  (backend-reset backend)))
           (backend-close backend)))
       (fiveam:skip "BACKEND is not postgres")))

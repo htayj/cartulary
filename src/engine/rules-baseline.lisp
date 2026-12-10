@@ -13,7 +13,7 @@
 
 (defun undefined-entity-p (wm qid)
   (let ((entity (gethash qid (wm-entities wm))))
-    (or (null entity) (entity-stub-p entity))))
+    (or (null entity) (and (entity-stub-p entity) (not (entity-tombstoned-p entity))))))
 
 (define-finding-rule dangling-stub-frontier (wm)
   "Own-cluster QIDs referenced by live facts that are stubs or have no entity record."
@@ -48,10 +48,10 @@ children point to via one of these predicates is not flagged as missing it.")
                  (wm-facts-referencing wm qid)))))
 
 (define-finding-rule missing-expected-facets (wm)
-  "Defined entities lacking live facts for predicates their type's schema-card closure expects."
+  "Defined non-tombstoned entities lacking live facts for predicates their type's schema-card closure expects."
   (loop for entity being the hash-values of (wm-entities wm)
         for type = (entity-type-slug entity)
-        when (and type (not (entity-stub-p entity)))
+        when (and type (not (entity-stub-p entity)) (not (entity-tombstoned-p entity)))
           append (let* ((qid (entity-qid entity))
                         (missing (remove-if (lambda (predicate)
                                               (expected-facet-satisfied-p wm qid predicate))

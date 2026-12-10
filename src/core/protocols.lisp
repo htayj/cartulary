@@ -54,6 +54,43 @@
   (:documentation "Atomically create or replace CLUSTER-ID with SNAPSHOT.
 IF-EXISTS is :error or :replace. Returns the persisted cluster version."))
 
+;;; In-process cluster version-change notifications (all backends)
+
+(defvar *cluster-change-listeners-lock* (bt:make-lock "cluster-change-listeners"))
+(defvar *cluster-change-listeners* '())
+
+(defun register-cluster-change-listener (fn)
+  "Register FN (cluster-id version &key commit-id agent-id action) to run after cluster commits."
+  (check-type fn function)
+  (bt:with-lock-held (*cluster-change-listeners-lock*)
+    (pushnew fn *cluster-change-listeners*))
+  fn)
+
+(defun unregister-cluster-change-listener (fn)
+  (bt:with-lock-held (*cluster-change-listeners-lock*)
+    (setf *cluster-change-listeners* (delete fn *cluster-change-listeners*)))
+  nil)
+
+(defun notify-cluster-change (cluster-id version &key commit-id agent-id action)
+  (let ((listeners (bt:with-lock-held (*cluster-change-listeners-lock*)
+                     (copy-list *cluster-change-listeners*))))
+    (dolist (fn listeners)
+      (ignore-errors
+        (funcall fn cluster-id version :commit-id commit-id :agent-id agent-id :action action)))))
+
+(defmethod commit-changeset :around ((backend storage-backend) changeset)
+  (let ((version (call-next-method)))
+    (notify-cluster-change (changeset-cluster-id changeset) version
+                           :commit-id (changeset-commit-id changeset)
+                           :agent-id (changeset-agent-id changeset))
+    version))
+
+(defmethod replace-cluster-snapshot :around ((backend storage-backend) cluster-id snapshot &key if-exists)
+  (declare (ignore if-exists))
+  (let ((version (call-next-method)))
+    (notify-cluster-change cluster-id version :action "replace_snapshot")
+    version))
+
 (defmethod export-cluster ((backend storage-backend) cluster-id format stream
                            &key (include-justifications t include-justifications-p)
                                 status encoding subgraph (hops 0) (closed t)
@@ -173,19 +210,19 @@ IF-EXISTS is :error or :replace. Returns the persisted cluster version."))
   (:documentation "Disable one justification record without permanently retracting its fact node."))
 
 (defgeneric ask (kb cluster pattern
-                 &key include-inferred include-subtypes include-retracted limit
+                 &key include-inferred include-subtypes include-retracted include-tombstoned limit
                       clauses include-imports include-proofs do-backward-rules)
   (:documentation "Exhaustive fact retrieval; no truncation unless LIMIT. Optionally accepts multi-triple CLAUSES."))
 
 (defgeneric ask-continuations (kb cluster goal continuation
                                &key include-inferred include-subtypes include-imports
-                                    do-backward-rules include-retracted)
+                                    do-backward-rules include-retracted include-tombstoned)
   (:documentation "Continuation-passing multi-triple ?var query engine over working memory."))
 
 (defgeneric query (kb cluster
                    &key clauses where select order-by limit offset count-only
                         include-inferred include-subtypes include-imports
-                        include-proofs do-backward-rules)
+                        include-proofs do-backward-rules include-tombstoned)
   (:documentation "Structured multi-triple ?var query over CLUSTER."))
 
 (defgeneric define-rule (kb cluster name
@@ -199,7 +236,18 @@ IF-EXISTS is :error or :replace. Returns the persisted cluster version."))
 (defgeneric undefine-rule (kb cluster name &key agent-id expected-version)
   (:documentation "Remove declarative rule NAME from CLUSTER."))
 
-(defgeneric list-all (kb cluster type-slug &key include-subtypes only-incomplete))
+(defgeneric delete-entity (kb cluster qid &key expected-version on-references agent-id reason)
+  (:documentation "Soft-delete (tombstone) an entity, rejecting or atomically retracting live references."))
+
+(defgeneric rename-entity (kb cluster old-slug new-slug &key expected-version agent-id)
+  (:documentation "Atomically rename an entity and cascade QID updates across facts and alignments."))
+
+(defgeneric update-type (kb cluster type-slug
+                         &key expected-version parent-type parent-types meta-kind
+                              expected-predicates remove-predicates predicates preview agent-id)
+  (:documentation "Evolve a schema-card and its predicate definitions, with optional dry-run :preview."))
+
+(defgeneric list-all (kb cluster type-slug &key include-subtypes only-incomplete include-tombstoned))
 
 (defgeneric explain (kb cluster fact-id)
   (:documentation "→ the justification tree of FACT-ID."))
@@ -208,9 +256,9 @@ IF-EXISTS is :error or :replace. Returns the persisted cluster version."))
 
 (defgeneric get-frontier (kb cluster))
 
-(defgeneric import-cluster (kb cluster-id snapshot &key if-exists agent-id)
-  (:documentation "Import or restore SNAPSHOT (a CLUSTER-SNAPSHOT or JSONL string/stream) into CLUSTER-ID.
-IF-EXISTS is :error or :replace."))
+(defgeneric import-cluster (kb cluster-id snapshot &key if-exists format agent-id)
+  (:documentation "Import or restore SNAPSHOT (a CLUSTER-SNAPSHOT, JSONL, Statice dump, or Joshua derivations) into CLUSTER-ID.
+IF-EXISTS is :error or :replace. FORMAT is :jsonl (default), :statice-dump, or :joshua-derivations."))
 
 (defgeneric derive-findings (kb cluster state)
   (:documentation "→ list of FINDING; each layer's rule pack contributes a method.")

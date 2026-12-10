@@ -25,14 +25,15 @@
   (apply #'unjustify kb (find-cluster kb cluster) justification-id arguments))
 
 (defmethod ask ((kb knowledge-base) (cluster string) pattern
-                &rest arguments &key include-inferred include-subtypes include-retracted limit
+                &rest arguments &key include-inferred include-subtypes include-retracted include-tombstoned limit
                                      clauses include-imports include-proofs do-backward-rules)
-  (declare (ignore include-inferred include-subtypes include-retracted limit
+  (declare (ignore include-inferred include-subtypes include-retracted include-tombstoned limit
                    clauses include-imports include-proofs do-backward-rules))
   (apply #'ask kb (find-cluster kb cluster) pattern arguments))
 
-(defmethod list-all ((kb knowledge-base) (cluster string) type-slug &rest arguments &key include-subtypes only-incomplete)
-  (declare (ignore include-subtypes only-incomplete))
+(defmethod list-all ((kb knowledge-base) (cluster string) type-slug
+                     &rest arguments &key include-subtypes only-incomplete include-tombstoned)
+  (declare (ignore include-subtypes only-incomplete include-tombstoned))
   (apply #'list-all kb (find-cluster kb cluster) type-slug arguments))
 
 (defmethod explain ((kb knowledge-base) (cluster string) fact-id)
@@ -766,7 +767,7 @@ Returns (values facts proof-table)."
     (values facts proofs)))
 
 (defmethod ask ((kb knowledge-base) (cluster cluster) pattern
-                &key (include-inferred t) (include-subtypes t) include-retracted limit
+                &key (include-inferred t) (include-subtypes t) include-retracted include-tombstoned limit
                      clauses include-imports include-proofs (do-backward-rules t))
   (when limit
     (unless (and (integerp limit) (plusp limit))
@@ -784,6 +785,7 @@ Returns (values facts proof-table)."
                                         :include-subtypes include-subtypes
                                         :include-imports include-imports
                                         :include-retracted include-retracted
+                                        :include-tombstoned include-tombstoned
                                         :do-backward-rules do-backward-rules
                                         :collect-proofs t))
                (seen-rows (make-hash-table :test 'equal))
@@ -838,43 +840,54 @@ Returns (values facts proof-table)."
                    (unless (gethash (fact-id fact) seen-ids)
                      (setf (gethash (fact-id fact) seen-ids) t)
                      (push fact facts))))
-            (flet ((matches-p (w fact)
-                     (and (or (null subject) (string= subject (fact-subject fact)))
-                          (or (null predicate) (string= predicate (fact-predicate fact)))
-                          (or (null object-key) (string= object-key (fact-object-key fact)))
-                          (or (null types)
-                              (let ((entity (entity-in-wms (fact-subject fact))))
-                                (and entity (member (entity-type-slug entity) types :test #'equal))))
-                          (or include-inferred (not (inferred-fact-p w fact))))))
-              (dolist (w wms)
-                (dolist (fact (live-pattern-candidates w subject predicate object))
-                  (when (matches-p w fact)
-                    (note-fact fact)
-                    (when proofs
-                      (setf (gethash (fact-id fact) proofs)
-                            (proof->json (list (list :fact fact)))))))
-                (when include-inferred
-                  (dolist (fact (collect-inferred-inverse-facts w subject predicate object types))
-                    (note-fact fact)
-                    (when proofs
-                      (setf (gethash (fact-id fact) proofs)
-                            (json-object "fact_ids" (vector (fact-id fact))
-                                         "steps" (vector (json-object "kind" "inverse"
-                                                                      "fact_id" (fact-id fact)
-                                                                      "rule" "inverse-predicate")))))))
-                (dolist (fact (wm-non-live-facts w))
-                  (when (and (or include-retracted (not (eq (fact-status fact) :retracted)))
-                             (matches-p w fact))
-                    (note-fact fact)))))
-            (when (and include-inferred do-backward-rules)
-              (multiple-value-bind (bw-facts bw-proofs)
-                  (collect-backward-pattern-facts wm (cluster-id cluster) subject predicate object subject-type
-                                                  :include-subtypes include-subtypes
-                                                  :include-imports include-imports)
-                (dolist (bf bw-facts)
-                  (note-fact bf)
-                  (when (and proofs bw-proofs)
-                    (setf (gethash (fact-id bf) proofs) (gethash (fact-id bf) bw-proofs)))))))
+            (flet ((entity-visible-p (qid)
+                     (or include-tombstoned
+                         (let ((entity (entity-in-wms qid)))
+                           (or (null entity) (not (entity-tombstoned-p entity)))))))
+              (flet ((fact-visible-p (fact)
+                       (and (entity-visible-p (fact-subject fact))
+                            (or (not (entity-object-p (fact-object fact)))
+                                (entity-visible-p (object-qid (fact-object fact))))))
+                     (matches-p (w fact)
+                       (and (or (null subject) (string= subject (fact-subject fact)))
+                            (or (null predicate) (string= predicate (fact-predicate fact)))
+                            (or (null object-key) (string= object-key (fact-object-key fact)))
+                            (or (null types)
+                                (let ((entity (entity-in-wms (fact-subject fact))))
+                                  (and entity (member (entity-type-slug entity) types :test #'equal))))
+                            (or include-inferred (not (inferred-fact-p w fact))))))
+                (dolist (w wms)
+                  (dolist (fact (live-pattern-candidates w subject predicate object))
+                    (when (and (fact-visible-p fact) (matches-p w fact))
+                      (note-fact fact)
+                      (when proofs
+                        (setf (gethash (fact-id fact) proofs)
+                              (proof->json (list (list :fact fact)))))))
+                  (when include-inferred
+                    (dolist (fact (collect-inferred-inverse-facts w subject predicate object types))
+                      (when (fact-visible-p fact)
+                        (note-fact fact)
+                        (when proofs
+                          (setf (gethash (fact-id fact) proofs)
+                                (json-object "fact_ids" (vector (fact-id fact))
+                                             "steps" (vector (json-object "kind" "inverse"
+                                                                          "fact_id" (fact-id fact)
+                                                                          "rule" "inverse-predicate"))))))))
+                  (dolist (fact (wm-non-live-facts w))
+                    (when (and (fact-visible-p fact)
+                               (or include-retracted (not (eq (fact-status fact) :retracted)))
+                               (matches-p w fact))
+                      (note-fact fact))))
+                (when (and include-inferred do-backward-rules)
+                  (multiple-value-bind (bw-facts bw-proofs)
+                      (collect-backward-pattern-facts wm (cluster-id cluster) subject predicate object subject-type
+                                                      :include-subtypes include-subtypes
+                                                      :include-imports include-imports)
+                    (dolist (bf bw-facts)
+                      (when (fact-visible-p bf)
+                        (note-fact bf)
+                        (when (and proofs bw-proofs)
+                          (setf (gethash (fact-id bf) proofs) (gethash (fact-id bf) bw-proofs))))))))))
           (let* ((sorted (sort facts (lambda (a b)
                                        (or (string< (fact-subject a) (fact-subject b))
                                            (and (string= (fact-subject a) (fact-subject b))
@@ -894,16 +907,19 @@ Returns (values facts proof-table)."
                       (expected-facet-satisfied-p wm (entity-qid entity) predicate))
                     (wm-expected-predicates wm type)))))
 
-(defmethod list-all ((kb knowledge-base) (cluster cluster) type-slug &key (include-subtypes t) only-incomplete)
+(defmethod list-all ((kb knowledge-base) (cluster cluster) type-slug
+                     &key (include-subtypes t) only-incomplete include-tombstoned)
   (with-read-state (state kb cluster)
     (let* ((wm (state-wm state))
-          (type (check-slug type-slug :field "type"))
-          (rows (loop for entity in (wm-entities-of-type wm type :include-subtypes include-subtypes)
-                      for missing = (missing-facets wm entity)
-                      when (or (not only-incomplete) missing)
-                        collect (let ((json (record->json entity)))
-                                  (setf (gethash "missing_facets" json) (coerce missing 'vector))
-                                  json))))
+           (type (check-slug type-slug :field "type"))
+           (rows (loop for entity in (wm-entities-of-type wm type
+                                                          :include-subtypes include-subtypes
+                                                          :include-tombstoned include-tombstoned)
+                       for missing = (missing-facets wm entity)
+                       when (or (not only-incomplete) missing)
+                         collect (let ((json (record->json entity)))
+                                   (setf (gethash "missing_facets" json) (coerce missing 'vector))
+                                   json))))
       (list :entities rows :total (length rows)))))
 
 ;;; explain

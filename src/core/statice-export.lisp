@@ -650,9 +650,9 @@
                (let ((ts (schema-card-type-slug sc)))
                  (unless (or (gethash ts visited) (gethash ts visiting))
                    (setf (gethash ts visiting) t)
-                   (let* ((parent (schema-card-parent-type-slug sc))
-                          (parent-sc (and parent (gethash parent by-type))))
-                     (when parent-sc (visit parent-sc)))
+                   (dolist (parent (schema-card-parents sc))
+                     (let ((parent-sc (gethash parent by-type)))
+                       (when parent-sc (visit parent-sc))))
                    (remhash ts visiting)
                    (setf (gethash ts visited) t)
                    (push sc result)))))
@@ -661,15 +661,17 @@
     (nreverse result)))
 
 (defun domain-466-card-ancestors (type-slug cards-by-type)
-  "Return ordered list of type-slugs from root card down to TYPE-SLUG (cycle-safe)."
-  (let ((chain '())
-        (seen (make-hash-table :test 'equal))
-        (cur type-slug))
-    (loop while (and cur (gethash cur cards-by-type) (not (gethash cur seen)))
-          do (setf (gethash cur seen) t)
-             (push cur chain)
-             (setf cur (schema-card-parent-type-slug (gethash cur cards-by-type))))
-    chain))
+  "Return ordered list of type-slugs from root card(s) down to TYPE-SLUG (cycle-safe, multi-parent aware)."
+  (let ((seen (make-hash-table :test 'equal))
+        (order '()))
+    (labels ((visit (ts)
+               (when (and ts (gethash ts cards-by-type) (not (gethash ts seen)))
+                 (setf (gethash ts seen) t)
+                 (dolist (p (schema-card-parents (gethash ts cards-by-type)))
+                   (visit p))
+                 (push ts order))))
+      (visit type-slug)
+      (nreverse order))))
 
 (defun domain-466-pdef-statice-type (pdef cards-by-type)
   "Map a Cartulary PREDICATE-DEF to (values base-type multi-p)."
@@ -781,14 +783,17 @@
     (dolist (sc cards)
       (let* ((ts (schema-card-type-slug sc))
              (dname (domain-466-type-name ts))
-             (parent-ts (schema-card-parent-type-slug sc))
-             (parent-card (and parent-ts (gethash parent-ts cards-by-type)))
-             (parent-domain (if parent-card (domain-466-type-name parent-ts) "NH-ENTITY"))
+             (parent-cards (remove nil (mapcar (lambda (p) (gethash p cards-by-type))
+                                               (schema-card-parents sc))))
+             (parent-domains (if parent-cards
+                                 (mapcar (lambda (pc) (domain-466-type-name (schema-card-type-slug pc)))
+                                         parent-cards)
+                                 (list "NH-ENTITY")))
              (inherited (make-hash-table :test 'equal))
              (own-slots '())
              (attrs '()))
-        (when parent-card
-          (let ((pmap (gethash parent-ts type-slot-map)))
+        (dolist (pc parent-cards)
+          (let ((pmap (gethash (schema-card-type-slug pc) type-slot-map)))
             (when pmap
               (maphash (lambda (k v) (setf (gethash k inherited) v)) pmap))))
         (dolist (pred-slug (sort (remove-duplicates (copy-list (schema-card-expected-predicates sc))
@@ -811,7 +816,7 @@
                   (setf (gethash pred-slug inherited) (list dname sname base-type multi-p)))))))
         (setf (gethash ts card-slots) (nreverse own-slots)
               (gethash ts type-slot-map) inherited)
-        (push (list :name dname :parents (list parent-domain) :attrs (nreverse attrs)) specs)))
+        (push (list :name dname :parents parent-domains :attrs (nreverse attrs)) specs)))
     ;; 3. Fallback EXTENSION-FACT spec
     (push '(:name "EXTENSION-FACT" :parents ()
             :attrs (("FACT-ID" :string :unique t :no-nulls t :inverse-index-exact t)
@@ -1014,3 +1019,247 @@
          :profile profile
          (when include-justifications-p
            (list :include-justifications include-justifications))))
+
+;;; Round-Trip Statice 466 (:reified-466) Logical Dump Parser -> CLUSTER-SNAPSHOT
+
+(defun statice-reconstruct-object (obj-kind obj-ent-rid obj-str obj-int obj-bool obj-absent obj-dt ent-rid->qid)
+  "Reconstruct a Cartulary OBJECT-REF from NH-FACT relation-data columns."
+  (cond
+    ((or (equal obj-kind "absent") (eq obj-absent t))
+     (make-absent-object))
+    ((equal obj-kind "entity")
+     (let ((qid (gethash obj-ent-rid ent-rid->qid)))
+       (unless qid
+         (invalid "statice-dump" "NH-FACT references unknown object entity rid ~S." obj-ent-rid))
+       (make-entity-object qid)))
+    ((equal obj-kind "literal:integer")
+     (make-literal-object obj-int :integer))
+    ((equal obj-kind "literal:boolean")
+     (make-literal-object (and obj-bool (not (eq obj-bool :statice-null)) t) :boolean))
+    ((equal obj-kind "literal:decimal")
+     (let ((num (if (stringp obj-str)
+                    (multiple-value-bind (n ok) (sexp-parse-number obj-str)
+                      (if ok n (invalid "statice-dump" "Invalid decimal literal ~S." obj-str)))
+                    obj-int)))
+       (make-literal-object num :decimal)))
+    ((equal obj-kind "literal:string")
+     (make-literal-object (or obj-str "") :string))
+    ((equal obj-kind "literal:date")
+     (make-literal-object (or obj-str "") :date))
+    ((equal obj-kind "literal:json")
+     (make-literal-object (if (stringp obj-str) (parse-json obj-str) obj-str) :json))
+    (t
+     (let ((dt (when (and (stringp obj-dt) (plusp (length obj-dt)))
+                 (ignore-errors (parse-vocab 'literal-datatype obj-dt)))))
+       (cond ((eq dt :integer) (make-literal-object obj-int :integer))
+             ((eq dt :boolean) (make-literal-object (and obj-bool (not (eq obj-bool :statice-null)) t) :boolean))
+             ((eq dt :json) (make-literal-object (if (stringp obj-str) (parse-json obj-str) obj-str) :json))
+             (t (make-literal-object (or obj-str "") dt)))))))
+
+(defun statice-dump->snapshot (source)
+  "Parse a Cartulary Statice 466 (:reified-466) logical dump from string or stream SOURCE
+back into a CLUSTER-SNAPSHOT."
+  (let ((forms (read-sexp-forms source))
+        (cluster-row nil)
+        (cluster-imports '())
+        (card-rows '())
+        (card-rid->slug (make-hash-table :test 'eql))
+        (card-expected (make-hash-table :test 'eql))
+        (pdef-rows '())
+        (anchor-rows '())
+        (anchor-rid->id (make-hash-table :test 'eql))
+        (batch-anchors (make-hash-table :test 'eql))
+        (entity-rows '())
+        (ent-rid->qid (make-hash-table :test 'eql))
+        (ent-aliases (make-hash-table :test 'eql))
+        (fact-rows '())
+        (fact-rid->id (make-hash-table :test 'eql))
+        (just-rows '())
+        (just-ants (make-hash-table :test 'eql))
+        (seen-entity-rids (make-hash-table :test 'eql)))
+    (dolist (form forms)
+      (when (consp form)
+        (case (first form)
+          (:entity
+           (let ((spec (second form)))
+             (when (and (consp spec) (integerp (second spec)))
+               (setf (gethash (second spec) seen-entity-rids) (first spec)))))
+          (:relation-data
+           (let ((rel (second form))
+                 (vals (fourth form)))
+             (when (and (stringp rel) (listp vals))
+               (cond
+                 ((string= rel "NH-CLUSTER")
+                  (setf cluster-row vals))
+                 ((string= rel "%$NH-CLUSTER-IMPORTS")
+                  (when (stringp (second vals)) (push (second vals) cluster-imports)))
+                 ((string= rel "NH-SCHEMA-CARD")
+                  (push vals card-rows)
+                  (setf (gethash (first vals) card-rid->slug) (second vals)))
+                 ((string= rel "%$NH-SCHEMA-CARD-EXPECTED-PREDICATES")
+                  (push (second vals) (gethash (first vals) card-expected)))
+                 ((string= rel "NH-PREDICATE-DEF")
+                  (push vals pdef-rows))
+                 ((string= rel "NH-SOURCE-ANCHOR")
+                  (push vals anchor-rows)
+                  (setf (gethash (first vals) anchor-rid->id) (second vals)))
+                 ((string= rel "%$NH-ANCHOR-BATCH-ANCHORS")
+                  (push (second vals) (gethash (first vals) batch-anchors)))
+                 ((string= rel "NH-ENTITY")
+                  (push vals entity-rows)
+                  (setf (gethash (first vals) ent-rid->qid) (second vals)))
+                 ((string= rel "%$NH-ENTITY-ALIASES")
+                  (push (second vals) (gethash (first vals) ent-aliases)))
+                 ((string= rel "NH-FACT")
+                  (push vals fact-rows)
+                  (setf (gethash (first vals) fact-rid->id) (second vals)))
+                 ((string= rel "NH-JUSTIFICATION")
+                  (push vals just-rows))
+                 ((string= rel "%$NH-JUSTIFICATION-ANTECEDENTS")
+                  (push (second vals) (gethash (first vals) just-ants))))))))))
+    (unless cluster-row
+      (invalid "statice-dump" "Statice dump does not contain an NH-CLUSTER relation-data row."))
+    (destructuring-bind (crid cid prefix layer-str gate-str desc version last-commit parent-rev created-at)
+        cluster-row
+      (declare (ignore crid))
+      (let* ((cluster (make-cluster-instance
+                       :layer-kind (parse-vocab 'layer-kind (or layer-str "general") :field "layer_kind")
+                       :id (check-cluster-id cid :field "cluster")
+                       :prefix prefix
+                       :gate-status (parse-vocab 'gate-status (or gate-str "draft") :field "gate_status")
+                       :description desc
+                       :version (if (integerp version) (max 1 version) 1)
+                       :last-commit last-commit
+                       :parent-revision-id parent-rev
+                       :imported-cluster-ids (sort (remove-duplicates cluster-imports :test #'string=) #'string<)
+                       :created-at created-at))
+             (schema-cards
+               (loop for row in (nreverse card-rows)
+                     collect (destructuring-bind (rid type-slug crid2 mk-str parent-rid updated-at) row
+                               (declare (ignore crid2))
+                               (make-instance 'schema-card
+                                              :cluster-id cid
+                                              :type-slug type-slug
+                                              :parent-type-slug (when (and (integerp parent-rid) (plusp parent-rid))
+                                                                  (gethash parent-rid card-rid->slug))
+                                              :meta-kind (parse-vocab 'meta-kind (or mk-str "general") :field "meta_kind")
+                                              :expected-predicates (sort (remove-duplicates (copy-list (gethash rid card-expected))
+                                                                                            :test #'string=)
+                                                                         #'string<)
+                                              :updated-at updated-at))))
+             (predicate-defs
+               (loop for row in (nreverse pdef-rows)
+                     when (eq (fourth row) t) ; declared-p = T
+                     collect (destructuring-bind (rid slug crid2 declared-p vk-str card-str pdesc inv-slug) row
+                               (declare (ignore rid crid2 declared-p))
+                               (make-instance 'predicate-def
+                                              :cluster-id cid
+                                              :slug slug
+                                              :value-kind (parse-vocab 'value-kind (or vk-str "entity") :field "value_kind")
+                                              :cardinality (parse-vocab 'cardinality (or card-str "multi") :field "cardinality")
+                                              :description pdesc
+                                              :inverse-slug inv-slug))))
+             (anchors
+               (loop for row in (nreverse anchor-rows)
+                     collect (destructuring-bind (rid aid akey crid2 kind-str loc title cov-str rat) row
+                               (declare (ignore rid crid2))
+                               (make-instance 'source-anchor
+                                              :id aid
+                                              :cluster-id cid
+                                              :anchor-key akey
+                                              :kind (parse-vocab 'anchor-kind kind-str :field "kind")
+                                              :locator loc
+                                              :title title
+                                              :coverage-status (parse-vocab 'coverage-status (or cov-str "uncataloged")
+                                                                            :field "coverage_status")
+                                              :scope-rationale rat))))
+             (entities
+               (loop for row in (nreverse entity-rows)
+                     for qid = (second row)
+                     ;; Only include own-cluster entities in snapshot-entities; external stubs stay in ent-rid->qid
+                     when (and (valid-qid-p qid) (string= (qid-cluster-id qid) cid))
+                     collect (destructuring-bind (rid eqid eslug crid2 cname etype card-rid mk-str summary is-stub cat cby) row
+                               (declare (ignore eqid crid2 card-rid))
+                               (make-entity :cluster-id cid
+                                            :slug eslug
+                                            :canonical-name cname
+                                            :aliases (sort (remove-duplicates (copy-list (gethash rid ent-aliases)) :test #'string=)
+                                                           #'string<)
+                                            :summary summary
+                                            :type-slug etype
+                                            :meta-kind (parse-vocab 'meta-kind (or mk-str "general") :field "meta_kind")
+                                            :stub-p (eq is-stub t)
+                                            :created-by cby
+                                            :created-at cat))))
+             (explicit-just-ids (make-hash-table :test 'equal))
+             (justifications '())
+             (facts '()))
+        ;; Parse explicit NH-JUSTIFICATION rows first
+        (dolist (row (nreverse just-rows))
+          (destructuring-bind (rid jid frid sup-str rname detail-str cat) row
+            (let ((fid (gethash frid fact-rid->id)))
+              (when fid
+                (setf (gethash jid explicit-just-ids) t)
+                (let ((ants (sort (remove nil (mapcar (lambda (arid) (gethash arid fact-rid->id))
+                                                      (gethash rid just-ants)))
+                                  #'string<)))
+                  (push (make-instance 'justification
+                                       :id jid
+                                       :fact-id fid
+                                       :support (parse-vocab 'support-type sup-str :field "support")
+                                       :rule-name rname
+                                       :antecedents ants
+                                       :detail (when (and (stringp detail-str) (plusp (length detail-str)))
+                                                 (parse-json detail-str))
+                                       :created-at cat)
+                        justifications))))))
+        ;; Parse NH-FACT rows and reconstruct any inlined justifications
+        (dolist (row (nreverse fact-rows))
+          (destructuring-bind (rid fid crid2 subj-rid pred pdef-rid obj-kind obj-ent-rid
+                               obj-str obj-int obj-bool obj-absent obj-dt obj-disp
+                               status-str conf sref aby cat rat rcause batch-rid inl-jid inl-jsup)
+              row
+            (declare (ignore rid crid2 pdef-rid obj-disp))
+            (let* ((subj-qid (or (gethash subj-rid ent-rid->qid)
+                                 (invalid "statice-dump" "NH-FACT ~A references unknown subject rid ~S." fid subj-rid)))
+                   (obj (statice-reconstruct-object obj-kind obj-ent-rid obj-str obj-int obj-bool obj-absent obj-dt ent-rid->qid))
+                   (aids (when (and (integerp batch-rid) (plusp batch-rid))
+                           (sort (remove nil (mapcar (lambda (arid) (gethash arid anchor-rid->id))
+                                                     (gethash batch-rid batch-anchors)))
+                                 #'string<)))
+                   (eff-conf (if (realp conf) (min 1 (max 0 (if (= conf (round conf)) (round conf) conf))) 1)))
+              (push (make-instance 'fact
+                                   :id fid
+                                   :cluster-id cid
+                                   :subject subj-qid
+                                   :predicate pred
+                                   :object obj
+                                   :status (parse-vocab 'fact-status (or status-str "active") :field "status")
+                                   :asserted-by aby
+                                   :source-ref sref
+                                   :anchor-ids aids
+                                   :confidence eff-conf
+                                   :created-at cat
+                                   :retracted-at rat
+                                   :retraction-cause rcause)
+                    facts)
+              (when (and (stringp inl-jid) (not (gethash inl-jid explicit-just-ids)))
+                (setf (gethash inl-jid explicit-just-ids) t)
+                (push (make-instance 'justification
+                                     :id inl-jid
+                                     :fact-id fid
+                                     :support (parse-vocab 'support-type (or inl-jsup "source") :field "support")
+                                     :detail (let ((d (json-object)))
+                                               (when sref (setf (gethash "source_ref" d) sref))
+                                               (when aby (setf (gethash "asserted_by" d) aby))
+                                               (when aids (setf (gethash "anchor_ids" d) (coerce aids 'vector)))
+                                               d)
+                                     :created-at cat)
+                      justifications)))))
+        (make-cluster-snapshot :cluster cluster
+                               :entities entities
+                               :facts (nreverse facts)
+                               :justifications (nreverse justifications)
+                               :schema-cards schema-cards
+                               :predicate-defs predicate-defs
+                               :anchors anchors)))))

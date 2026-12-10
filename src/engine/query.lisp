@@ -23,6 +23,7 @@
   (include-subtypes t :type boolean)
   (include-imports nil :type boolean)
   (include-retracted nil :type boolean)
+  (include-tombstoned nil :type boolean)
   (do-backward-rules t :type boolean)
   (collect-proofs nil :type boolean)
   ;; Tabling / cycle state for recursive :backward rules
@@ -33,6 +34,7 @@
 
 (defun make-query-context (wm &key (include-inferred t) (include-subtypes t)
                                    (include-imports nil) (include-retracted nil)
+                                   (include-tombstoned nil)
                                    (do-backward-rules t) (collect-proofs nil))
   (make-query-ctx
    :wm wm
@@ -44,6 +46,7 @@
    :include-subtypes (and include-subtypes t)
    :include-imports (and include-imports t)
    :include-retracted (and include-retracted t)
+   :include-tombstoned (and include-tombstoned t)
    :do-backward-rules (and do-backward-rules t)
    :collect-proofs (and collect-proofs t)))
 
@@ -393,6 +396,11 @@
             for e = (gethash qid (wm-entities w))
             when e return e)))
 
+(defun qctx-entity-visible-p (ctx qid)
+  (or (qctx-include-tombstoned ctx)
+      (let ((entity (qctx-entity ctx qid)))
+        (or (null entity) (not (entity-tombstoned-p entity))))))
+
 (defun qctx-type-descendants (ctx type-slug include-subtypes)
   (if (not include-subtypes)
       (list type-slug)
@@ -405,7 +413,9 @@
   (let ((seen (make-hash-table :test 'equal))
         (out '()))
     (dolist (w (qctx-wms ctx))
-      (dolist (e (wm-entities-of-type w type-slug :include-subtypes include-subtypes))
+      (dolist (e (wm-entities-of-type w type-slug
+                                      :include-subtypes include-subtypes
+                                      :include-tombstoned (qctx-include-tombstoned ctx)))
         (unless (gethash (entity-qid e) seen)
           (setf (gethash (entity-qid e) seen) t)
           (push e out))))
@@ -415,7 +425,8 @@
   (let ((seen (make-hash-table :test 'equal))
         (out '()))
     (dolist (w (qctx-wms ctx))
-      (dolist (e (wm-entities-of-meta-kind w meta-kind))
+      (dolist (e (wm-entities-of-meta-kind w meta-kind
+                                           :include-tombstoned (qctx-include-tombstoned ctx)))
         (unless (gethash (entity-qid e) seen)
           (setf (gethash (entity-qid e) seen) t)
           (push e out))))
@@ -590,7 +601,10 @@
                (seen-triples (make-hash-table :test 'equal))
                (collect-p (qctx-collect-proofs ctx)))
           (flet ((emit-fact (fact proof-step)
-                   (when (fact-subject-matches-types-p ctx (fact-subject fact) types)
+                   (when (and (qctx-entity-visible-p ctx (fact-subject fact))
+                              (or (not (entity-object-p (fact-object fact)))
+                                  (qctx-entity-visible-p ctx (object-qid (fact-object fact))))
+                              (fact-subject-matches-types-p ctx (fact-subject fact) types))
                      (multiple-value-bind (e1 m1) (unify-slot subj (fact-subject fact) env)
                        (when m1
                          (multiple-value-bind (e2 m2) (unify-slot pred (fact-predicate fact) e1)
@@ -696,7 +710,7 @@
        (let ((inc-sub (if (eq sub-spec :default) (qctx-include-subtypes ctx) sub-spec)))
          (multiple-value-bind (val bound-p) (env-lookup vname env)
            (if bound-p
-               (when (stringp val)
+               (when (and (stringp val) (qctx-entity-visible-p ctx val))
                  (let ((types (qctx-type-descendants ctx tslug inc-sub))
                        (entity (qctx-entity ctx val)))
                    (when (and entity (member (entity-type-slug entity) types :test #'equal))
@@ -708,7 +722,7 @@
        (declare (ignore tag))
        (multiple-value-bind (val bound-p) (env-lookup vname env)
          (if bound-p
-             (when (stringp val)
+             (when (and (stringp val) (qctx-entity-visible-p ctx val))
                (let ((entity (qctx-entity ctx val)))
                  (when (and entity (eq (entity-meta-kind entity) mk))
                    (funcall cont env proof))))
@@ -841,14 +855,15 @@
 
 (defmethod ask-continuations ((kb knowledge-base) (cluster string) goal continuation
                               &rest arguments &key include-inferred include-subtypes include-imports
-                                                   do-backward-rules include-retracted)
-  (declare (ignore include-inferred include-subtypes include-imports do-backward-rules include-retracted))
+                                                   do-backward-rules include-retracted include-tombstoned)
+  (declare (ignore include-inferred include-subtypes include-imports do-backward-rules
+                   include-retracted include-tombstoned))
   (apply #'ask-continuations kb (find-cluster kb cluster) goal continuation arguments))
 
 (defmethod ask-continuations ((kb knowledge-base) (cluster cluster) goal continuation
                               &key (include-inferred t) (include-subtypes t)
                                    (include-imports nil) (do-backward-rules t)
-                                   (include-retracted nil))
+                                   (include-retracted nil) (include-tombstoned nil))
   (with-cluster-lock (kb (cluster-id cluster))
     (let* ((state (ensure-cluster-state kb (cluster-id cluster)))
            (wm (state-wm state))
@@ -858,6 +873,7 @@
                                     :include-subtypes include-subtypes
                                     :include-imports include-imports
                                     :include-retracted include-retracted
+                                    :include-tombstoned include-tombstoned
                                     :do-backward-rules do-backward-rules
                                     :collect-proofs t)))
       (eval-clause ctx compiled '() '() continuation))))
@@ -865,15 +881,16 @@
 (defmethod query ((kb knowledge-base) (cluster string)
                   &rest arguments &key clauses where select order-by limit offset count-only
                                        include-inferred include-subtypes include-imports
-                                       include-proofs do-backward-rules)
+                                       include-proofs do-backward-rules include-tombstoned)
   (declare (ignore clauses where select order-by limit offset count-only
-                   include-inferred include-subtypes include-imports include-proofs do-backward-rules))
+                   include-inferred include-subtypes include-imports include-proofs
+                   do-backward-rules include-tombstoned))
   (apply #'query kb (find-cluster kb cluster) arguments))
 
 (defmethod query ((kb knowledge-base) (cluster cluster)
                   &key clauses where select order-by limit (offset 0) count-only
                        (include-inferred t) (include-subtypes t) (include-imports nil)
-                       (include-proofs nil) (do-backward-rules t))
+                       (include-proofs nil) (do-backward-rules t) (include-tombstoned nil))
   (when limit
     (unless (and (integerp limit) (>= limit 0))
       (invalid "limit" "~S is not a non-negative integer." limit)))
@@ -904,6 +921,7 @@
                                       :include-inferred include-inferred
                                       :include-subtypes include-subtypes
                                       :include-imports include-imports
+                                      :include-tombstoned include-tombstoned
                                       :do-backward-rules do-backward-rules
                                       :collect-proofs include-proofs))
              (seen (make-hash-table :test 'equal))

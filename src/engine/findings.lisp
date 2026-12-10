@@ -182,7 +182,7 @@ a graph."
 
 (defun taxonomy-present-p (wm)
   (or (some (lambda (predicate) (wm-facts-with-predicate wm predicate)) +taxonomy-predicates+)
-      (some #'schema-card-parent-type-slug (alexandria:hash-table-values (wm-schema-cards wm)))
+      (some #'schema-card-parents (alexandria:hash-table-values (wm-schema-cards wm)))
       (some (lambda (info) (equal "is-a" (wm-first-value wm (relation-info-qid info) "relation-kind")))
             (wm-relations wm))))
 

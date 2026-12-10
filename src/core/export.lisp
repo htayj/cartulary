@@ -371,13 +371,18 @@ When STRIP-CONTROLS is true, control characters (< 0x20 or 0x7F) are replaced by
                 (setf (gethash aid kept-anchor-ids) t)))
             (dolist (sc (snapshot-schema-cards snapshot))
               (setf (gethash (schema-card-type-slug sc) cards-by-type) sc))
-            ;; Include entity types and walk parent-type-slug transitively
+            ;; Include entity types and walk parent-type-slug / parent-type-slugs transitively
             (dolist (e kept-entities)
-              (let ((ts (entity-type-slug e)))
-                (loop while (and ts (not (gethash ts kept-types)))
-                      do (setf (gethash ts kept-types) t)
-                         (let ((sc (gethash ts cards-by-type)))
-                           (setf ts (and sc (schema-card-parent-type-slug sc)))))))
+              (let ((queue (when (entity-type-slug e) (list (entity-type-slug e)))))
+                (loop while queue
+                      for ts = (pop queue)
+                      unless (gethash ts kept-types)
+                        do (setf (gethash ts kept-types) t)
+                           (let ((sc (gethash ts cards-by-type)))
+                             (when sc
+                               (dolist (p (schema-card-parents sc))
+                                 (unless (gethash p kept-types)
+                                   (push p queue))))))))
             (let* ((kept-justs (loop for j in (snapshot-justifications snapshot)
                                      when (gethash (justification-fact-id j) kept-fact-ids)
                                        collect j))
@@ -711,3 +716,106 @@ Returns (values prepared-snapshot metadata-plist)."
                (loop for (class-name . slot) in +snapshot-record-slots+
                      append (list (alexandria:make-keyword slot)
                                   (nreverse (gethash class-name groups))))))))
+
+;;; Safe S-expression parser (for Statice logical dumps and Joshua derivation records).
+;;; Does not invoke CL:READ, so it is immune to reader macros (#.) and missing packages (SCL, LISP, STATICE-MODEL).
+
+(defun sexp-delimiter-p (c)
+  (or (null c) (member c '(#\Space #\Tab #\Newline #\Return #\Page #\( #\) #\" #\;))))
+
+(defun sexp-parse-number (token)
+  "Parse integer or float token (including Lisp f/d/s/l/e exponent markers). Returns (values number ok-p)."
+  (when (and (plusp (length token))
+             (or (digit-char-p (char token 0))
+                 (and (> (length token) 1)
+                      (member (char token 0) '(#\+ #\- #\.)))))
+    ;; Try integer first
+    (multiple-value-bind (int pos) (parse-integer token :junk-allowed t)
+      (when (and int (= pos (length token)))
+        (return-from sexp-parse-number (values int t))))
+    ;; Try float (normalize Lisp exponent markers f/F/d/D/s/S/l/L -> e)
+    (let* ((norm (with-output-to-string (out)
+                   (loop for c across token
+                         do (write-char (if (member c '(#\f #\F #\d #\D #\s #\S #\l #\L)) #\e c) out))))
+           (has-float-cue (or (find #\. norm) (find #\e norm) (find #\E norm))))
+      (when (and has-float-cue
+                 (ppcre:scan "^[+-]?(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$" norm))
+        (let ((*read-eval* nil)
+              (*read-default-float-format* 'double-float))
+          (handler-case
+              (multiple-value-bind (num pos) (read-from-string norm)
+                (when (and (realp num) (= pos (length norm)))
+                  (values num t)))
+            (error () (values nil nil))))))))
+
+(defun sexp-parse-atom (token)
+  (let ((upper (string-upcase token)))
+    (cond ((string= upper "T") t)
+          ((string= upper "NIL") nil)
+          ((string= upper "STATICE-MODEL::THE-NULL-VALUE") :statice-null)
+          ((and (> (length token) 1) (char= (char token 0) #\:))
+           (intern (string-upcase (subseq token 1)) :keyword))
+          (t (multiple-value-bind (num ok) (sexp-parse-number token)
+               (if ok num (list :sym token)))))))
+
+(defun read-sexp-forms (source)
+  "Safely read all top-level S-expression forms from string or stream SOURCE.
+Strings -> string, integers/floats -> number, T -> T, NIL -> NIL, :kw -> keyword,
+STATICE-MODEL::THE-NULL-VALUE -> :STATICE-NULL, other symbols -> (:SYM raw-name), lists -> CL list."
+  (if (stringp source)
+      (with-input-from-string (in source) (read-sexp-forms in))
+      (labels ((skip-ws ()
+                 (loop for c = (peek-char nil source nil nil)
+                       while c
+                       do (cond ((member c '(#\Space #\Tab #\Newline #\Return #\Page))
+                                 (read-char source))
+                                ((char= c #\;)
+                                 (loop for ch = (read-char source nil nil)
+                                       while (and ch (not (char= ch #\Newline)))))
+                                (t (return c)))))
+               (read-string-lit ()
+                 (read-char source) ; consume opening quote
+                 (with-output-to-string (out)
+                   (loop for c = (read-char source nil nil)
+                         do (cond ((null c)
+                                   (invalid "data" "Unterminated string literal in S-expression input."))
+                                  ((char= c #\\)
+                                   (let ((next (read-char source nil nil)))
+                                     (unless next
+                                       (invalid "data" "Unterminated escape in string literal."))
+                                     (write-char next out)))
+                                  ((char= c #\") (return))
+                                  (t (write-char c out))))))
+               (read-token ()
+                 (with-output-to-string (out)
+                   (loop for c = (peek-char nil source nil nil)
+                         until (sexp-delimiter-p c)
+                         do (write-char (read-char source) out))))
+               (read-form ()
+                 (let ((c (skip-ws)))
+                   (cond ((null c) (values nil nil))
+                         ((char= c #\))
+                          (invalid "data" "Unexpected ')' in S-expression input."))
+                         ((char= c #\")
+                          (values (read-string-lit) t))
+                         ((char= c #\()
+                          (read-char source)
+                          (let ((items '()))
+                            (loop
+                              (let ((nc (skip-ws)))
+                                (cond ((null nc)
+                                       (invalid "data" "Unterminated '(' in S-expression input."))
+                                      ((char= nc #\))
+                                       (read-char source)
+                                       (return (values (nreverse items) t)))
+                                      (t (multiple-value-bind (item ok) (read-form)
+                                           (unless ok
+                                             (invalid "data" "Unexpected EOF inside list."))
+                                           (push item items))))))))
+                         (t
+                          (let ((tok (read-token)))
+                            (values (sexp-parse-atom tok) t)))))))
+        (loop with forms = '()
+              do (multiple-value-bind (form ok) (read-form)
+                   (unless ok (return (nreverse forms)))
+                   (push form forms))))))

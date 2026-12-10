@@ -58,3 +58,6 @@ html[data-theme^=genera] .qj-item.active{background:var(--g-fg);color:var(--g-bg
 html[data-theme^=genera] .qj-item.active .mut,html[data-theme^=genera] .qj-item.active .qj-type{color:var(--g-bg);border-color:var(--g-bg);background:transparent}
 html[data-theme^=genera] .qj-type{border-radius:0;border:1px solid var(--g-fg);background:var(--g-bg);color:var(--g-fg)}
 html[data-theme^=genera] .qj-foot{border-top:1px solid var(--g-fg);background:var(--g-tint)}
+html[data-theme^=genera] .typeout{border:1px solid var(--g-fg);border-radius:0;box-shadow:4px 4px 0 0 var(--g-fg);background:var(--g-bg)}
+html[data-theme^=genera] .typeout-head{border-bottom:1px solid var(--g-fg)}
+html[data-theme^=genera] .cp-prompt{color:var(--g-fg)}

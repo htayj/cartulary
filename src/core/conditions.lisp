@@ -95,6 +95,10 @@
   (predicate subject existing-subject existing-fact-ids)
   :code -32015 :status 409)
 
+(define-cartulary-error entity-referenced (cartulary-error)
+  (qid referencing-fact-ids)
+  :code -32016 :status 409)
+
 (define-cartulary-error backend-error (cartulary-error) (backend cause)
   :code -32603 :status 503)
 

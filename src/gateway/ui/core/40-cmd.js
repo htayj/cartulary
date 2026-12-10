@@ -335,36 +335,340 @@ function pendingRetractions(cluster) {
   return set;
 }
 
+var COMPARE_POLICIES = ['none', 'changed', 'all'];
+var DIFF_ACTIONS = ['query', 'abort', 'ignore'];
+var comparePolicyState = null;
+var diffActionState = null;
+
+function getComparePolicy() {
+  if (comparePolicyState) return comparePolicyState;
+  var stored = d.store('cart.edit.compare');
+  return COMPARE_POLICIES.indexOf(stored) >= 0 ? stored : 'changed';
+}
+function setComparePolicy(v) {
+  if (COMPARE_POLICIES.indexOf(v) < 0) return getComparePolicy();
+  comparePolicyState = v;
+  d.store('cart.edit.compare', v);
+  notifyQueue();
+  return v;
+}
+function getDifferenceAction() {
+  if (diffActionState) return diffActionState;
+  var stored = d.store('cart.edit.diffAction');
+  return DIFF_ACTIONS.indexOf(stored) >= 0 ? stored : 'query';
+}
+function setDifferenceAction(v) {
+  if (DIFF_ACTIONS.indexOf(v) < 0) return getDifferenceAction();
+  diffActionState = v;
+  d.store('cart.edit.diffAction', v);
+  notifyQueue();
+  return v;
+}
+
 function valuesOf(model, subject, predicate) {
   if (!model) return [];
   return model.factsAbout(subject, predicate).map(function (f) { return JSON.stringify(f.object); }).sort();
 }
 
-function conflictsFor(cluster, base, fresh) {
+function conflictKey(subject, predicate) {
+  return String(subject) + '\u0000' + String(predicate);
+}
+
+function conflictsFor(cluster, base, fresh, policy, opsOverride) {
+  policy = policy || getComparePolicy();
+  if (policy === 'none' || !base || !fresh) return [];
+  var ops = opsOverride || pendingOps(cluster);
   var rows = [];
   var seen = {};
-  pendingOps(cluster).forEach(function (op) {
-    var touches = [];
+  var touchedSubjects = new Set();
+
+  function noteTouch(subj, pred, desc, retractedDead) {
+    if (!subj || !pred) return;
+    touchedSubjects.add(subj);
+    var key = conflictKey(subj, pred);
+    if (seen[key]) {
+      if (desc) seen[key].proposed = seen[key].proposed ? (seen[key].proposed + ' ; ' + desc) : desc;
+      if (retractedDead) seen[key].retractedDead = true;
+      return;
+    }
+    var oldFacts = base.factsAbout(subj, pred).slice();
+    var curFacts = fresh.factsAbout(subj, pred).slice();
+    var oldV = valuesOf(base, subj, pred).join(' | ');
+    var curV = valuesOf(fresh, subj, pred).join(' | ');
+    seen[key] = {
+      cluster: cluster,
+      subject: subj,
+      predicate: pred,
+      from: base.version,
+      to: fresh.version,
+      old: oldV || '∅',
+      current: curV || '∅',
+      proposed: desc || '(modified)',
+      oldFacts: oldFacts,
+      currentFacts: curFacts,
+      touched: true,
+      retractedDead: !!retractedDead,
+      differs: oldV !== curV,
+      defaultChoice: 'proposed'
+    };
+  }
+
+  ops.forEach(function (op) {
     if (op.tool === 'tell' || op.tool === 'mutate') {
-      (op.args.facts || []).forEach(function (f) { touches.push([f.subject, f.predicate, JSON.stringify(f.object)]); });
+      (op.args.facts || []).forEach(function (f) {
+        noteTouch(f.subject, f.predicate, JSON.stringify(f.object), false);
+      });
+      (op.args.entities || []).forEach(function (e) {
+        if (e && e.slug) touchedSubjects.add(cluster + '#' + e.slug);
+      });
     }
     var retractIds = [];
     if (op.tool === 'untell') retractIds.push(op.args.fact_id);
     if (op.tool === 'mutate') (op.args.untells || []).forEach(function (u) { if (u && u.fact_id) retractIds.push(u.fact_id); });
     retractIds.forEach(function (fid) {
-      var f = base && base.facts.get(fid);
-      if (f) touches.push([f.subject, f.predicate, '(retract ' + JSON.stringify(f.object) + ')']);
+      var f = (base && base.facts.get(fid)) || (fresh && fresh.facts.get(fid));
       var cur = fresh.facts.get(fid);
-      if (!cur || !S.isLive(cur)) rows.push({subject: f ? f.subject : '?', predicate: f ? f.predicate : '?', old: 'live', current: cur ? cur.status : 'missing', proposed: 'retract'});
-    });
-    touches.forEach(function (t) {
-      var key = t[0] + '\u0000' + t[1];
-      var oldV = valuesOf(base, t[0], t[1]).join(' | '), curV = valuesOf(fresh, t[0], t[1]).join(' | ');
-      if (seen[key]) { seen[key].proposed += ' ; ' + t[2]; return; }
-      if (oldV !== curV) { seen[key] = {subject: t[0], predicate: t[1], old: oldV || '∅', current: curV || '∅', proposed: t[2]}; rows.push(seen[key]); }
+      var dead = !cur || !S.isLive(cur);
+      if (f) {
+        noteTouch(f.subject, f.predicate, '(retract ' + JSON.stringify(f.object) + ')', dead);
+      } else if (dead) {
+        rows.push({
+          cluster: cluster, subject: '?', predicate: '?', from: base.version, to: fresh.version,
+          old: 'live', current: cur ? cur.status : 'missing', proposed: 'retract',
+          oldFacts: [], currentFacts: [], touched: true, retractedDead: true, differs: true, defaultChoice: 'current'
+        });
+      }
     });
   });
+
+  Object.keys(seen).forEach(function (k) {
+    var row = seen[k];
+    if (row.differs || row.retractedDead) rows.push(row);
+  });
+
+  if (policy === 'all') {
+    touchedSubjects.forEach(function (subj) {
+      var preds = new Set();
+      (base.factsAbout(subj) || []).forEach(function (f) { preds.add(f.predicate); });
+      (fresh.factsAbout(subj) || []).forEach(function (f) { preds.add(f.predicate); });
+      Array.from(preds).sort().forEach(function (pred) {
+        var key = conflictKey(subj, pred);
+        if (seen[key]) return;
+        var oldV = valuesOf(base, subj, pred).join(' | ');
+        var curV = valuesOf(fresh, subj, pred).join(' | ');
+        if (oldV !== curV) {
+          rows.push({
+            cluster: cluster,
+            subject: subj,
+            predicate: pred,
+            from: base.version,
+            to: fresh.version,
+            old: oldV || '∅',
+            current: curV || '∅',
+            proposed: '(unchanged)',
+            oldFacts: base.factsAbout(subj, pred).slice(),
+            currentFacts: fresh.factsAbout(subj, pred).slice(),
+            touched: false,
+            retractedDead: false,
+            differs: true,
+            defaultChoice: 'current'
+          });
+        }
+      });
+    });
+  }
+
   return rows;
+}
+
+function resolveConflictOps(cluster, ops, conflicts, choices, base, fresh) {
+  choices = choices || {};
+  var byKey = {};
+  var conflictByKey = {};
+  (conflicts || []).forEach(function (c) {
+    var k = conflictKey(c.subject, c.predicate);
+    conflictByKey[k] = c;
+    var chosen = choices[cluster + '\u0000' + k] || choices[k] || c.defaultChoice || 'proposed';
+    byKey[k] = chosen;
+  });
+
+  function factKey(fid) {
+    var f = (base && base.facts.get(fid)) || (fresh && fresh.facts.get(fid));
+    return f ? conflictKey(f.subject, f.predicate) : null;
+  }
+
+  function isLiveFresh(fid) {
+    var cur = fresh && fresh.facts.get(fid);
+    return !!(cur && S.isLive(cur));
+  }
+
+  var originalRetractedKeys = {};
+  var originalAssertedKeys = {};
+  var keptUntellIds = {};
+  var resolved = [];
+
+  (ops || []).forEach(function (op) {
+    if (op.tool === 'untell') {
+      var fid = op.args.fact_id;
+      var k = factKey(fid);
+      if (k) originalRetractedKeys[k] = 1;
+      var ch = k ? byKey[k] : null;
+      if (ch === 'current' || ch === 'old') return;
+      if (ch === 'proposed' && !isLiveFresh(fid)) return;
+      keptUntellIds[fid] = 1;
+      resolved.push(op);
+      return;
+    }
+    if (op.tool === 'tell' || op.tool === 'mutate') {
+      var nextArgs = Object.assign({}, op.args);
+      if (Array.isArray(op.args.facts)) {
+        nextArgs.facts = op.args.facts.filter(function (f) {
+          var fk = conflictKey(f.subject, f.predicate);
+          originalAssertedKeys[fk] = 1;
+          var ch = byKey[fk];
+          return ch !== 'current' && ch !== 'old';
+        });
+      }
+      if (Array.isArray(op.args.untells)) {
+        nextArgs.untells = op.args.untells.filter(function (u) {
+          if (!u || !u.fact_id) return false;
+          var uk = factKey(u.fact_id);
+          if (uk) originalRetractedKeys[uk] = 1;
+          var ch = uk ? byKey[uk] : null;
+          if (ch === 'current' || ch === 'old') return false;
+          if (ch === 'proposed' && !isLiveFresh(u.fact_id)) return false;
+          keptUntellIds[u.fact_id] = 1;
+          return true;
+        });
+      }
+      var hasFacts = nextArgs.facts && nextArgs.facts.length > 0;
+      var hasUntells = nextArgs.untells && nextArgs.untells.length > 0;
+      var hasEnts = nextArgs.entities && nextArgs.entities.length > 0;
+      if (hasFacts || hasUntells || hasEnts) {
+        resolved.push(Object.assign({}, op, {args: nextArgs}));
+      }
+      return;
+    }
+    resolved.push(op);
+  });
+
+  (conflicts || []).forEach(function (c) {
+    var k = conflictKey(c.subject, c.predicate);
+    var ch = byKey[k] || c.defaultChoice || 'proposed';
+    if (ch === 'old') {
+      (c.currentFacts || []).forEach(function (cf) {
+        if (cf && cf.id && !keptUntellIds[cf.id] && isLiveFresh(cf.id)) {
+          keptUntellIds[cf.id] = 1;
+          resolved.push({tool: 'untell', cluster: cluster, args: {cluster: cluster, fact_id: cf.id, reason: '3-way conflict resolution: restore old value'}, meta: {}});
+        }
+      });
+      var restoreFacts = (c.oldFacts || []).map(function (of) {
+        return {subject: c.subject, predicate: c.predicate, object: of.object};
+      });
+      if (restoreFacts.length) {
+        resolved.push({tool: 'tell', cluster: cluster, args: {cluster: cluster, facts: restoreFacts, source_ref: sourceRef()}, meta: {}});
+      }
+    } else if (ch === 'proposed') {
+      var pdef = fresh && fresh.predicateDef ? fresh.predicateDef(c.predicate) : null;
+      var shouldReplaceCurrent = !!(originalRetractedKeys[k] || (originalAssertedKeys[k] && pdef && pdef.cardinality === 'single'));
+      if (shouldReplaceCurrent) {
+        (c.currentFacts || []).forEach(function (cf) {
+          if (cf && cf.id && !keptUntellIds[cf.id] && isLiveFresh(cf.id)) {
+            keptUntellIds[cf.id] = 1;
+            resolved.push({tool: 'untell', cluster: cluster, args: {cluster: cluster, fact_id: cf.id, reason: '3-way conflict resolution: apply proposed value'}, meta: {}});
+          }
+        });
+      }
+    }
+  });
+
+  return resolved;
+}
+
+function conflictResolutionDialog(conflicts) {
+  return new Promise(function (resolve) {
+    var choices = {};
+    var radiosByRow = [];
+    conflicts.forEach(function (r, idx) {
+      var fullKey = r.cluster + '\u0000' + conflictKey(r.subject, r.predicate);
+      choices[fullKey] = r.defaultChoice || 'proposed';
+      radiosByRow.push({fullKey: fullKey, inputs: {}});
+    });
+
+    function setAll(val) {
+      radiosByRow.forEach(function (row) {
+        choices[row.fullKey] = val;
+        ['old', 'current', 'proposed'].forEach(function (k) {
+          if (row.inputs[k]) row.inputs[k].checked = (k === val);
+        });
+      });
+    }
+
+    var tbody = h('tbody', null, conflicts.map(function (r, idx) {
+      var rowRec = radiosByRow[idx];
+      var radioName = 'cr-row-' + idx;
+      function makeRadio(val, label) {
+        var inp = h('input', {
+          type: 'radio', name: radioName, value: val, checked: choices[rowRec.fullKey] === val,
+          'class': 'cr-radio cr-radio-' + val,
+          onchange: function () { if (inp.checked) choices[rowRec.fullKey] = val; }
+        });
+        rowRec.inputs[val] = inp;
+        return h('label', {'class': 'cr-opt'}, inp, ' ', label);
+      }
+      return h('tr', {'class': 'cr-row', 'data-subject': r.subject, 'data-predicate': r.predicate},
+        h('td', null, r.cluster + ' v' + r.from + '→v' + r.to),
+        h('td', null, Cart.present ? Cart.present(r.subject, 'entity') : r.subject),
+        h('td', null, r.predicate),
+        h('td', {'class': 'cr-val cr-old'}, r.old),
+        h('td', {'class': 'cr-val cr-cur'}, r.current),
+        h('td', {'class': 'cr-val cr-prop'}, r.proposed),
+        h('td', {'class': 'cr-choices'},
+          makeRadio('old', 'Old'), ' ',
+          makeRadio('current', 'Current'), ' ',
+          makeRadio('proposed', 'Proposed')));
+    }));
+
+    var table = h('table', {'class': 'grid cr-table'},
+      h('thead', null, h('tr', null, ['cluster', 'subject', 'predicate', 'old', 'current', 'proposed', 'keep'].map(function (t) { return h('th', null, t); }))),
+      tbody);
+
+    var cmpSel = d.select([['none', 'None'], ['changed', 'Changed'], ['all', 'All']], getComparePolicy(), {
+      'aria-label': 'Compare policy', 'class': 'cr-compare-sel',
+      onchange: function () { setComparePolicy(cmpSel.value); }
+    });
+    var actSel = d.select([['query', 'Query'], ['abort', 'Abort'], ['ignore', 'Ignore']], getDifferenceAction(), {
+      'aria-label': 'Difference action', 'class': 'cr-diff-sel',
+      onchange: function () { setDifferenceAction(actSel.value); }
+    });
+
+    function done(v) {
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      resolve(v);
+    }
+
+    var dlg = h('div', {'class': 'dialog av cr-dialog', role: 'dialog', 'aria-label': '3-Way End Edits Conflict Resolution'},
+      h('div', {'class': 'av-group'}, 'End Edits: 3-Way Conflict Resolution'),
+      h('div', {'class': 'av-intro'},
+        h('p', null, 'Concurrent changes were detected since Begin Edits. Choose Old (base), Current (server), or Proposed (yours) for each field, then commit against the fresh cluster version.'),
+        h('div', {'class': 'bar cr-policy-bar'},
+          d.field('Compare', cmpSel),
+          d.field('On difference', actSel),
+          d.button('All Proposed', function () { setAll('proposed'); }),
+          d.button('All Current', function () { setAll('current'); }),
+          d.button('All Old', function () { setAll('old'); }))),
+      table,
+      h('div', {'class': 'av-end'},
+        d.button('Abort', function () { done(null); }, {'class': 'act cr-abort'}), ' ',
+        d.button('Commit Resolved', function () { done({choices: choices}); }, {'class': 'act primary cr-commit'})));
+
+    dlg.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') { ev.preventDefault(); done(null); }
+    });
+    document.body.appendChild(dlg);
+    var commitBtn = dlg.querySelector('.cr-commit');
+    if (commitBtn && commitBtn.focus) commitBtn.focus();
+  });
 }
 
 function begin() {
@@ -472,50 +776,86 @@ function flushCluster(cluster, ops, expectedVersion) {
   return steps.reduce(function (p, step) { return p.then(step); }, Promise.resolve());
 }
 
-function end() {
+function end(opts) {
+  opts = opts || {};
   if (!queue) return Promise.resolve();
   var q = queue;
   if (!q.ops.length) { queue = null; notifyQueue(); return Promise.resolve(); }
   var clusters = [];
   q.ops.forEach(function (o) { if (clusters.indexOf(o.cluster) < 0) clusters.push(o.cluster); });
   var freshMap = new Map();
-  var userConfirmed = false;
+  var conflictsByCluster = new Map();
+  var compare = opts.comparePolicy || getComparePolicy();
+  var diffAction = opts.differenceAction || getDifferenceAction();
+  var useFreshVersion = (compare === 'none');
+  var resolutionChoices = null;
+
   return ensureAgent().then(function () {
     return Promise.all(clusters.map(function (c) { S.invalidate(c); return S.cluster(c).then(function (m) { return [c, m]; }); }));
   }).then(function (pairs) {
     var conflicts = [];
     pairs.forEach(function (p) {
-      freshMap.set(p[0], p[1]);
-      var base = q.base.get(p[0]);
-      if (base && base.version !== p[1].version) {
-        conflictsFor(p[0], base, p[1]).forEach(function (r) { r.cluster = p[0]; r.from = base.version; r.to = p[1].version; conflicts.push(r); });
+      var c = p[0], fresh = p[1];
+      freshMap.set(c, fresh);
+      var base = q.base.get(c);
+      if (compare !== 'none' && base && base.version !== fresh.version) {
+        var cRows = conflictsFor(c, base, fresh, compare, q.ops.filter(function (o) { return o.cluster === c; }));
+        if (cRows.length) {
+          conflictsByCluster.set(c, cRows);
+          cRows.forEach(function (r) { conflicts.push(r); });
+        } else {
+          // Cluster version bumped on disjoint fields; safe to commit against fresh version
+          useFreshVersion = true;
+        }
       }
     });
-    if (!conflicts.length) return true;
-    var table = h('table', {'class': 'grid'},
-      h('thead', null, h('tr', null, ['cluster', 'subject', 'predicate', 'old', 'current', 'proposed'].map(function (t) { return h('th', null, t); }))),
-      h('tbody', null, conflicts.map(function (r) {
-        return h('tr', null, h('td', null, r.cluster + ' v' + r.from + '→v' + r.to), h('td', null, Cart.present(r.subject, 'entity')),
-          h('td', null, r.predicate), h('td', null, r.old), h('td', null, r.current), h('td', null, r.proposed));
-      })));
-    return confirmDialog('End Edits: the cluster changed while you were editing', [
-      h('p', null, 'These subject/predicate pairs were modified by someone else since Begin Edits. Proceed sends your queued writes anyway.'),
-      table], 'Send anyway').then(function (ok) { userConfirmed = !!ok; return ok; });
-  }).then(function (go) {
-    if (!go) { lastWrite('End Edits paused: queue kept', 'warn'); return; }
+    if (!conflicts.length) return {go: true};
+    if (diffAction === 'abort') {
+      lastWrite('End Edits aborted: ' + conflicts.length + ' concurrent difference(s); queue kept', 'warn');
+      toast('End Edits aborted', conflicts.length + ' concurrent difference(s) detected (On difference = Abort). Queue preserved.', 'warn');
+      return {go: false, aborted: true, conflicts: conflicts};
+    }
+    if (diffAction === 'ignore') {
+      useFreshVersion = true;
+      resolutionChoices = {};
+      conflicts.forEach(function (r) {
+        resolutionChoices[r.cluster + '\u0000' + conflictKey(r.subject, r.predicate)] = r.touched ? 'proposed' : 'current';
+      });
+      return {go: true};
+    }
+    var chooser = opts.resolveDialog || conflictResolutionDialog;
+    return chooser(conflicts).then(function (res) {
+      if (!res) return {go: false, cancelled: true, conflicts: conflicts};
+      useFreshVersion = true;
+      resolutionChoices = res.choices || res;
+      return {go: true};
+    });
+  }).then(function (outcome) {
+    if (!outcome || !outcome.go) {
+      if (!outcome || !outcome.aborted) lastWrite('End Edits paused: queue kept', 'warn');
+      return outcome;
+    }
     queue = null;
     notifyQueue();
+    var sentOps = 0;
     return clusters.reduce(function (p, c) {
       return p.then(function () {
         var base = q.base.get(c);
         var fresh = freshMap.get(c);
-        var expected = userConfirmed && fresh && typeof fresh.version === 'number'
+        var cOps = q.ops.filter(function (o) { return o.cluster === c; });
+        var cConflicts = conflictsByCluster.get(c) || [];
+        if (resolutionChoices && cConflicts.length) {
+          cOps = resolveConflictOps(c, cOps, cConflicts, resolutionChoices, base, fresh);
+        }
+        if (!cOps.length) return null;
+        sentOps += cOps.length;
+        var expected = useFreshVersion && fresh && typeof fresh.version === 'number'
           ? fresh.version
           : (base && typeof base.version === 'number' ? base.version : undefined);
-        return flushCluster(c, q.ops.filter(function (o) { return o.cluster === c; }), expected);
+        return flushCluster(c, cOps, expected);
       });
     }, Promise.resolve()).then(function () {
-      lastWrite('End Edits: sent ' + q.ops.length + ' queued write(s)', 'ok');
+      lastWrite('End Edits: sent ' + sentOps + ' write(s)', 'ok');
     }, function (e) {
       queue = q;
       notifyQueue();
@@ -663,11 +1003,18 @@ Cart.cmd = {
   envelope: envelopeNodes,
   isStaleVersionError: isStaleVersionError,
   buildMutateBatch: buildMutateBatch,
+  conflictsFor: conflictsFor,
+  resolveConflictOps: resolveConflictOps,
+  conflictResolutionDialog: conflictResolutionDialog,
   queue: {
     begin: begin, end: end, abort: abort,
     isOpen: function () { return !!queue; },
     size: function () { return queue ? queue.ops.length : 0; },
     ops: function () { return queue ? queue.ops.slice() : []; },
+    comparePolicy: getComparePolicy,
+    setComparePolicy: setComparePolicy,
+    differenceAction: getDifferenceAction,
+    setDifferenceAction: setDifferenceAction,
     subscribe: function (fn) { queueListeners.push(fn); }
   },
   quickAssert: quickAssert,

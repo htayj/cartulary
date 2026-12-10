@@ -146,7 +146,8 @@ and explicit initargs override the connection settings."
                      (invalid "qid" "Cannot change entity identity."))
                    (pg:execute "UPDATE entities e SET canonical_name = r.canonical_name, aliases = r.aliases,
                                   summary = r.summary, type_slug = r.type_slug, meta_kind = r.meta_kind,
-                                  is_stub = r.is_stub, created_by = r.created_by, created_at = r.created_at,
+                                  is_stub = r.is_stub, tombstoned = r.tombstoned,
+                                  created_by = r.created_by, created_at = r.created_at,
                                   created_at_wire = r.created_at_wire
                                 FROM jsonb_populate_record(NULL::entities, $3) r
                                 WHERE e.cluster_id = $1 AND e.qid = $2"
@@ -155,6 +156,43 @@ and explicit initargs override the connection settings."
                  (pg:execute "UPDATE entities SET aliases = ARRAY(SELECT jsonb_array_elements_text($3))
                               WHERE cluster_id = $1 AND qid = $2"
                              cluster-id (arg :qid) (json-string (coerce (arg :aliases) 'vector))))
+                (:entity-tombstone
+                 (pg:execute "UPDATE entities SET tombstoned = $3
+                              WHERE cluster_id = $1 AND qid = $2"
+                             cluster-id (arg :qid) (if (arg :tombstoned) "true" "false")))
+                (:entity-rename
+                 (let ((old-qid (arg :old-qid))
+                       (new-qid (arg :new-qid))
+                       (new-slug (arg :new-slug))
+                       (aliases-json (json-string (coerce (arg :aliases) 'vector))))
+                   (unless (and (string= (qid-cluster-id old-qid) cluster-id)
+                                (string= (qid-cluster-id new-qid) cluster-id)
+                                (string= new-qid (make-qid cluster-id new-slug)))
+                     (invalid "new_slug" "Rename must stay within cluster ~A." cluster-id))
+                   (when (pg:query "SELECT 1 FROM entities WHERE cluster_id = $1 AND qid = $2"
+                                   cluster-id new-qid :single)
+                     (error 'duplicate-entity :field "new_slug" :existing-qid new-qid
+                                              :message (format nil "Entity ~A already exists." new-qid)))
+                   ;; entity_vectors has a non-deferrable FK on (cluster_id, qid); drop derived cache row first.
+                   (pg:execute "DELETE FROM entity_vectors WHERE cluster_id = $1 AND qid = $2"
+                               cluster-id old-qid)
+                   (let ((updated (pg:execute "UPDATE entities SET qid = $3, slug = $4,
+                                                 aliases = ARRAY(SELECT jsonb_array_elements_text($5))
+                                               WHERE cluster_id = $1 AND qid = $2"
+                                              cluster-id old-qid new-qid new-slug aliases-json)))
+                     (when (plusp updated)
+                       (pg:execute "UPDATE facts SET subject = $3 WHERE cluster_id = $1 AND subject = $2"
+                                   cluster-id old-qid new-qid)
+                       (pg:execute "UPDATE facts SET object_qid = $3 WHERE cluster_id = $1 AND object_qid = $2"
+                                   cluster-id old-qid new-qid)
+                       (pg:execute "UPDATE alignments SET left_qid = $3 WHERE synth_cluster_id = $1 AND left_qid = $2"
+                                   cluster-id old-qid new-qid)
+                       (pg:execute "UPDATE alignments SET right_qid = $3 WHERE synth_cluster_id = $1 AND right_qid = $2"
+                                   cluster-id old-qid new-qid)
+                       (pg:execute "UPDATE alignments SET distinguishing_invariant_qids = array_replace(distinguishing_invariant_qids, $2, $3)
+                                    WHERE synth_cluster_id = $1 AND $2 = ANY(distinguishing_invariant_qids)"
+                                   cluster-id old-qid new-qid))
+                     updated)))
                 (:anchor-coverage
                  (pg:execute "UPDATE source_anchors SET coverage_status = $3, scope_rationale = coalesce($4, scope_rationale)
                               WHERE cluster_id = $1 AND id = $2"
@@ -189,6 +227,13 @@ and explicit initargs override the connection settings."
           (upsert-record record id))
         (dolist (update (changeset-updates changeset))
           (apply-update id update))
+        (pg:query "SELECT pg_notify('cartulary_cluster', $1)"
+                  (json-string (json-object "cluster" id
+                                            "version" version
+                                            "commit_id" (changeset-commit-id changeset)
+                                            "agent_id" (or (changeset-agent-id changeset) 'null)
+                                            "timestamp" (changeset-created-at changeset)))
+                  :none)
         version))))
 
 (defmethod replace-cluster-snapshot ((backend postgres-backend) cluster-id snapshot &key (if-exists :error))
@@ -241,6 +286,12 @@ and explicit initargs override the connection settings."
                          (setf inserts (append inserts (slot-value snapshot slot)))))
             (when inserts (insert-records inserts cluster-id))
             (dolist (record upserts) (upsert-record record cluster-id)))
+          (pg:query "SELECT pg_notify('cartulary_cluster', $1)"
+                    (json-string (json-object "cluster" cluster-id
+                                              "version" version
+                                              "action" "replace_snapshot"
+                                              "timestamp" (now-timestamp)))
+                    :none)
           version)))))
 
 (defmethod ensure-competency-pack ((backend postgres-backend) (pack competency-pack))

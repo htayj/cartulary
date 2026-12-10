@@ -49,6 +49,7 @@ function Model(snap, info) {
   m.alignments = (R['alignment'] || []).slice();
   m.derivations = (R['derivation'] || []).slice();
   m.profiles = (R['synthesis-profile'] || []).slice();
+  m.rules = (R['rule'] || []).slice();
   m.imports = new Map();
   m.findings = []; m.findingsBySubject = new Map(); m.findingsError = null;
   m.findingsLoading = false; m.findingsPromise = null;

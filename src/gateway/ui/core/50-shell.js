@@ -436,6 +436,7 @@ function renderHeader() {
       d.button('Refresh', function () { S.invalidate(state.clusterId); }, {title: 'DeCache: drop cached exports and findings, then reload'})),
     h('div', {'class': 'ctl-group'},
       d.button('Jump (/)', function () { openQuickJump(); }, {'class': 'act qj-trigger', title: 'Quick-Jump to any entity (/ or Ctrl-K)'}),
+      d.button('Cmd (:)', function () { openCommandPalette(); }, {'class': 'act cp-trigger', title: 'Command Palette (:)'}),
       d.button('Views ▾', function (ev) { viewsMenu(ev.currentTarget); }, {'aria-haspopup': 'dialog'}),
       d.button(state.split ? 'Unsplit' : 'Split ▾', function (ev) { splitMenu(ev.currentTarget); }, {'aria-haspopup': 'dialog'}),
       d.field('Theme', d.select([['neutral', 'Neutral'], ['genera', 'Genera'], ['genera-inverted', 'Genera (Inverted)']], d.store('cart.theme') || 'neutral', {
@@ -462,8 +463,20 @@ function renderEditbar() {
     onchange: function () { agentInput.value = A.setAgent(agentInput.value); renderStatus(); }});
   var refInput = h('input', {size: 26, value: d.store('cart.sourceRef') || '', placeholder: 'human-review:/ui/' + (state.view || 'view'),
     'aria-label': 'source_ref', onchange: function () { d.store('cart.sourceRef', refInput.value.trim() || null); }});
+  var compareSel = d.select([['none', 'None'], ['changed', 'Changed'], ['all', 'All']], q.comparePolicy ? q.comparePolicy() : 'changed', {
+    'aria-label': 'Compare policy', 'class': 'eb-compare',
+    title: 'End Edits conflict comparison: None, Changed fields (default), or All fields on touched entities',
+    onchange: function () { if (q.setComparePolicy) q.setComparePolicy(compareSel.value); }
+  });
+  var diffSel = d.select([['query', 'Query'], ['abort', 'Abort'], ['ignore', 'Ignore']], q.differenceAction ? q.differenceAction() : 'query', {
+    'aria-label': 'Difference action', 'class': 'eb-diff-action',
+    title: 'Action when concurrent differences are found at End Edits: Query (3-way merge), Abort, or Ignore',
+    onchange: function () { if (q.setDifferenceAction) q.setDifferenceAction(diffSel.value); }
+  });
   var queueCtl = q.isOpen()
     ? [h('strong', {'class': 'queue-open'}, 'Editing: ' + q.size() + ' queued'), ' ',
+      d.field('Compare', compareSel), ' ',
+      d.field('On diff', diffSel), ' ',
       d.button('End Edits', function () { q.end().catch(function () {}); }, {'class': 'act primary'}), ' ',
       d.button('Abort Edits', function () { q.abort(); })]
     : [d.button('Begin Edits', function () { q.begin(); }, {title: 'Queue writes and send them together with a version-conflict check'})];
@@ -516,6 +529,8 @@ function coreTranslators() {
     run: function (id) { navigate(state.view, id, 'cluster'); }});
   T({name: 'Export JSONL', from: 'cluster', run: function (id) { download(A.exportUrl(id, 'jsonl')); }});
   T({name: 'Export TriG', from: 'cluster', run: function (id) { download(A.exportUrl(id, 'trig')); }});
+  T({name: 'Export Statice', from: 'cluster', run: function (id) { download(A.exportUrl(id, 'statice')); }});
+  T({name: 'Export Joshua', from: 'cluster', run: function (id) { download(A.exportUrl(id, 'joshua')); }});
   T({name: 'Add to selection', from: 'entity', test: function (q) { return !state.selection.has(q); }, run: function (q) { select(q, true); }});
   T({name: 'Remove from selection', from: 'entity', test: function (q) { return state.selection.has(q); }, run: function (q) { select(q, false); }});
   T({name: 'Copy qid', from: 'entity', run: function (q) { return navigator.clipboard ? navigator.clipboard.writeText(q) : null; }});
@@ -776,6 +791,216 @@ function toggleQuickJump() {
   else openQuickJump();
 }
 
+var THEME_CYCLE = ['neutral', 'genera', 'genera-inverted'];
+
+function nextTheme() {
+  var cur = d.store('cart.theme') || 'neutral';
+  var i = THEME_CYCLE.indexOf(cur);
+  return THEME_CYCLE[(i + 1) % THEME_CYCLE.length];
+}
+
+function buildCommands() {
+  var q = Cart.cmd && Cart.cmd.queue;
+  var editing = !!(q && q.isOpen());
+  var cid = state.clusterId;
+  var cmds = [
+    {
+      id: 'begin-edits', name: 'Begin Edits', category: 'Edit',
+      keywords: 'queue batch transaction start edit mode',
+      hint: editing ? 'already editing (' + q.size() + ' queued)' : 'queue writes until End Edits',
+      run: function () { if (q) q.begin(); }
+    },
+    {
+      id: 'end-edits', name: 'End Edits', category: 'Edit',
+      keywords: 'commit flush save merge 3-way',
+      hint: editing ? 'commit ' + q.size() + ' queued write(s)' : 'not in edit mode',
+      run: function () { if (q) return q.end().catch(function () {}); }
+    },
+    {
+      id: 'abort-edits', name: 'Abort Edits', category: 'Edit',
+      keywords: 'cancel discard rollback drop queue',
+      hint: editing ? 'discard ' + q.size() + ' queued write(s)' : 'not in edit mode',
+      run: function () { if (q) q.abort(); }
+    },
+    {
+      id: 'refresh', name: 'Refresh', category: 'Cluster',
+      keywords: 'decache reload invalidate sync',
+      hint: cid ? 'reload ' + cid : 'reload cluster',
+      run: function () { S.invalidate(state.clusterId); }
+    },
+    {
+      id: 'export-jsonl', name: 'Export JSONL', category: 'Export',
+      keywords: 'download snapshot jsonl',
+      hint: cid ? cid + ' (.jsonl)' : 'no cluster selected',
+      run: function () { if (state.clusterId) download(A.exportUrl(state.clusterId, 'jsonl')); }
+    },
+    {
+      id: 'export-statice', name: 'Export Statice', category: 'Export',
+      keywords: 'download lisp statice schema',
+      hint: cid ? cid + ' (Statice Lisp)' : 'no cluster selected',
+      run: function () { if (state.clusterId) download(A.exportUrl(state.clusterId, 'statice')); }
+    },
+    {
+      id: 'export-joshua', name: 'Export Joshua', category: 'Export',
+      keywords: 'download lisp joshua rules jtms',
+      hint: cid ? cid + ' (Joshua Lisp)' : 'no cluster selected',
+      run: function () { if (state.clusterId) download(A.exportUrl(state.clusterId, 'joshua')); }
+    },
+    {
+      id: 'toggle-theme', name: 'Toggle Theme', category: 'UI',
+      keywords: 'neutral genera inverted dark light appearance',
+      hint: (d.store('cart.theme') || 'neutral') + ' → ' + nextTheme(),
+      run: function () { setTheme(nextTheme()); }
+    }
+  ];
+  orderedViews().forEach(function (v) {
+    cmds.push({
+      id: 'view:' + v.id,
+      name: 'Switch View: ' + v.label,
+      category: 'View',
+      keywords: 'view open tab ' + v.id + ' ' + v.label,
+      hint: v.id,
+      run: function () { navigate(v.id); }
+    });
+  });
+  return cmds;
+}
+
+function filterCommands(commands, query) {
+  var q = String(query || '').trim().toLowerCase();
+  if (!q) return commands.slice();
+  var tokens = q.split(/\s+/).filter(Boolean);
+  var scored = [];
+  commands.forEach(function (cmd, idx) {
+    var nameLow = String(cmd.name || '').toLowerCase();
+    var catLow = String(cmd.category || '').toLowerCase();
+    var kwLow = String(cmd.keywords || '').toLowerCase();
+    var score = Math.max(
+      scoreField(q, nameLow, 1000, 820, 680, 560),
+      scoreField(q, catLow, 420, 380, 320, 280),
+      scoreField(q, kwLow, 360, 320, 280, 220)
+    );
+    if (!score && tokens.length > 1) {
+      var hay = nameLow + ' ' + catLow + ' ' + kwLow;
+      if (tokens.every(function (t) { return hay.indexOf(t) >= 0; })) score = 440;
+    }
+    if (!score) {
+      var compact = q.replace(/\s+/g, '');
+      score = Math.max(fuzzySubseqScore(compact, nameLow), fuzzySubseqScore(compact, kwLow) - 30);
+    }
+    if (score > 0) scored.push({cmd: cmd, score: score, idx: idx});
+  });
+  scored.sort(function (a, b) { return (b.score - a.score) || (a.idx - b.idx); });
+  return scored.map(function (s) { return s.cmd; });
+}
+
+function closeCommandPalette(restoreFocus) {
+  if (!els.cmdPalette) return;
+  var prev = els.cmdPalette.prevFocus;
+  if (els.cmdPalette.parentNode) els.cmdPalette.parentNode.removeChild(els.cmdPalette);
+  els.cmdPalette = null;
+  if (restoreFocus && prev && document.contains && document.contains(prev) && prev.focus) prev.focus();
+}
+
+function openCommandPalette() {
+  closePopover();
+  closeQuickJump(false);
+  if (els.cmdPalette) {
+    var existing = els.cmdPalette.querySelector('input');
+    if (existing) { existing.focus(); existing.select(); }
+    return els.cmdPalette;
+  }
+  var prevFocus = document.activeElement;
+  var allCmds = buildCommands();
+  var currentHits = allCmds.slice();
+  var activeIdx = 0;
+
+  var input = h('input', {
+    type: 'search', 'class': 'qj-input cp-input',
+    placeholder: 'Type a command (Begin Edits, Switch View, Export Statice, Toggle Theme)…',
+    'aria-label': 'Command palette filter',
+    autocomplete: 'off', spellcheck: 'false'
+  });
+  var listEl = h('div', {'class': 'qj-list cp-list', role: 'listbox', 'aria-label': 'Commands'});
+
+  function runCmd(cmd) {
+    if (!cmd) return;
+    closeCommandPalette(false);
+    try { cmd.run(); } catch (e) { if (Cart.toast) Cart.toast('Command failed: ' + cmd.name, d.fail(e), 'bad'); }
+  }
+
+  function syncActive() {
+    var items = listEl.querySelectorAll('.cp-item');
+    for (var i = 0; i < items.length; i++) {
+      var on = i === activeIdx;
+      items[i].classList.toggle('active', on);
+      items[i].setAttribute('aria-selected', String(on));
+      if (on && items[i].scrollIntoView) items[i].scrollIntoView({block: 'nearest'});
+    }
+  }
+
+  function renderHits() {
+    currentHits = filterCommands(allCmds, input.value);
+    activeIdx = 0;
+    if (!currentHits.length) {
+      d.replace(listEl, h('div', {'class': 'qj-empty mut'}, 'No commands match "' + input.value.trim() + '".'));
+      return;
+    }
+    d.replace(listEl, currentHits.map(function (cmd, i) {
+      return h('button', {
+        type: 'button', role: 'option',
+        'class': 'qj-item cp-item' + (i === activeIdx ? ' active' : ''),
+        'data-cmd-id': cmd.id,
+        'aria-selected': String(i === activeIdx),
+        onmouseenter: function () { activeIdx = i; syncActive(); },
+        onclick: function () { runCmd(cmd); }
+      },
+      h('div', {'class': 'qj-row'},
+        h('span', {'class': 'qj-name'}, cmd.name),
+        h('span', {'class': 'qj-type'}, cmd.category),
+        cmd.hint ? h('span', {'class': 'qj-slug mut'}, cmd.hint) : null));
+    }));
+  }
+
+  input.addEventListener('input', renderHits);
+  input.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeCommandPalette(true); return; }
+    if (ev.key === 'ArrowDown' || (ev.ctrlKey && String(ev.key || '').toLowerCase() === 'n')) {
+      ev.preventDefault();
+      if (currentHits.length) { activeIdx = (activeIdx + 1) % currentHits.length; syncActive(); }
+      return;
+    }
+    if (ev.key === 'ArrowUp' || (ev.ctrlKey && String(ev.key || '').toLowerCase() === 'p')) {
+      ev.preventDefault();
+      if (currentHits.length) { activeIdx = (activeIdx - 1 + currentHits.length) % currentHits.length; syncActive(); }
+      return;
+    }
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      if (currentHits[activeIdx]) runCmd(currentHits[activeIdx]);
+    }
+  });
+
+  var box = h('div', {'class': 'qj-box cp-box', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Command Palette'},
+    h('div', {'class': 'qj-head cp-head'}, h('span', {'class': 'cp-prompt'}, ':'), input),
+    listEl,
+    h('div', {'class': 'qj-foot mut'}, '↑↓ / C-n C-p move · Enter invoke · Esc close'));
+  var backdrop = h('div', {'class': 'qj-backdrop cp-backdrop', onmousedown: function (ev) {
+    if (ev.target === backdrop) closeCommandPalette(true);
+  }}, box);
+  backdrop.prevFocus = prevFocus;
+  els.cmdPalette = backdrop;
+  document.body.appendChild(backdrop);
+  renderHits();
+  input.focus();
+  return backdrop;
+}
+
+function toggleCommandPalette() {
+  if (els.cmdPalette) closeCommandPalette(true);
+  else openCommandPalette();
+}
+
 function start() {
   els.root = document.getElementById('cart') || document.body.appendChild(h('div', {id: 'cart'}));
   setTheme(d.store('cart.theme') || 'neutral');
@@ -789,7 +1014,7 @@ function start() {
   els.pdoc = h('div', {id: 'pdoc', 'class': 'pdoc', 'aria-live': 'polite'});
   els.status = h('footer', {id: 'status', 'class': 'status'});
   d.add(els.root, [els.tabs, els.editbar, els.main, els.pdoc, els.status]);
-  Cart.presentation.install(els.pdoc, 'L: primary   M/Shift: alternate   R/./ContextMenu: menu   / or Ctrl-K: Quick-Jump   Esc: cancel');
+  Cart.presentation.install(els.pdoc, 'L: primary   M/Shift: alternate/describe   R/./ContextMenu: menu   / or Ctrl-K: Quick-Jump   : Commands   Esc: cancel');
   coreTranslators();
   Cart.cmd.queue.subscribe(function () {
     renderEditbar(); renderStatus();
@@ -807,10 +1032,16 @@ function start() {
       toggleQuickJump();
       return;
     }
-    if (ev.key === '/' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !els.quickJump && !isTextInput(ev.target)) {
+    if (ev.key === '/' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !els.quickJump && !els.cmdPalette && !isTextInput(ev.target)) {
       if (document.querySelector && document.querySelector('.dialog')) return;
       ev.preventDefault();
       openQuickJump();
+      return;
+    }
+    if (ev.key === ':' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !els.cmdPalette && !els.quickJump && !isTextInput(ev.target)) {
+      if (document.querySelector && document.querySelector('.dialog')) return;
+      ev.preventDefault();
+      openCommandPalette();
     }
   });
   window.addEventListener('popstate', function () { apply(parseHash()); });
@@ -851,6 +1082,7 @@ Cart.shell = {
   start: start, isEnabled: isEnabled, views: function () { return orderedViews(); }, navigate: navigate,
   parseHash: parseHash, buildHash: buildHash, setHashQuery: setHashQuery,
   filterQuickJump: filterQuickJump, jumpTargetView: jumpTargetView, openQuickJump: openQuickJump, closeQuickJump: closeQuickJump,
+  buildCommands: buildCommands, filterCommands: filterCommands, openCommandPalette: openCommandPalette, closeCommandPalette: closeCommandPalette, toggleCommandPalette: toggleCommandPalette,
   ctxFor: ctxFor, resolveFocus: resolveFocus, focusKey: focusKey, select: select, renderStatus: renderStatus,
   renderAccept: renderAccept, noteWrite: noteWrite, setTheme: setTheme, invoke: invokeDefault, download: download,
   refresh: function () { S.invalidate(state.clusterId); }

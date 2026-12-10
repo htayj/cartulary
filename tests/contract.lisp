@@ -56,7 +56,7 @@
                      subgraph hops closed since-revision dedup-anchors justifications
                      profile mode tms))
     (replace-cluster-snapshot (backend cluster-id snapshot &key if-exists))
-    (import-cluster (kb cluster-id snapshot &key if-exists agent-id))
+    (import-cluster (kb cluster-id snapshot &key if-exists format agent-id))
     (resolver-name (resolver))
     (index-cluster (resolver backend snapshot))
     (note-entities (resolver backend cluster-id entities))
@@ -66,18 +66,23 @@
     (untell (kb cluster fact-id &key agent-id reason expected-version))
     (mutate (kb cluster &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict))
     (unjustify (kb cluster justification-id &key expected-version agent-id reason))
-    (ask (kb cluster pattern &key include-inferred include-subtypes include-retracted limit
+    (ask (kb cluster pattern &key include-inferred include-subtypes include-retracted include-tombstoned limit
           clauses include-imports include-proofs do-backward-rules))
     (ask-continuations (kb cluster goal continuation
                         &key include-inferred include-subtypes include-imports
-                        do-backward-rules include-retracted))
+                        do-backward-rules include-retracted include-tombstoned))
     (query (kb cluster &key clauses where select order-by limit offset count-only
-            include-inferred include-subtypes include-imports include-proofs do-backward-rules))
+            include-inferred include-subtypes include-imports include-proofs
+            do-backward-rules include-tombstoned))
     (define-rule (kb cluster name &key direction importance body head enabled description
                   agent-id expected-version))
     (list-rules (kb cluster &key direction enabled-only))
     (undefine-rule (kb cluster name &key agent-id expected-version))
-    (list-all (kb cluster type-slug &key include-subtypes only-incomplete))
+    (delete-entity (kb cluster qid &key expected-version on-references agent-id reason))
+    (rename-entity (kb cluster old-slug new-slug &key expected-version agent-id))
+    (update-type (kb cluster type-slug &key expected-version parent-type parent-types meta-kind
+                  expected-predicates remove-predicates predicates preview agent-id))
+    (list-all (kb cluster type-slug &key include-subtypes only-incomplete include-tombstoned))
     (explain (kb cluster fact-id))
     (get-gaps (kb cluster &key target kinds))
     (get-frontier (kb cluster))
@@ -393,6 +398,7 @@
           (stale-cluster-version cartulary-error -32013 409)
           (revision-immutable cartulary-error -32014 409)
           (uniqueness-violation cartulary-error -32015 409)
+          (entity-referenced cartulary-error -32016 409)
           (backend-error cartulary-error -32603 503))
         for condition = (make-condition class)
         do (fiveam:is (typep condition parent) "~A is not a ~A" class parent)
@@ -444,6 +450,7 @@
   '("list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate" "unjustify"
     "ask" "query" "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed" "import_cluster"
     "define_rule" "list_rules" "undefine_rule"
+    "delete_entity" "rename_entity" "update_type"
     "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope" "resolve_competency_question"
     "check_catalog_gate"
     "record_alignment" "apply_derivation" "reweight_synthesis_profile" "diff_synthesis"
@@ -453,6 +460,7 @@
   '((:general "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate"
      "unjustify" "ask" "query" "list_all" "get_frontier" "get_gaps" "explain" "get_review_feed"
      "import_cluster" "define_rule" "list_rules" "undefine_rule"
+     "delete_entity" "rename_entity" "update_type"
      "seed_source_anchors" "mark_anchor_out_of_scope")
     (:catalog "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate"
      "ask" "list_all" "get_frontier" "get_gaps" "explain"
@@ -648,7 +656,7 @@
 
 (fiveam:test twenty-two-tools-in-table-order
   (fiveam:is (equal *expected-tools* (gw::all-tool-names)))
-  (fiveam:is (= 29 (length (gw::all-tool-names)))))
+  (fiveam:is (= 32 (length (gw::all-tool-names)))))
 
 (fiveam:test mode-visibility-matrix
   (loop for (mode . names) in *expected-mode-matrix*
@@ -1336,3 +1344,110 @@ absent facts, retracted facts, multi-support & rule justifications, anchor batch
   (fiveam:is (not (input-valid-p "define_rule" "{'cluster':'nh','name':'r1','direction':'sideways','body':{},'head':{}}")))
   (fiveam:is (input-valid-p "list_rules" "{'cluster':'nh','direction':'forward','enabled_only':true}"))
   (fiveam:is (input-valid-p "undefine_rule" "{'cluster':'nh','name':'r1','expected_version':2}")))
+
+;;; Wave C contract checks: tombstoned entities, multi-parent schema-cards, Statice/Joshua round-trip parsers, schemas
+
+(fiveam:test wave-c-lifecycle-schema-and-roundtrip-contract
+  ;; 1. entity.tombstoned + schema-card.parent_types JSONL & TriG round-trip
+  (let* ((cid "wave-c-contract")
+         (cluster (make-cluster-instance :layer-kind :general :id cid :version 3
+                                         :description "Wave C contract"
+                                         :created-at "2026-12-09T19:00:00.000Z"))
+         (e1 (make-entity :cluster-id cid :slug "alpha" :canonical-name "Alpha"
+                          :type-slug "hybrid" :aliases '("a1") :tombstoned-p nil))
+         (e2 (make-entity :cluster-id cid :slug "beta" :canonical-name "Beta"
+                          :type-slug "hybrid" :tombstoned-p t))
+         (sc-a (make-instance 'schema-card :cluster-id cid :type-slug "base-a"
+                                           :expected-predicates '("p-a")))
+         (sc-b (make-instance 'schema-card :cluster-id cid :type-slug "base-b"
+                                           :expected-predicates '("p-b")))
+         (sc-h (make-instance 'schema-card :cluster-id cid :type-slug "hybrid"
+                                           :parent-type-slug "base-a"
+                                           :parent-type-slugs '("base-a" "base-b")
+                                           :expected-predicates '("p-h")))
+         (pd-a (make-instance 'predicate-def :cluster-id cid :slug "p-a"
+                                             :cardinality :single :value-kind :literal :literal-datatype :integer))
+         (f1 (make-instance 'fact :id "01a24a3d-4a32-7000-8000-000000000c01" :cluster-id cid
+                                  :subject (entity-qid e1) :predicate "p-a"
+                                  :object (make-literal-object 42 :integer)
+                                  :source-ref "spec" :confidence 0.9))
+         (f2 (make-instance 'fact :id "01a24a3d-4a32-7000-8000-000000000c02" :cluster-id cid
+                                  :subject (entity-qid e1) :predicate "links-to"
+                                  :object (make-entity-object (entity-qid e2))
+                                  :source-ref "spec"))
+         (j1 (make-instance 'justification :id "01a24a3d-4a32-7000-8000-000000000c11"
+                                           :fact-id (fact-id f1) :support :source
+                                           :detail (json-object "source_ref" "spec")))
+         (snap (make-cluster-snapshot :cluster cluster
+                                      :entities (list e1 e2)
+                                      :facts (list f1 f2)
+                                      :justifications (list j1)
+                                      :schema-cards (list sc-a sc-b sc-h)
+                                      :predicate-defs (list pd-a)))
+         (jsonl (snapshot->jsonl-string snap))
+         (reread (jsonl->snapshot jsonl))
+         (trig (with-output-to-string (out) (snapshot->trig snap out))))
+    (fiveam:is (string= jsonl (snapshot->jsonl-string reread)))
+    (fiveam:is (eq t (entity-tombstoned-p (find (entity-qid e2) (snapshot-entities reread)
+                                                :key #'entity-qid :test #'string=))))
+    (fiveam:is (equal '("base-a" "base-b")
+                      (schema-card-parent-type-slugs
+                       (find "hybrid" (snapshot-schema-cards reread) :key #'schema-card-type-slug :test #'string=))))
+    (fiveam:is (equal '("base-a" "base-b") (schema-card-parents sc-h)))
+    (fiveam:is (search "tombstoned" trig))
+    (fiveam:is (search "parentTypes" trig))
+    ;; 2. Statice :reified-466 logical dump round-trip parser
+    (let* ((statice-text (with-output-to-string (out)
+                           (write-snapshot :statice snap out :profile :reified-466 :justifications :auto)))
+           (parsed (statice-dump->snapshot statice-text)))
+      (fiveam:is (string= cid (snapshot-cluster-id parsed)))
+      (fiveam:is (= 2 (length (snapshot-entities parsed))))
+      (fiveam:is (= 2 (length (snapshot-facts parsed))))
+      (fiveam:is (= 3 (length (snapshot-schema-cards parsed))))
+      (fiveam:is (= 1 (length (snapshot-predicate-defs parsed))))
+      (let ((pf1 (find (fact-id f1) (snapshot-facts parsed) :key #'fact-id :test #'string=))
+            (pf2 (find (fact-id f2) (snapshot-facts parsed) :key #'fact-id :test #'string=)))
+        (fiveam:is (equal '(:literal 42 :integer) (fact-object pf1)))
+        (fiveam:is (equal (make-entity-object (entity-qid e2)) (fact-object pf2))))))
+  ;; 3. Joshua derivation S-expression parser
+  (let* ((sexp ";; Derived facts from Joshua 237.3
+                (:derived :subject \"alpha\" :predicate \"counters\" :object (:entity \"beta\")
+                          :rule \"r-counter\" :antecedents (\"01a24a3d-4a32-7000-8000-000000000c01\")
+                          :out-antecedents (\"01a24a3d-4a32-7000-8000-000000000c02\") :confidence 0.9)
+                (:derived :subject \"wave-c-contract#alpha\" :predicate \"score\" :object 99
+                          :rule \"r-score\" :antecedents (\"01a24a3d-4a32-7000-8000-000000000c01\"))")
+         (records (parse-joshua-derivations sexp "wave-c-contract")))
+    (fiveam:is (= 2 (length records)))
+    (fiveam:is (string= "wave-c-contract#alpha" (getf (first records) :subject)))
+    (fiveam:is (string= "counters" (getf (first records) :predicate)))
+    (fiveam:is (equal (make-entity-object "wave-c-contract#beta") (getf (first records) :object)))
+    (fiveam:is (string= "r-counter" (getf (first records) :rule)))
+    (fiveam:is (equal '("01a24a3d-4a32-7000-8000-000000000c01") (getf (first records) :antecedents)))
+    (fiveam:is (equal '("01a24a3d-4a32-7000-8000-000000000c02") (getf (first records) :out-antecedents)))
+    (fiveam:is (= 0.9d0 (getf (first records) :confidence)))
+    (fiveam:is (equal '(:literal 99 :integer) (getf (second records) :object))))
+  ;; 4. Changeset :entity-tombstone and :entity-rename validation
+  (let ((cs (make-changeset :cluster-id "hc" :expected-version 1)))
+    (fiveam:is (eq :entity-tombstone (changeset-update cs :entity-tombstone :qid "hc#a" :tombstoned t)))
+    (fiveam:is (eq :entity-rename (changeset-update cs :entity-rename
+                                                    :old-qid "hc#a" :new-qid "hc#b"
+                                                    :new-slug "b" :aliases '("a"))))
+    (signals-validation ("tombstoned") (changeset-update cs :entity-tombstone :qid "hc#a" :tombstoned "yes"))
+    (signals-validation ("new_slug") (changeset-update cs :entity-rename
+                                                       :old-qid "hc#a" :new-qid "hc#b"
+                                                       :new-slug "Bad Slug" :aliases '("a"))))
+  ;; 5. Wave C tool schemas
+  (fiveam:is (gw::write-tool-p "delete_entity"))
+  (fiveam:is (gw::write-tool-p "rename_entity"))
+  (fiveam:is (gw::write-tool-p "update_type"))
+  (fiveam:is (input-valid-p "delete_entity" "{'cluster':'hc','qid':'pdp-11','on_references':'retract','reason':'obsolete','expected_version':1}"))
+  (fiveam:is (not (input-valid-p "delete_entity" "{'cluster':'hc','qid':'pdp-11','on_references':'cascade'}")))
+  (fiveam:is (input-valid-p "rename_entity" "{'cluster':'hc','old_slug':'pdp-11','new_slug':'pdp-11-70','expected_version':2}"))
+  (fiveam:is (input-valid-p "update_type" "{'cluster':'hc','type':'cpu','parent_types':['hw','chip'],'expected_predicates':['word-size',{'slug':'clock-mhz','cardinality':'single','value_kind':'literal','literal_datatype':'integer'}],'remove_predicates':['old-pred'],'preview':true}"))
+  (fiveam:is (input-valid-p "define_type" "{'cluster':'hc','type':'hybrid','parent_types':['a','b'],'expected_predicates':[{'slug':'p','cardinality':'multi','value_kind':'entity'}]}"))
+  (fiveam:is (input-valid-p "import_cluster" "{'cluster':'hc','data':'(:derived ...)','format':'joshua-derivations'}"))
+  (fiveam:is (input-valid-p "import_cluster" "{'cluster':'hc','jsonl':'(:DOMAIN ...)','format':'statice-dump','if_exists':'replace'}"))
+  (fiveam:is (input-valid-p "list_all" "{'cluster':'hc','type':'cpu','include_tombstoned':true}"))
+  (fiveam:is (input-valid-p "resolve_entity" "{'cluster':'hc','name':'pdp','include_tombstoned':true}"))
+  (fiveam:is (input-valid-p "ask" "{'cluster':'hc','pattern':{},'include_tombstoned':true}"))
+  (fiveam:is (input-valid-p "query" "{'cluster':'hc','clauses':[{'subject':'?x','predicate':'p','object':'?y'}],'include_tombstoned':true}")))

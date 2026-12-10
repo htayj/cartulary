@@ -17,10 +17,17 @@ It returns a domain result plist or a JSON object. CONTEXT is passed to START-SE
   ((registry :initarg :registry :reader server-registry)
    (context :initarg :context :reader server-context)
    (backend :initarg :backend :reader server-backend)
-   (cluster-origins :initarg :cluster-origins :reader server-cluster-origins)))
+   (cluster-origins :initarg :cluster-origins :reader server-cluster-origins)
+   (event-lock :initform (bt:make-lock "gateway-events") :reader server-event-lock)
+   (event-cv :initform (bt:make-condition-variable :name "gateway-events-cv") :reader server-event-cv)
+   (event-seq :initform 0 :accessor server-event-seq)
+   (event-history :initform '() :accessor server-event-history)
+   (event-listener :initform nil :accessor server-event-listener)
+   (stopping-p :initform nil :accessor server-stopping-p)))
 
 (defun write-tool-p (name)
-  (member name '("create_cluster" "define_type" "tell" "untell" "mutate" "unjustify"
+  (member name '("create_cluster" "define_type" "update_type" "delete_entity" "rename_entity"
+                 "tell" "untell" "mutate" "unjustify"
                  "define_rule" "undefine_rule" "import_cluster"
                  "seed_source_anchors" "catalog_entity" "mark_anchor_out_of_scope"
                  "resolve_competency_question" "check_catalog_gate" "record_alignment"

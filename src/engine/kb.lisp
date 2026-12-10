@@ -9,6 +9,8 @@
             list-clusters create-cluster define-type resolve-entity get-review-feed export-cluster-text
             attach-competency-packs *derivation-context*)))
 
+(declaim (ftype function settle-disputes))
+
 ;;; Knowledge base: backend + resolver + per-cluster state cache and locks (ACTION_PLAN §2.3)
 
 (defclass knowledge-base ()
@@ -282,21 +284,57 @@ unless ALLOW-DRAFT-IMPORTS. → (:cluster cluster)."
           :default-value (input-get input :default-value)
           :default-value-present (input-present-p input :default-value))))
 
-(defun define-type (kb cluster-id type &key parent-type meta-kind expected-predicates agent-id expected-version)
+(defun check-schema-parent-cycles (wm type-slug parent-slugs &optional (field "parent_types"))
+  "Reject direct self-inheritance or indirect inheritance cycles at write time."
+  (dolist (parent parent-slugs)
+    (when (string= parent type-slug)
+      (invalid field "Inheritance cycle detected: type ~A cannot be its own parent." type-slug))
+    (when (member type-slug (wm-type-ancestors wm parent) :test #'string=)
+      (invalid field "Inheritance cycle detected: ~A cannot inherit from ~A because ~A already inherits from ~A."
+               type-slug parent parent type-slug))))
+
+(defun normalize-parent-types (raw field)
+  (let ((items (as-list raw)))
+    (unless (listp items)
+      (invalid field "~S is not a list of type slugs." raw))
+    (remove-duplicates (mapcar (lambda (p) (check-slug p :field field)) items)
+                       :test #'string= :from-end t)))
+
+(defun define-type (kb cluster-id type &key parent-type parent-types meta-kind expected-predicates agent-id expected-version)
   "Create or extend TYPE's schema card and the predicate definitions it expects.
+Supports singular PARENT-TYPE and/or multiple PARENT-TYPES, rejecting inheritance cycles at write time.
 → (:type :inherited-expected :cluster-version)."
-  (let ((type (check-slug type :field "type"))
-        (parent-type (and parent-type (check-slug parent-type :field "parent_type")))
-        (meta-kind (and meta-kind (as-vocab 'meta-kind meta-kind "meta_kind")))
-        (specs (mapcar #'parse-predicate-spec (as-list expected-predicates))))
+  (let* ((type (check-slug type :field "type"))
+         (parent-type (and parent-type (check-slug parent-type :field "parent_type")))
+         (parent-types-list (when parent-types (normalize-parent-types parent-types "parent_types")))
+         (meta-kind (and meta-kind (as-vocab 'meta-kind meta-kind "meta_kind")))
+         (specs (mapcar #'parse-predicate-spec (as-list expected-predicates))))
     (with-cluster-transaction (kb cluster-id state :retry-on-stale (null expected-version))
       (check-revision-mutable kb (state-cluster state))
       (check-expected-version state expected-version)
       (let* ((wm (state-wm state))
              (existing (wm-schema-card wm type))
+             (merged-multi (cond (parent-types-list
+                                  (remove-duplicates
+                                   (append (when parent-type (list parent-type)) parent-types-list)
+                                   :test #'string= :from-end t))
+                                 (parent-type
+                                  (and existing (schema-card-parent-type-slugs existing)))
+                                 (t
+                                  (and existing (schema-card-parent-type-slugs existing)))))
+             (eff-parent-single (cond (parent-type parent-type)
+                                      (parent-types-list (first merged-multi))
+                                      (t (and existing (schema-card-parent-type-slug existing)))))
+             (eff-all-parents (remove-duplicates
+                               (if eff-parent-single
+                                   (cons eff-parent-single merged-multi)
+                                   (copy-list merged-multi))
+                               :test #'string= :from-end t))
              (changeset (make-changeset :cluster-id cluster-id :expected-version (state-version state)
                                         :agent-id agent-id))
              (now (now-timestamp)))
+        (check-schema-parent-cycles wm type eff-all-parents
+                                    (if parent-types-list "parent_types" "parent_type"))
         (dolist (spec specs)
           (let* ((definition (wm-predicate-def wm (getf spec :slug)))
                  (value-kind (getf spec :value-kind))
@@ -342,7 +380,8 @@ unless ALLOW-DRAFT-IMPORTS. → (:cluster cluster)."
         (changeset-upsert changeset
                           (make-instance 'schema-card
                                          :cluster-id cluster-id :type-slug type
-                                         :parent-type-slug (or parent-type (and existing (schema-card-parent-type-slug existing)))
+                                         :parent-type-slug eff-parent-single
+                                         :parent-type-slugs merged-multi
                                          :meta-kind (or meta-kind (if existing (schema-card-meta-kind existing) :general))
                                          :expected-predicates
                                          (sort (remove-duplicates
@@ -356,21 +395,462 @@ unless ALLOW-DRAFT-IMPORTS. → (:cluster cluster)."
                 :inherited-expected (wm-expected-predicates (state-wm new-state) type)
                 :cluster-version (state-version new-state)))))))
 
-(defun resolve-entity (kb cluster-id name &key aliases type limit)
+;;; Schema evolution: update_type (with optional dry-run :preview)
+
+(defun parse-predicate-update-spec (input)
+  (let ((allowed (as-list (input-get input :allowed-values))))
+    (unless (every #'stringp allowed)
+      (invalid "allowed_values" "allowed_values must be strings."))
+    (list :slug (check-slug (input-get input :slug) :field "predicates.slug")
+          :cardinality (alexandria:when-let ((c (input-get input :cardinality)))
+                         (as-vocab 'cardinality c "cardinality"))
+          :cardinality-present (input-present-p input :cardinality)
+          :value-kind (alexandria:when-let ((vk (input-get input :value-kind)))
+                        (as-vocab 'value-kind vk "value_kind"))
+          :value-kind-present (input-present-p input :value-kind)
+          :inverse (alexandria:when-let ((inv (input-get input :inverse)))
+                     (check-slug inv :field "inverse"))
+          :inverse-present (input-present-p input :inverse)
+          :description (input-get input :description)
+          :description-present (input-present-p input :description)
+          :literal-datatype (alexandria:when-let ((dt (input-get input :literal-datatype)))
+                              (as-vocab 'literal-datatype dt "literal_datatype"))
+          :literal-datatype-present (input-present-p input :literal-datatype)
+          :domain-types (mapcar (lambda (s) (check-slug s :field "domain_types"))
+                                (as-list (input-get input :domain-types)))
+          :domain-types-present (input-present-p input :domain-types)
+          :range-types (mapcar (lambda (s) (check-slug s :field "range_types"))
+                               (as-list (input-get input :range-types)))
+          :range-types-present (input-present-p input :range-types)
+          :allowed-values allowed
+          :allowed-values-present (input-present-p input :allowed-values)
+          :unique (and (input-get input :unique) t)
+          :unique-present (input-present-p input :unique)
+          :read-only (and (input-get input :read-only) t)
+          :read-only-present (input-present-p input :read-only)
+          :default-value (input-get input :default-value)
+          :default-value-present (input-present-p input :default-value))))
+
+(defun build-evolved-predicate-def (cluster-id spec existing)
+  (let* ((cardinality (cond ((getf spec :cardinality-present) (getf spec :cardinality))
+                            (existing (predicate-def-cardinality existing))
+                            (t :multi)))
+         (value-kind (cond ((getf spec :value-kind-present) (getf spec :value-kind))
+                           (existing (predicate-def-value-kind existing))
+                           (t :entity)))
+         (inverse (if (getf spec :inverse-present)
+                      (getf spec :inverse)
+                      (and existing (predicate-def-inverse-slug existing))))
+         (literal-datatype (if (getf spec :literal-datatype-present)
+                               (getf spec :literal-datatype)
+                               (and existing (predicate-def-literal-datatype existing)))))
+    (when (and (eq value-kind :literal) inverse)
+      (invalid "inverse" "Literal-valued predicate ~A cannot declare an inverse." (getf spec :slug)))
+    (when (and (eq value-kind :entity) literal-datatype)
+      (invalid "literal_datatype" "Entity-valued predicate ~A cannot declare a literal_datatype." (getf spec :slug)))
+    (make-instance 'predicate-def
+                   :cluster-id cluster-id :slug (getf spec :slug)
+                   :cardinality cardinality :value-kind value-kind :inverse-slug inverse
+                   :description (if (getf spec :description-present)
+                                    (getf spec :description)
+                                    (and existing (predicate-def-description existing)))
+                   :literal-datatype literal-datatype
+                   :domain-types (if (getf spec :domain-types-present)
+                                     (getf spec :domain-types)
+                                     (and existing (predicate-def-domain-types existing)))
+                   :range-types (if (getf spec :range-types-present)
+                                    (getf spec :range-types)
+                                    (and existing (predicate-def-range-types existing)))
+                   :allowed-values (if (getf spec :allowed-values-present)
+                                       (getf spec :allowed-values)
+                                       (and existing (predicate-def-allowed-values existing)))
+                   :unique-p (if (getf spec :unique-present)
+                                 (getf spec :unique)
+                                 (and existing (predicate-def-unique-p existing)))
+                   :read-only-p (if (getf spec :read-only-present)
+                                    (getf spec :read-only)
+                                    (and existing (predicate-def-read-only-p existing)))
+                   :default-value (if (getf spec :default-value-present)
+                                      (getf spec :default-value)
+                                      (and existing (predicate-def-default-value existing))))))
+
+(defun predicate-def-diff-json (old new)
+  (cond
+    ((null old)
+     (json-object "slug" (predicate-def-slug new)
+                  "action" "added"
+                  "changes" (record->json new)))
+    ((string= (json-string (record->json old)) (json-string (record->json new)))
+     nil)
+    (t
+     (let ((old-j (record->json old))
+           (new-j (record->json new))
+           (changes (json-object)))
+       (maphash (lambda (k nv)
+                  (let ((ov (gethash k old-j)))
+                    (unless (string= (json-string ov) (json-string nv))
+                      (setf (gethash k changes) (json-object "from" ov "to" nv)))))
+                new-j)
+       (json-object "slug" (predicate-def-slug new)
+                    "action" "modified"
+                    "changes" changes)))))
+
+(defmethod update-type ((kb knowledge-base) (cluster string) type-slug
+                        &rest args
+                        &key expected-version parent-type parent-types meta-kind
+                             expected-predicates remove-predicates predicates preview agent-id)
+  (declare (ignore expected-version parent-type parent-types meta-kind
+                   expected-predicates remove-predicates predicates preview agent-id))
+  (apply #'update-type kb (find-cluster kb cluster) type-slug args))
+
+(defmethod update-type ((kb knowledge-base) (cluster cluster) type-slug
+                        &key expected-version
+                             (parent-type nil parent-type-p)
+                             (parent-types nil parent-types-p)
+                             meta-kind
+                             expected-predicates
+                             remove-predicates
+                             predicates
+                             preview
+                             agent-id)
+  (let* ((cluster-id (cluster-id cluster))
+         (type (check-slug type-slug :field "type"))
+         (clean-parent-type (when (and parent-type-p parent-type (not (json-null-p parent-type)))
+                              (check-slug parent-type :field "parent_type")))
+         (clean-parent-types (when (and parent-types-p parent-types (not (json-null-p parent-types)))
+                               (normalize-parent-types parent-types "parent_types")))
+         (clean-meta-kind (when (and meta-kind (not (json-null-p meta-kind)))
+                            (as-vocab 'meta-kind meta-kind "meta_kind")))
+         (remove-slugs (mapcar (lambda (s) (check-slug s :field "remove_predicates"))
+                               (as-list remove-predicates)))
+         (add-expected-slugs '())
+         (pdef-specs '()))
+    ;; expected-predicates may contain bare slug strings OR predicate spec objects
+    (dolist (item (as-list expected-predicates))
+      (if (stringp item)
+          (push (check-slug item :field "expected_predicates") add-expected-slugs)
+          (let ((spec (parse-predicate-update-spec item)))
+            (push (getf spec :slug) add-expected-slugs)
+            (push spec pdef-specs))))
+    (dolist (item (as-list predicates))
+      (push (parse-predicate-update-spec item) pdef-specs))
+    (setf add-expected-slugs (nreverse add-expected-slugs)
+          pdef-specs (nreverse pdef-specs))
+    (with-cluster-transaction (kb cluster-id state :retry-on-stale (and (not preview) (null expected-version)))
+      (unless preview
+        (check-revision-mutable kb (state-cluster state)))
+      (check-expected-version state expected-version)
+      (let* ((wm (state-wm state))
+             (existing (or (wm-schema-card wm type)
+                           (error 'not-found :kind "type" :id type
+                                             :message (format nil "Schema card ~A does not exist in ~A."
+                                                              type cluster-id))))
+             (new-parent-single
+               (cond (parent-types-p (or clean-parent-type (first clean-parent-types)))
+                     (parent-type-p clean-parent-type)
+                     (t (schema-card-parent-type-slug existing))))
+             (new-parent-multi
+               (cond (parent-types-p
+                      (remove-duplicates
+                       (append (when clean-parent-type (list clean-parent-type)) clean-parent-types)
+                       :test #'string= :from-end t))
+                     (parent-type-p nil)
+                     (t (copy-list (schema-card-parent-type-slugs existing)))))
+             (new-parents (remove-duplicates
+                           (if new-parent-single
+                               (cons new-parent-single new-parent-multi)
+                               (copy-list new-parent-multi))
+                           :test #'string= :from-end t))
+             (old-parents (schema-card-parents existing))
+             (new-meta (or clean-meta-kind (schema-card-meta-kind existing)))
+             (old-expected (copy-list (schema-card-expected-predicates existing)))
+             (new-expected (sort (remove-duplicates
+                                  (set-difference (append old-expected add-expected-slugs)
+                                                  remove-slugs :test #'string=)
+                                  :test #'string=)
+                                 #'string<))
+             (added-preds (sort (set-difference new-expected old-expected :test #'string=) #'string<))
+             (removed-preds (sort (set-difference old-expected new-expected :test #'string=) #'string<))
+             (added-parents (sort (set-difference new-parents old-parents :test #'string=) #'string<))
+             (removed-parents (sort (set-difference old-parents new-parents :test #'string=) #'string<))
+             (evolved-pdefs '())
+             (pred-changes '())
+             (changed-pred-slugs (make-hash-table :test 'equal))
+             (now (now-timestamp)))
+        (check-schema-parent-cycles wm type new-parents
+                                    (if parent-types-p "parent_types" "parent_type"))
+        ;; Deduplicate predicate specs by slug (last wins) while building evolved predicate-defs
+        (let ((by-slug (make-hash-table :test 'equal)))
+          (dolist (spec pdef-specs)
+            (let* ((slug (getf spec :slug))
+                   (base (or (gethash slug by-slug) (wm-predicate-def wm slug)))
+                   (evolved (build-evolved-predicate-def cluster-id spec base)))
+              (setf (gethash slug by-slug) evolved)))
+          (dolist (slug (sort (alexandria:hash-table-keys by-slug) #'string<))
+            (let* ((old-pd (wm-predicate-def wm slug))
+                   (new-pd (gethash slug by-slug))
+                   (delta (predicate-def-diff-json old-pd new-pd)))
+              (push new-pd evolved-pdefs)
+              (when delta
+                (push delta pred-changes)
+                (setf (gethash slug changed-pred-slugs) t)))))
+        (setf evolved-pdefs (nreverse evolved-pdefs)
+              pred-changes (nreverse pred-changes))
+        (dolist (s added-preds) (setf (gethash s changed-pred-slugs) t))
+        (dolist (s removed-preds) (setf (gethash s changed-pred-slugs) t))
+        ;; Compute impact on entities and live facts
+        (let* ((affected-ents (wm-entities-of-type wm type :include-subtypes t))
+               (affected-ent-qids (make-hash-table :test 'equal))
+               (affected-fact-ids (make-hash-table :test 'equal))
+               (sim-inherited
+                 (sort (remove-duplicates
+                        (append new-expected
+                                (loop for p in new-parents
+                                      append (wm-expected-predicates wm p)))
+                        :test #'string=)
+                       #'string<))
+               (diff-json (json-object
+                           "added_predicates" (coerce added-preds 'vector)
+                           "removed_predicates" (coerce removed-preds 'vector)
+                           "added_parents" (coerce added-parents 'vector)
+                           "removed_parents" (coerce removed-parents 'vector)
+                           "old_parents" (coerce old-parents 'vector)
+                           "new_parents" (coerce new-parents 'vector)
+                           "old_meta_kind" (vocab-string (schema-card-meta-kind existing))
+                           "new_meta_kind" (vocab-string new-meta)
+                           "predicate_changes" (coerce pred-changes 'vector))))
+          (dolist (e affected-ents)
+            (setf (gethash (entity-qid e) affected-ent-qids) t)
+            (dolist (f (wm-facts-about wm (entity-qid e)))
+              (setf (gethash (fact-id f) affected-fact-ids) t)))
+          (maphash (lambda (pslug v)
+                     (declare (ignore v))
+                     (dolist (f (wm-facts-with-predicate wm pslug))
+                       (setf (gethash (fact-id f) affected-fact-ids) t)))
+                   changed-pred-slugs)
+          (if preview
+              (list :type type
+                    :preview t
+                    :applied :false
+                    :diff diff-json
+                    :affected-entities (length affected-ents)
+                    :affected-facts (hash-table-count affected-fact-ids)
+                    :inherited-expected sim-inherited
+                    :cluster-version (state-version state))
+              (let ((changeset (make-changeset :cluster-id cluster-id
+                                               :expected-version (state-version state)
+                                               :agent-id agent-id)))
+                (dolist (pd evolved-pdefs)
+                  (changeset-upsert changeset pd))
+                (changeset-upsert changeset
+                                  (make-instance 'schema-card
+                                                 :cluster-id cluster-id :type-slug type
+                                                 :parent-type-slug new-parent-single
+                                                 :parent-type-slugs new-parent-multi
+                                                 :meta-kind new-meta
+                                                 :expected-predicates new-expected
+                                                 :updated-at now))
+                (changeset-insert changeset
+                                  (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id
+                                                        :kind :entity-defined :actor agent-id :created-at now
+                                                        :payload (json-object "action" "update_type"
+                                                                              "type" type
+                                                                              "diff" diff-json
+                                                                              "cluster_version" (1+ (state-version state)))))
+                (let ((new-state (commit-to-state kb state changeset)))
+                  (list :type type
+                        :preview :false
+                        :applied t
+                        :diff diff-json
+                        :affected-entities (length affected-ents)
+                        :affected-facts (hash-table-count affected-fact-ids)
+                        :inherited-expected (wm-expected-predicates (state-wm new-state) type)
+                        :cluster-version (state-version new-state))))))))))
+
+;;; Entity soft-delete / tombstoning (delete_entity)
+
+(defmethod delete-entity ((kb knowledge-base) (cluster string) qid
+                          &rest args &key expected-version on-references agent-id reason)
+  (declare (ignore expected-version on-references agent-id reason))
+  (apply #'delete-entity kb (find-cluster kb cluster) qid args))
+
+(defmethod delete-entity ((kb knowledge-base) (cluster cluster) qid
+                          &key expected-version (on-references :reject) agent-id reason)
+  (let* ((cluster-id (cluster-id cluster))
+         (resolved-qid (resolve-ref qid cluster-id :field "qid"))
+         (policy (as-vocab 'on-references-policy (or on-references :reject) "on_references")))
+    (unless (string= (qid-cluster-id resolved-qid) cluster-id)
+      (invalid "qid" "Entity ~A does not belong to cluster ~A." resolved-qid cluster-id))
+    (with-cluster-transaction (kb cluster-id state :retry-on-stale (null expected-version))
+      (check-revision-mutable kb (state-cluster state))
+      (check-expected-version state expected-version)
+      (let* ((wm (state-wm state))
+             (jtms (state-jtms state))
+             (entity (or (gethash resolved-qid (wm-entities wm))
+                         (error 'entity-not-found :id resolved-qid
+                                                  :message (format nil "Entity ~A does not exist in ~A."
+                                                                   resolved-qid cluster-id)))))
+        (when (entity-tombstoned-p entity)
+          (invalid "qid" "Entity ~A is already tombstoned." resolved-qid))
+        (let* ((live-refs (sort (remove-duplicates
+                                 (append (wm-facts-about wm resolved-qid)
+                                         (wm-facts-referencing wm resolved-qid))
+                                 :key #'fact-id :test #'string=)
+                                #'string< :key #'fact-id))
+               (ref-ids (mapcar #'fact-id live-refs))
+               (persisted-ref-ids (remove-if-not (lambda (fid) (wm-persisted-fact-p wm fid)) ref-ids))
+               (now (now-timestamp))
+               (changeset (make-changeset :cluster-id cluster-id
+                                          :expected-version (state-version state)
+                                          :agent-id agent-id))
+               (cascaded '())
+               (out-ids '()))
+          (when live-refs
+            (ecase policy
+              (:reject
+               (error 'entity-referenced
+                      :qid resolved-qid
+                      :referencing-fact-ids ref-ids
+                      :message (format nil "Entity ~A is referenced by ~D live fact~:P."
+                                       resolved-qid (length ref-ids))))
+              (:retract
+               (dolist (fid persisted-ref-ids)
+                 (cartulary.jtms:retract-node jtms fid))
+               (let* ((all-updates (cartulary.jtms:status-updates jtms :retracted-at now))
+                      (updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id)))
+                                              all-updates)))
+                 (setf out-ids (loop for u in all-updates
+                                     when (member (getf u :status) '(:retracted :blocked))
+                                       collect (getf u :fact-id))
+                       cascaded (sort (set-difference (copy-list out-ids) persisted-ref-ids :test #'string=)
+                                      #'string<))
+                 (dolist (u updates)
+                   (apply #'changeset-update changeset :fact-status u))
+                 (let ((already (mapcar (lambda (u) (getf u :fact-id)) updates)))
+                   (dolist (id (settle-disputes wm out-ids))
+                     (unless (member id already :test #'string=)
+                       (changeset-update changeset :fact-status :fact-id id :status :active))))))))
+          (changeset-update changeset :entity-tombstone :qid resolved-qid :tombstoned t)
+          (changeset-insert changeset
+                            (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id
+                                                  :kind :untell :actor agent-id :created-at now
+                                                  :payload (json-object "action" "delete_entity"
+                                                                        "qid" resolved-qid
+                                                                        "on_references" (vocab-string policy)
+                                                                        "retracted_facts" (coerce persisted-ref-ids 'vector)
+                                                                        "cascaded" (coerce cascaded 'vector)
+                                                                        "reason" (or reason "entity deleted")
+                                                                        "cluster_version" (1+ (state-version state)))))
+          (let ((new-state (commit-to-state kb state changeset)))
+            (alexandria:when-let ((resolver (kb-resolver kb)))
+              (index-cluster resolver (kb-backend kb) (state-snapshot new-state)))
+            (list :deleted resolved-qid
+                  :tombstoned t
+                  :retracted-facts persisted-ref-ids
+                  :cascaded cascaded
+                  :cluster-version (state-version new-state))))))))
+
+;;; Atomic entity rename cascade (rename_entity)
+
+(defmethod rename-entity ((kb knowledge-base) (cluster string) old-slug new-slug
+                          &rest args &key expected-version agent-id)
+  (declare (ignore expected-version agent-id))
+  (apply #'rename-entity kb (find-cluster kb cluster) old-slug new-slug args))
+
+(defmethod rename-entity ((kb knowledge-base) (cluster cluster) old-slug new-slug
+                          &key expected-version agent-id)
+  (let* ((cluster-id (cluster-id cluster))
+         (old-qid (resolve-ref old-slug cluster-id :field "old_slug"))
+         (clean-old-slug (progn
+                           (unless (string= (qid-cluster-id old-qid) cluster-id)
+                             (invalid "old_slug" "Entity ~A does not belong to cluster ~A." old-qid cluster-id))
+                           (qid-slug old-qid)))
+         (clean-new-slug (check-slug new-slug :field "new_slug"))
+         (new-qid (make-qid cluster-id clean-new-slug)))
+    (when (string= clean-old-slug clean-new-slug)
+      (invalid "new_slug" "New slug ~A is identical to old slug ~A." clean-new-slug clean-old-slug))
+    (with-cluster-transaction (kb cluster-id state :retry-on-stale (null expected-version))
+      (check-revision-mutable kb (state-cluster state))
+      (check-expected-version state expected-version)
+      (let* ((wm (state-wm state))
+             (snap (state-snapshot state))
+             (old-entity (or (gethash old-qid (wm-entities wm))
+                             (error 'entity-not-found :id old-qid
+                                                      :message (format nil "Entity ~A does not exist in ~A."
+                                                                       old-qid cluster-id)))))
+        (when (gethash new-qid (wm-entities wm))
+          (error 'duplicate-entity :field "new_slug" :existing-qid new-qid
+                                   :message (format nil "Entity ~A already exists in ~A." new-qid cluster-id)))
+        (let* ((new-aliases (sort (remove-duplicates
+                                   (cons clean-old-slug (copy-list (entity-aliases old-entity)))
+                                   :test #'string=)
+                                  #'string<))
+               (updated-facts
+                 (count-if (lambda (f)
+                             (or (string= (fact-subject f) old-qid)
+                                 (and (entity-object-p (fact-object f))
+                                      (string= (object-qid (fact-object f)) old-qid))))
+                           (snapshot-facts snap)))
+               (updated-alignments
+                 (count-if (lambda (al)
+                             (or (string= (alignment-left-qid al) old-qid)
+                                 (string= (alignment-right-qid al) old-qid)
+                                 (member old-qid (alignment-distinguishing-invariant-qids al) :test #'string=)))
+                           (snapshot-alignments snap)))
+               (now (now-timestamp))
+               (changeset (make-changeset :cluster-id cluster-id
+                                          :expected-version (state-version state)
+                                          :agent-id agent-id)))
+          (changeset-update changeset :entity-rename
+                            :old-qid old-qid
+                            :new-qid new-qid
+                            :new-slug clean-new-slug
+                            :aliases new-aliases)
+          (changeset-insert changeset
+                            (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id
+                                                  :kind :entity-defined :actor agent-id :created-at now
+                                                  :payload (json-object "action" "rename_entity"
+                                                                        "old_qid" old-qid
+                                                                        "new_qid" new-qid
+                                                                        "updated_facts" updated-facts
+                                                                        "updated_alignments" updated-alignments
+                                                                        "cluster_version" (1+ (state-version state)))))
+          (let ((new-state (commit-to-state kb state changeset)))
+            (alexandria:when-let ((resolver (kb-resolver kb)))
+              (index-cluster resolver (kb-backend kb) (state-snapshot new-state)))
+            (list :old-qid old-qid
+                  :new-qid new-qid
+                  :entity (gethash new-qid (wm-entities (state-wm new-state)))
+                  :updated-facts updated-facts
+                  :updated-alignments updated-alignments
+                  :cluster-version (state-version new-state))))))))
+
+(defun resolve-entity (kb cluster-id name &key aliases type limit include-tombstoned)
   "Exact normalized match first, then the resolver's ranked fuzzy candidates.
+Excludes tombstoned entities by default unless INCLUDE-TOMBSTONED is true.
 → (:exact qid-or-:null :candidates :resolver :degraded)."
   (let ((limit (or limit 5))
         (aliases (as-list aliases)))
     (with-cluster-lock (kb cluster-id)
       (let* ((state (ensure-cluster-state kb cluster-id))
-             (exact (exact-matches state (cons name aliases)))
-             (resolver (kb-resolver kb)))
+             (wm (state-wm state))
+             (exact (exact-matches state (cons name aliases) :include-tombstoned include-tombstoned))
+             (resolver (kb-resolver kb))
+             (tomb-count (if include-tombstoned
+                             0
+                             (loop for e being the hash-values of (wm-entities wm)
+                                   count (entity-tombstoned-p e)))))
         (multiple-value-bind (candidates degraded)
             (if resolver
-                (resolve-candidates resolver cluster-id name :aliases aliases :type-slug type :limit (+ limit (length exact)))
+                (resolve-candidates resolver cluster-id name :aliases aliases :type-slug type
+                                    :limit (+ limit (length exact) tomb-count))
                 (values '() t))
           (let ((fuzzy (remove-if (lambda (candidate)
-                                    (member (candidate-qid candidate) exact :test #'string=))
+                                    (let ((cqid (candidate-qid candidate)))
+                                      (or (member cqid exact :test #'string=)
+                                          (and (not include-tombstoned)
+                                               (let ((ent (gethash cqid (wm-entities wm))))
+                                                 (and ent (entity-tombstoned-p ent)))))))
                                   candidates)))
             (list :exact (or (first exact) :null)
                   :candidates (subseq fuzzy 0 (min limit (length fuzzy)))
@@ -469,6 +949,7 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
                                         :type-slug (entity-type-slug e)
                                         :meta-kind (entity-meta-kind e)
                                         :stub-p (entity-stub-p e)
+                                        :tombstoned-p (entity-tombstoned-p e)
                                         :created-by (entity-created-by e)
                                         :created-at (entity-created-at e)))
                          (snapshot-entities snapshot)))
@@ -508,6 +989,7 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
                                           :cluster-id target-cluster-id
                                           :type-slug (schema-card-type-slug sc)
                                           :parent-type-slug (schema-card-parent-type-slug sc)
+                                          :parent-type-slugs (copy-list (schema-card-parent-type-slugs sc))
                                           :meta-kind (schema-card-meta-kind sc)
                                           :expected-predicates (copy-list (schema-card-expected-predicates sc))
                                           :updated-at (schema-card-updated-at sc)))
@@ -627,30 +1109,142 @@ deterministically remaps internal UUIDs so PostgreSQL primary keys never collide
                                  :derivations derivations
                                  :rules rules))))))
 
-(defmethod import-cluster ((kb knowledge-base) cluster-id snapshot &key (if-exists :error) agent-id)
-  (declare (ignore agent-id))
+(defun import-joshua-derivations-into-cluster (kb cluster-id source &key agent-id)
+  "Parse S-expression Joshua derivations and commit them as real facts + :support :rule justifications
+into target CLUSTER-ID, respecting JTMS positive and out-antecedent labeling."
+  (let ((derivations (parse-joshua-derivations source cluster-id)))
+    (with-cluster-transaction (kb cluster-id state)
+      (check-revision-mutable kb (state-cluster state))
+      (let* ((wm (state-wm state))
+             (jtms (state-jtms state))
+             (now (now-timestamp))
+             (changeset (make-changeset :cluster-id cluster-id
+                                        :expected-version (state-version state)
+                                        :agent-id agent-id))
+             (created-entities '())
+             (new-facts '())
+             (new-justs '())
+             (pending-fact-by-triple (make-hash-table :test 'equal)))
+        ;; Ensure all referenced own-cluster entities exist (auto-stubbing missing ones)
+        (flet ((ensure-stub (qid)
+                 (when (and qid (own-qid-p wm qid)
+                            (null (gethash qid (wm-entities wm)))
+                            (not (member qid created-entities :test #'string=)))
+                   (changeset-insert changeset
+                                     (make-entity :cluster-id cluster-id :slug (qid-slug qid) :stub-p t
+                                                  :created-by agent-id :created-at now))
+                   (push qid created-entities))))
+          (dolist (d derivations)
+            (ensure-stub (getf d :subject))
+            (alexandria:when-let ((oqid (object-qid (getf d :object))))
+              (ensure-stub oqid))))
+        ;; Create facts (or reuse existing live matching facts) and attach :support :rule justifications
+        (dolist (d derivations)
+          (let* ((subj (getf d :subject))
+                 (pred (getf d :predicate))
+                 (obj (getf d :object))
+                 (okey (object-ref-key obj))
+                 (tkey (list subj pred okey))
+                 (existing-live (or (gethash tkey pending-fact-by-triple)
+                                    (find okey (wm-facts-about wm subj pred)
+                                          :key #'fact-object-key :test #'string=)))
+                 (fact (or existing-live
+                           (let ((f (make-instance 'fact
+                                                   :id (make-uuid-v7)
+                                                   :cluster-id cluster-id
+                                                   :subject subj
+                                                   :predicate pred
+                                                   :object obj
+                                                   :status :active
+                                                   :asserted-by (or agent-id (format nil "rule:~A" (getf d :rule)))
+                                                   :source-ref (getf d :source-ref)
+                                                   :confidence (getf d :confidence)
+                                                   :created-at now)))
+                             (setf (gethash tkey pending-fact-by-triple) f)
+                             (push f new-facts)
+                             (cartulary.jtms:add-fact-node jtms f)
+                             f)))
+                 (just (make-instance 'justification
+                                      :id (make-uuid-v7)
+                                      :fact-id (fact-id fact)
+                                      :support :rule
+                                      :rule-name (getf d :rule)
+                                      :antecedents (copy-list (getf d :antecedents))
+                                      :out-antecedents (copy-list (getf d :out-antecedents))
+                                      :detail (json-object "source_ref" (getf d :source-ref)
+                                                           "asserted_by" (or agent-id 'null)
+                                                           "imported_format" "joshua-derivations")
+                                      :created-at now)))
+            (push just new-justs)
+            (cartulary.jtms:add-justification-record jtms just)))
+        ;; Relabel JTMS so newly derived facts get their accurate initial status (:active vs :retracted/:blocked)
+        (cartulary.jtms:relabel jtms)
+        (setf new-facts (nreverse new-facts)
+              new-justs (nreverse new-justs))
+        (dolist (f new-facts)
+          (multiple-value-bind (status cause) (cartulary.jtms:projected-status jtms (fact-id f))
+            (setf (fact-status f) status)
+            (when (eq status :retracted)
+              (setf (fact-retracted-at f) now
+                    (fact-retraction-cause f) cause)))
+          (changeset-insert changeset f))
+        (dolist (j new-justs)
+          (changeset-insert changeset j))
+        (changeset-insert changeset
+                          (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id
+                                                :kind :tell :actor agent-id :created-at now
+                                                :payload (json-object "action" "import_joshua_derivations"
+                                                                      "fact_ids" (coerce (mapcar #'fact-id new-facts) 'vector)
+                                                                      "created_entities" (coerce (sort created-entities #'string<) 'vector)
+                                                                      "cluster_version" (1+ (state-version state)))))
+        (let ((new-state (commit-to-state kb state changeset)))
+          (alexandria:when-let ((resolver (kb-resolver kb)))
+            (when created-entities
+              (let ((records (remove nil (mapcar (lambda (qid) (gethash qid (wm-entities (state-wm new-state))))
+                                                 created-entities))))
+                (when records (note-entities resolver (kb-backend kb) cluster-id records)))))
+          (list :cluster (state-cluster new-state)
+                :imported-counts (json-object
+                                  "entities" (length created-entities)
+                                  "facts" (length new-facts)
+                                  "justifications" (length new-justs)
+                                  "schema_cards" 0
+                                  "predicate_defs" 0
+                                  "anchors" 0
+                                  "rules" 0)))))))
+
+(defmethod import-cluster ((kb knowledge-base) cluster-id snapshot
+                           &key (if-exists :error) (format :jsonl) agent-id)
   (let* ((cluster-id (check-cluster-id cluster-id :field "cluster"))
-         (policy (as-vocab 'import-if-exists (or if-exists :error) "if_exists"))
-         (parsed (cond ((typep snapshot 'cluster-snapshot) snapshot)
-                       ((or (stringp snapshot) (streamp snapshot))
-                        (handler-case (jsonl->snapshot snapshot)
-                          (com.inuoe.jzon:json-parse-error (e)
-                            (invalid "jsonl" "Invalid JSONL snapshot: ~A" e))))
-                       (t (invalid "jsonl" "Expected a CLUSTER-SNAPSHOT, JSONL string, or stream."))))
-         (prepared (retarget-snapshot-cluster parsed cluster-id)))
-    (with-cluster-lock (kb cluster-id)
-      (replace-cluster-snapshot (kb-backend kb) cluster-id prepared :if-exists policy)
-      (drop-cluster-state kb cluster-id)
-      (alexandria:when-let ((resolver (kb-resolver kb)))
-        (drop-cluster-index resolver cluster-id))
-      (let* ((state (ensure-cluster-state kb cluster-id))
-             (snap (state-snapshot state)))
-        (list :cluster (state-cluster state)
-              :imported-counts (json-object
-                                "entities" (length (snapshot-entities snap))
-                                "facts" (length (snapshot-facts snap))
-                                "justifications" (length (snapshot-justifications snap))
-                                "schema_cards" (length (snapshot-schema-cards snap))
-                                "predicate_defs" (length (snapshot-predicate-defs snap))
-                                "anchors" (length (snapshot-anchors snap))
-                                "rules" (length (snapshot-rules snap))))))))
+         (fmt (as-vocab 'import-format (or format :jsonl) "format")))
+    (when (eq fmt :joshua-derivations)
+      (unless (or (stringp snapshot) (streamp snapshot))
+        (invalid "data" "Joshua derivations import requires a string or stream."))
+      (return-from import-cluster
+        (import-joshua-derivations-into-cluster kb cluster-id snapshot :agent-id agent-id)))
+    (let* ((policy (as-vocab 'import-if-exists (or if-exists :error) "if_exists"))
+           (parsed (cond ((typep snapshot 'cluster-snapshot) snapshot)
+                         ((and (eq fmt :statice-dump) (or (stringp snapshot) (streamp snapshot)))
+                          (statice-dump->snapshot snapshot))
+                         ((or (stringp snapshot) (streamp snapshot))
+                          (handler-case (jsonl->snapshot snapshot)
+                            (com.inuoe.jzon:json-parse-error (e)
+                              (invalid "jsonl" "Invalid JSONL snapshot: ~A" e))))
+                         (t (invalid "jsonl" "Expected a CLUSTER-SNAPSHOT, string, or stream."))))
+           (prepared (retarget-snapshot-cluster parsed cluster-id)))
+      (with-cluster-lock (kb cluster-id)
+        (replace-cluster-snapshot (kb-backend kb) cluster-id prepared :if-exists policy)
+        (drop-cluster-state kb cluster-id)
+        (alexandria:when-let ((resolver (kb-resolver kb)))
+          (drop-cluster-index resolver cluster-id))
+        (let* ((state (ensure-cluster-state kb cluster-id))
+               (snap (state-snapshot state)))
+          (list :cluster (state-cluster state)
+                :imported-counts (json-object
+                                  "entities" (length (snapshot-entities snap))
+                                  "facts" (length (snapshot-facts snap))
+                                  "justifications" (length (snapshot-justifications snap))
+                                  "schema_cards" (length (snapshot-schema-cards snap))
+                                  "predicate_defs" (length (snapshot-predicate-defs snap))
+                                  "anchors" (length (snapshot-anchors snap))
+                                  "rules" (length (snapshot-rules snap)))))))))

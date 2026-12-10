@@ -1355,3 +1355,225 @@
       (fiveam:is (search "Nogood" (gethash "nogood_summary" detail)))
       (fiveam:is (null (result-schema-errors "explain" exp)))
       (fiveam:is (= 1 (length (getf exp :nogoods)))))))
+
+;;; Wave C tests: delete_entity (reject vs retract), rename_entity cascade, multiple parent_types + cycle rejection,
+;;; update_type preview vs apply, round-trip statice-dump & joshua-derivations with JTMS cascade!
+
+(fiveam:test wave-c-delete-entity-reject-vs-retract-and-visibility
+  (let ((kb (ikb :resolver (cartulary.lexical:make-lexical-resolver))))
+    (engine:create-cluster kb :id "wc-del" :description "Wave C delete test" :layer-kind :general :agent-id "a")
+    (engine:define-type kb "wc-del" "item"
+                        :expected-predicates (list (list :slug "material" :cardinality :single :value-kind :literal)
+                                                   (list :slug "links-to" :cardinality :multi :value-kind :entity))
+                        :agent-id "a")
+    (tell kb "wc-del"
+          (list (list :subject "sword" :predicate "material" :object '(:literal "iron" :string))
+                (list :subject "hero" :predicate "links-to" :object '(:entity "sword")))
+          :entities (list (list :slug "sword" :canonical-name "Long Sword" :type "item")
+                          (list :slug "shield" :canonical-name "Round Shield" :type "item")
+                          (list :slug "hero" :canonical-name "Hero" :type "item"))
+          :source-ref "manual" :agent-id "a")
+    ;; Unreferenced entity deletes cleanly with default :on-references :reject
+    (let ((del-shield (delete-entity kb "wc-del" "shield" :agent-id "a" :reason "unused")))
+      (fiveam:is (null (result-schema-errors "delete_entity" del-shield)))
+      (fiveam:is (string= "wc-del#shield" (getf del-shield :deleted)))
+      (fiveam:is (eq t (getf del-shield :tombstoned)))
+      (fiveam:is (null (getf del-shield :retracted-facts))))
+    ;; Referenced entity fails with 409 entity-referenced under default :on-references :reject
+    (let ((err (signals-condition (entity-referenced)
+                 (delete-entity kb "wc-del" "sword" :agent-id "a"))))
+      (fiveam:is (= 409 (condition-rest-status err)))
+      (fiveam:is (string= "wc-del#sword" (entity-referenced-qid err)))
+      (fiveam:is (= 2 (length (entity-referenced-referencing-fact-ids err)))))
+    ;; With :on-references :retract, atomically retracts referencing facts AND tombstones entity
+    (let ((del-sword (delete-entity kb "wc-del" "wc-del#sword"
+                                    :on-references :retract :reason "removed item" :agent-id "a")))
+      (fiveam:is (null (result-schema-errors "delete_entity" del-sword)))
+      (fiveam:is (string= "wc-del#sword" (getf del-sword :deleted)))
+      (fiveam:is (eq t (getf del-sword :tombstoned)))
+      (fiveam:is (= 2 (length (getf del-sword :retracted-facts)))))
+    ;; Tombstoned entities excluded by default from list_all, resolve_entity, ask, and query
+    (let ((listed-default (list-all kb "wc-del" "item"))
+          (listed-all (list-all kb "wc-del" "item" :include-tombstoned t)))
+      (fiveam:is (= 1 (getf listed-default :total)))
+      (fiveam:is (= 3 (getf listed-all :total))))
+    (let ((res-default (engine:resolve-entity kb "wc-del" "Long Sword"))
+          (res-all (engine:resolve-entity kb "wc-del" "Long Sword" :include-tombstoned t)))
+      (fiveam:is (eq :null (getf res-default :exact)))
+      (fiveam:is (null (getf res-default :candidates)))
+      (fiveam:is (string= "wc-del#sword" (getf res-all :exact))))
+    ;; Even with include-retracted=t, ask excludes facts on tombstoned entities unless include-tombstoned=t!
+    (fiveam:is (zerop (getf (ask kb "wc-del" (list :subject "sword") :include-retracted t) :total)))
+    (fiveam:is (= 1 (getf (ask kb "wc-del" (list :subject "sword") :include-retracted t :include-tombstoned t) :total)))
+    ;; Query :type excludes tombstoned unless include-tombstoned=t
+    (fiveam:is (= 1 (getf (query kb "wc-del" :clauses (j "[{'type':{'var':'?x','type':'item'}}]")) :total)))
+    (fiveam:is (= 3 (getf (query kb "wc-del" :clauses (j "[{'type':{'var':'?x','type':'item'}}]")
+                                 :include-tombstoned t) :total)))))
+
+(fiveam:test wave-c-rename-entity-cascade
+  (let ((kb (ikb :resolver (cartulary.lexical:make-lexical-resolver))))
+    (engine:create-cluster kb :id "wc-ren" :description "Wave C rename test" :layer-kind :general :agent-id "a")
+    (tell kb "wc-ren"
+          (list (list :subject "pdp11" :predicate "made-by" :object '(:entity "dec"))
+                (list :subject "unix" :predicate "ran-on" :object '(:entity "pdp11")))
+          :entities (list (list :slug "pdp11" :canonical-name "PDP-11" :aliases '("minicomputer"))
+                          (list :slug "dec" :canonical-name "DEC")
+                          (list :slug "unix" :canonical-name "UNIX"))
+          :source-ref "history" :agent-id "a")
+    ;; Rename pdp11 -> pdp-11-70
+    (let ((res (rename-entity kb "wc-ren" "pdp11" "pdp-11-70" :agent-id "a")))
+      (fiveam:is (null (result-schema-errors "rename_entity" res)))
+      (fiveam:is (string= "wc-ren#pdp11" (getf res :old-qid)))
+      (fiveam:is (string= "wc-ren#pdp-11-70" (getf res :new-qid)))
+      (fiveam:is (= 2 (getf res :updated-facts)))
+      (fiveam:is (member "pdp11" (entity-aliases (getf res :entity)) :test #'string=))
+      (fiveam:is (member "minicomputer" (entity-aliases (getf res :entity)) :test #'string=)))
+    ;; All subject and object facts now reference new QID
+    (fiveam:is (zerop (getf (ask kb "wc-ren" (list :subject "pdp11")) :total)))
+    (fiveam:is (= 1 (getf (ask kb "wc-ren" (list :subject "pdp-11-70" :predicate "made-by")) :total)))
+    (fiveam:is (= 1 (getf (ask kb "wc-ren" (list :subject "unix" :predicate "ran-on"
+                                                :object '(:entity "pdp-11-70"))) :total)))
+    ;; Resolver resolves BOTH old slug (now alias) and new slug to new QID
+    (fiveam:is (string= "wc-ren#pdp-11-70" (getf (engine:resolve-entity kb "wc-ren" "pdp11") :exact)))
+    (fiveam:is (string= "wc-ren#pdp-11-70" (getf (engine:resolve-entity kb "wc-ren" "pdp-11-70") :exact)))
+    ;; Reject duplicate target & nonexistent source
+    (signals-condition (duplicate-entity)
+      (rename-entity kb "wc-ren" "pdp-11-70" "dec" :agent-id "a"))
+    (signals-condition (entity-not-found)
+      (rename-entity kb "wc-ren" "missing-slug" "fresh-slug" :agent-id "a"))))
+
+(fiveam:test wave-c-multiple-parents-cycle-rejection-and-update-type
+  (let ((kb (ikb :resolver (cartulary.lexical:make-lexical-resolver))))
+    (engine:create-cluster kb :id "wc-sch" :description "Wave C schema evolution" :layer-kind :general :agent-id "a")
+    ;; Build multi-parent diamond: root -> (equip, magic) -> artifact, plus legacy singular parent_type: armor -> equip
+    (engine:define-type kb "wc-sch" "root"
+                        :expected-predicates (list (list :slug "weight" :cardinality :single :value-kind :literal :literal-datatype :integer))
+                        :agent-id "a")
+    (engine:define-type kb "wc-sch" "equip" :parent-type "root"
+                        :expected-predicates (list (list :slug "slot" :cardinality :single :value-kind :literal))
+                        :agent-id "a")
+    (engine:define-type kb "wc-sch" "magic" :parent-type "root"
+                        :expected-predicates (list (list :slug "mana-cost" :cardinality :single :value-kind :literal :literal-datatype :integer))
+                        :agent-id "a")
+    (let ((art (engine:define-type kb "wc-sch" "artifact"
+                                   :parent-types '("equip" "magic")
+                                   :expected-predicates (list (list :slug "aura" :cardinality :multi :value-kind :literal))
+                                   :agent-id "a")))
+      (fiveam:is (equal '("aura" "mana-cost" "slot" "weight") (getf art :inherited-expected))))
+    ;; Verify wm-type-ancestors & wm-type-descendants traverse BOTH parent_type and parent_types
+    (let ((wm (engine:state-wm (engine:ensure-cluster-state kb "wc-sch"))))
+      (fiveam:is (subsetp '("artifact" "equip" "magic" "root") (engine::wm-type-ancestors wm "artifact") :test #'string=))
+      (fiveam:is (equal '("artifact" "equip" "magic" "root") (engine::wm-type-descendants wm "root")))
+      (fiveam:is (equal '("artifact" "magic") (engine::wm-type-descendants wm "magic"))))
+    ;; Write-time cycle rejection in define_type (self-cycle & indirect cycle)
+    (signals-validation ()
+      (engine:define-type kb "wc-sch" "self-loop" :parent-type "self-loop"
+                          :expected-predicates (list (list :slug "p" :cardinality :multi :value-kind :literal))
+                          :agent-id "a"))
+    (signals-validation ()
+      (engine:define-type kb "wc-sch" "root" :parent-type "artifact"
+                          :expected-predicates (list (list :slug "p" :cardinality :multi :value-kind :literal))
+                          :agent-id "a"))
+    (signals-validation ()
+      (engine:define-type kb "wc-sch" "magic" :parent-types '("root" "artifact")
+                          :expected-predicates (list (list :slug "p" :cardinality :multi :value-kind :literal))
+                          :agent-id "a"))
+    ;; Add an artifact entity & facts to verify update_type impact report
+    (tell kb "wc-sch"
+          (list (list :subject "excalibur" :predicate "slot" :object '(:literal "weapon" :string))
+                (list :subject "excalibur" :predicate "aura" :object '(:literal "radiant" :string)))
+          :entities (list (list :slug "excalibur" :canonical-name "Excalibur" :type "artifact"))
+          :source-ref "lore" :agent-id "a")
+    (fiveam:is (= 1 (getf (list-all kb "wc-sch" "magic" :include-subtypes t) :total)))
+    (fiveam:is (= 1 (getf (list-all kb "wc-sch" "equip" :include-subtypes t) :total)))
+    ;; Write-time cycle rejection in update_type
+    (signals-validation ()
+      (update-type kb "wc-sch" "root" :parent-types '("artifact") :agent-id "a"))
+    ;; update_type with :preview t computes diff & impact WITHOUT mutating version or schema!
+    (let* ((ver-before (cluster-version (engine:find-cluster kb "wc-sch")))
+           (prev (update-type kb "wc-sch" "artifact"
+                              :expected-predicates (list (list :slug "lore-tag" :cardinality :single :value-kind :literal))
+                              :remove-predicates '("aura")
+                              :predicates (list (list :slug "slot" :description "Equipment slot name"))
+                              :preview t :agent-id "a")))
+      (fiveam:is (null (result-schema-errors "update_type" prev)))
+      (fiveam:is (eq t (getf prev :preview)))
+      (fiveam:is (eq :false (getf prev :applied)))
+      (fiveam:is (= ver-before (getf prev :cluster-version)))
+      (fiveam:is (= ver-before (cluster-version (engine:find-cluster kb "wc-sch"))))
+      (fiveam:is (= 1 (getf prev :affected-entities)))
+      (fiveam:is (= 2 (getf prev :affected-facts)))
+      (fiveam:is (equalp #("lore-tag") (gethash "added_predicates" (getf prev :diff))))
+      (fiveam:is (equalp #("aura") (gethash "removed_predicates" (getf prev :diff))))
+      (fiveam:is (= 2 (length (gethash "predicate_changes" (getf prev :diff)))))
+      (fiveam:is (equal '("lore-tag" "mana-cost" "slot" "weight") (getf prev :inherited-expected)))
+      ;; Unchanged in WM after preview
+      (fiveam:is (equal '("aura" "mana-cost" "slot" "weight")
+                        (engine::wm-expected-predicates (engine:state-wm (engine:ensure-cluster-state kb "wc-sch")) "artifact")))
+      ;; Now apply with :preview nil -> commits atomically!
+      (let ((applied (update-type kb "wc-sch" "artifact"
+                                  :expected-predicates (list (list :slug "lore-tag" :cardinality :single :value-kind :literal))
+                                  :remove-predicates '("aura")
+                                  :predicates (list (list :slug "slot" :description "Equipment slot name"))
+                                  :preview nil :agent-id "a")))
+        (fiveam:is (null (result-schema-errors "update_type" applied)))
+        (fiveam:is (eq :false (getf applied :preview)))
+        (fiveam:is (eq t (getf applied :applied)))
+        (fiveam:is (= (1+ ver-before) (getf applied :cluster-version)))
+        (fiveam:is (equal '("lore-tag" "mana-cost" "slot" "weight") (getf applied :inherited-expected)))
+        (fiveam:is (string= "Equipment slot name"
+                            (predicate-def-description
+                             (engine::wm-predicate-def (engine:state-wm (engine:ensure-cluster-state kb "wc-sch")) "slot"))))))))
+
+(fiveam:test wave-c-joshua-derivations-jtms-cascade-and-statice-roundtrip
+  (let ((kb (ikb :resolver (cartulary.lexical:make-lexical-resolver))))
+    (engine:create-cluster kb :id "wc-rt" :description "Wave C round-trip" :layer-kind :general :agent-id "a")
+    (engine:define-type kb "wc-rt" "armor"
+                        :expected-predicates (list (list :slug "grants" :cardinality :multi :value-kind :entity)
+                                                   (list :slug "ac" :cardinality :single :value-kind :literal :literal-datatype :integer))
+                        :agent-id "a")
+    (let* ((t1 (tell kb "wc-rt"
+                     (list (list :subject "red-dsm" :predicate "grants" :object '(:entity "fire-res"))
+                           (list :subject "red-dsm" :predicate "ac" :object '(:literal -9 :integer))
+                           (list :subject "fire-res" :predicate "blocks" :object '(:entity "fire-breath"))
+                           (list :subject "red-dsm" :predicate "cursed" :object '(:literal t :boolean)))
+                     :entities (list (list :slug "red-dsm" :canonical-name "Red DSM" :type "armor")
+                                     (list :slug "fire-res" :canonical-name "Fire Resistance")
+                                     (list :slug "fire-breath" :canonical-name "Fire Breath"))
+                     :source-ref "objects.c" :agent-id "a"))
+           (f-grants (first (getf t1 :fact-ids)))
+           (f-blocks (third (getf t1 :fact-ids)))
+           (f-cursed (fourth (getf t1 :fact-ids))))
+      ;; Retract f-cursed so it is OUT (usable as an out-antecedent)
+      (untell kb "wc-rt" f-cursed :reason "uncursed by scroll" :agent-id "a")
+      ;; 1. Import Joshua derivations with real :support :rule + positive & out-antecedents
+      (let* ((deriv-sexp (format nil "(:derived :subject \"red-dsm\" :predicate \"safely-blocks\" :object (:entity \"fire-breath\")
+                                                :rule \"joshua-safe-block\" :antecedents (~S ~S)
+                                                :out-antecedents (~S) :confidence 0.9)"
+                                 f-grants f-blocks f-cursed))
+             (imp (import-cluster kb "wc-rt" deriv-sexp :format :joshua-derivations :agent-id "joshua")))
+        (fiveam:is (null (result-schema-errors "import_cluster" imp)))
+        (fiveam:is (= 1 (gethash "facts" (getf imp :imported-counts))))
+        (fiveam:is (= 1 (gethash "justifications" (getf imp :imported-counts))))
+        (let* ((asked (ask kb "wc-rt" (list :subject "red-dsm" :predicate "safely-blocks")))
+               (dfact (first (getf asked :facts)))
+               (exp (explain kb "wc-rt" (fact-id dfact)))
+               (tree (getf exp :tree)))
+          (fiveam:is (= 1 (getf asked :total)))
+          (fiveam:is (= 0.9d0 (fact-confidence dfact)))
+          (fiveam:is (string= "rule" (gethash "support" tree)))
+          (fiveam:is (string= "joshua-safe-block" (gethash "rule" tree)))
+          (fiveam:is (= 2 (length (gethash "antecedents" tree))))
+          (fiveam:is (= 1 (length (gethash "out_antecedents" tree))))
+          ;; Real JTMS cascade: untell f-grants -> imported Joshua derivation cascades OUT!
+          (let ((u (untell kb "wc-rt" f-grants :reason "armor destroyed" :agent-id "a")))
+            (fiveam:is (member (fact-id dfact) (getf u :cascaded) :test #'string=))
+            (fiveam:is (zerop (getf (ask kb "wc-rt" (list :subject "red-dsm" :predicate "safely-blocks")) :total))))))
+      ;; 2. Round-trip Statice export -> statice-dump import into a fresh cluster preserves entities & active facts
+      (let* ((dump (engine:export-cluster-text kb "wc-rt" :statice :profile :reified-466 :status :active))
+             (imp2 (import-cluster kb "wc-rt-restored" dump :format :statice-dump :if-exists :error :agent-id "restorer")))
+        (fiveam:is (null (result-schema-errors "import_cluster" imp2)))
+        (fiveam:is (= 3 (gethash "entities" (getf imp2 :imported-counts))))
+        (fiveam:is (= 2 (gethash "facts" (getf imp2 :imported-counts))))
+        (fiveam:is (= 1 (getf (ask kb "wc-rt-restored" (list :subject "red-dsm" :predicate "ac")) :total)))
+        (fiveam:is (= 1 (getf (ask kb "wc-rt-restored" (list :subject "fire-res" :predicate "blocks")) :total)))))))

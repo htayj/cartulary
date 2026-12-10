@@ -8,6 +8,7 @@ var contexts = [];
 var docEl = null;
 var defaultDoc = '';
 var menuEl = null;
+var typeoutEl = null;
 
 function defineType(name, spec) {
   spec = spec || {};
@@ -126,8 +127,94 @@ function docFor(el) {
 
 function closeMenu() {
   if (menuEl && menuEl.parentNode) menuEl.parentNode.removeChild(menuEl);
-  if (menuEl && menuEl.returnFocus && document.contains(menuEl.returnFocus)) menuEl.returnFocus.focus();
+  if (menuEl && menuEl.returnFocus && document.contains && document.contains(menuEl.returnFocus)) menuEl.returnFocus.focus();
   menuEl = null;
+}
+
+function onTypeoutKeydown(ev) {
+  if (!typeoutEl) return;
+  if (ev.key === 'Escape' || ev.key === ' ' || ev.code === 'Space') {
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeTypeout();
+  }
+}
+
+function onTypeoutMousedown(ev) {
+  if (typeoutEl && typeoutEl.contains && !typeoutEl.contains(ev.target)) {
+    closeTypeout();
+  }
+}
+
+function closeTypeout() {
+  document.removeEventListener('keydown', onTypeoutKeydown, true);
+  document.removeEventListener('mousedown', onTypeoutMousedown, true);
+  if (typeoutEl && typeoutEl.parentNode) typeoutEl.parentNode.removeChild(typeoutEl);
+  var ret = typeoutEl && typeoutEl.returnFocus;
+  typeoutEl = null;
+  if (ret && document.contains && document.contains(ret) && ret.focus) ret.focus();
+}
+
+function openTypeout(title, content, anchorEl) {
+  closeTypeout();
+  closeMenu();
+  var prevFocus = document.activeElement;
+  var box = h('div', {'class': 'typeout', role: 'dialog', 'aria-label': title, tabindex: '-1'},
+    h('div', {'class': 'typeout-head'},
+      h('strong', {'class': 'typeout-title'}, title),
+      h('span', {'class': 'typeout-hint mut'}, 'Space / Esc to dismiss'),
+      h('button', {type: 'button', 'class': 'toast-x typeout-x', 'aria-label': 'Dismiss typeout', onclick: closeTypeout}, '×')),
+    h('div', {'class': 'typeout-body'}, content));
+  box.returnFocus = prevFocus;
+  typeoutEl = box;
+  document.body.appendChild(box);
+  if (anchorEl && anchorEl.getBoundingClientRect) {
+    var r = anchorEl.getBoundingClientRect();
+    var vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024;
+    var vh = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 768;
+    var bw = box.offsetWidth || 340;
+    var bh = box.offsetHeight || 220;
+    var left = Math.max(8, Math.min(r.left || 18, vw - bw - 12));
+    var top = Math.max(8, Math.min((r.bottom || 70) + 6, vh - bh - 36));
+    box.style.left = left + 'px';
+    box.style.top = top + 'px';
+  }
+  document.addEventListener('keydown', onTypeoutKeydown, true);
+  document.addEventListener('mousedown', onTypeoutMousedown, true);
+  if (box.focus) box.focus();
+  return box;
+}
+
+function describePredicateTypeout(slug, anchorEl) {
+  var m = model();
+  var def = m && m.predicateDef ? m.predicateDef(slug) : null;
+  var usage = m && m.byPredicate ? (m.byPredicate.get(slug) || []).length : 0;
+  var invs = (def && (def.inverse || def.inverse_slug))
+    ? [def.inverse || def.inverse_slug]
+    : (m && m.inversePredicates ? m.inversePredicates(slug) : []);
+  var rows = [];
+  function addRow(k, v) {
+    rows.push(h('dt', {'class': 'k'}, k), h('dd', null, v));
+  }
+  if (!def) {
+    addRow('schema', h('span', {'class': 'mut'}, 'Not declared in a predicate-def (inferred from usage)'));
+    addRow('usage', usage + ' active fact(s)');
+    if (invs.length) addRow('inverse', invs.join(', '));
+  } else {
+    addRow('cardinality', def.cardinality || '—');
+    addRow('value_kind', def.value_kind || '—');
+    addRow('literal_datatype', def.literal_datatype || '—');
+    addRow('domain_types', def.domain_types && def.domain_types.length ? def.domain_types.join(', ') : '—');
+    addRow('range_types', def.range_types && def.range_types.length ? def.range_types.join(', ') : '—');
+    addRow('allowed_values', def.allowed_values && def.allowed_values.length ? def.allowed_values.join(', ') : '—');
+    addRow('inverse', invs.length ? invs.join(', ') : '—');
+    addRow('unique', def.unique === true ? 'true' : (def.unique === false ? 'false' : '—'));
+    addRow('read_only', def.read_only === true ? 'true' : (def.read_only === false ? 'false' : '—'));
+    addRow('description', def.description || '—');
+    addRow('usage', usage + ' active fact(s)');
+  }
+  var body = h('dl', {'class': 'kv typeout-kv'}, rows);
+  return openTypeout('Predicate: ' + slug, body, anchorEl);
 }
 
 function openMenu(el, x, y) {
@@ -282,12 +369,23 @@ defineType('cq', {describe: function (c) { return c.cq_code + ' (' + c.status + 
 defineType('profile', {describe: function (p) { return p.name + (p.active ? ' (active)' : ''); }});
 defineType('view', {describe: function (v) { return String(v); }});
 
+translator({
+  name: 'Describe Predicate',
+  from: 'predicate',
+  gesture: 'middle',
+  priority: 10,
+  doc: function (slug) { return 'Describe predicate ' + slug + ' (transient typeout)'; },
+  run: function (slug, _ctx, p) { return describePredicateTypeout(slug, p && p.el); }
+});
+
 Cart.present = present;
 Cart.defineType = defineType;
 Cart.translator = translator;
 Cart.presentation = {
   of: presentationOf, applicable: applicable, isa: isa, lineage: lineage, describe: describe,
   install: install, setDoc: setDoc, openMenu: openMenu, closeMenu: closeMenu, gesture: gesture,
+  openTypeout: openTypeout, closeTypeout: closeTypeout, describePredicate: describePredicateTypeout,
+  isTypeoutOpen: function () { return !!typeoutEl; },
   setDefaultDoc: function (s) { defaultDoc = s || ''; setDoc(''); }
 };
 Cart.context = {
