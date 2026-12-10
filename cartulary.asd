@@ -125,6 +125,31 @@
                (:file "clim-spec")
                (:file "main")))
 
+(defsystem "cartulary/statice"
+  :description "In-process Symbolics Statice 466 compatibility facade on Cartulary"
+  :depends-on ("cartulary/core" "cartulary/engine" "cartulary/memory")
+  :pathname "src/statice/"
+  :serial t
+  :components ((:file "package")
+               (:file "conditions")
+               (:file "schema")
+               (:file "database")
+               (:file "transaction")
+               (:file "entity")
+               (:file "query")
+               (:file "interchange")))
+
+(defsystem "cartulary/joshua"
+  :description "In-process Symbolics Joshua 237.3 compatibility facade on Cartulary"
+  :depends-on ("cartulary/core" "cartulary/jtms" "cartulary/engine" "cartulary/memory")
+  :pathname "src/joshua/"
+  :serial t
+  :components ((:file "package")
+               (:file "syntax")
+               (:file "predication")
+               (:file "protocol")
+               (:file "rules")))
+
 (defsystem "cartulary/server"
   :depends-on ("cartulary/gateway"
                "cartulary/memory" "cartulary/postgres" "cartulary/oxigraph"
@@ -133,7 +158,8 @@
   :components ((:file "main")))
 
 (defsystem "cartulary/tests"
-  :depends-on ("cartulary/server" "cartulary/seeders" "fiveam")
+  :depends-on ("cartulary/server" "cartulary/seeders"
+               "cartulary/statice" "cartulary/joshua" "fiveam")
   :in-order-to ((test-op (load-op "cartulary/tests")))
   :pathname "tests/"
   :serial t
@@ -149,7 +175,9 @@
                (:file "gateway-e2e")
                (:file "gateway-ui")
                (:file "seeders")
-               (:file "mini-mux-acceptance"))
+               (:file "mini-mux-acceptance")
+               (:file "statice-compat")
+               (:file "joshua-compat"))
   :perform (test-op (operation system)
              (declare (ignore operation system))
              (unless (uiop:symbol-call :cartulary.tests :run-suite "cartulary")
