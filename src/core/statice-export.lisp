@@ -86,6 +86,74 @@
 
 ;;; Schema dump emitter (shared between :reified-466 and :domain-466)
 
+(defun emit-statice-set-of-attr (tname slot-name elem opts domain-names encoding)
+  "Format (:RELATION ...) and optional (:INDEX ...) strings for a :set-of attribute.
+Returns (values binary-rel-str index-strs)."
+  (let* ((unique-p (getf opts :unique))
+         (index-p (getf opts :index))
+         (inv-index-p (getf opts :inverse-index))
+         (inv-index-exact-p (getf opts :inverse-index-exact))
+         (is-domain (and (stringp elem) (gethash elem domain-names)))
+         (is-bool (eq elem :boolean))
+         (rel-name (format nil "%$~A-~A" tname slot-name))
+         (of-group-idx (if index-p "T" "NIL"))
+         (uniq-str (if unique-p "T" "NIL"))
+         (is-group-idx (if (and is-domain inv-index-p) "T" "NIL"))
+         (elem-dump (if is-domain
+                        (lisp-string-literal elem encoding)
+                        (statice-dump-type-name elem)))
+         (indexes '()))
+    ;; Statice 466 forbids indexing SCL:BOOLEAN
+    (when (and (not is-domain) (not is-bool) inv-index-p)
+      (push (format nil "(:INDEX ~A ~A NIL (\"IS\"))"
+                    (lisp-string-literal rel-name encoding) uniq-str)
+            indexes))
+    (when (and (not is-domain) (not is-bool) inv-index-exact-p)
+      (push (format nil "(:INDEX ~A ~A T (\"IS\"))"
+                    (lisp-string-literal rel-name encoding) uniq-str)
+            indexes))
+    (values (format nil "(:RELATION ~A 1 T ((\"OF\" ~A NIL NIL ~A NIL NIL) (\"IS\" ~A ~A NIL ~A NIL T)))"
+                    (lisp-string-literal rel-name encoding)
+                    (lisp-string-literal tname encoding)
+                    of-group-idx
+                    elem-dump uniq-str is-group-idx)
+            (nreverse indexes))))
+
+(defun emit-statice-scalar-attr (tname slot-name type-spec opts domain-names encoding)
+  "Format an entity-relation attribute descriptor and optional (:INDEX ...) strings.
+Returns (values attr-str index-strs)."
+  (let* ((unique-p (getf opts :unique))
+         (no-nulls-p (getf opts :no-nulls))
+         (inv-index-p (getf opts :inverse-index))
+         (inv-index-exact-p (getf opts :inverse-index-exact))
+         (is-domain (and (stringp type-spec) (gethash type-spec domain-names)))
+         (is-bool (eq type-spec :boolean))
+         (att-dump (if is-domain
+                       (lisp-string-literal type-spec encoding)
+                       (statice-dump-type-name type-spec)))
+         (uniq-str (if unique-p "T" "NIL"))
+         (group-idx (if (and is-domain inv-index-p) "T" "NIL"))
+         (del-null (if is-domain "T" "NIL"))
+         (no-nulls-str (if no-nulls-p "T" "NIL"))
+         (indexes '()))
+    ;; Statice 466 forbids indexing SCL:BOOLEAN
+    (when (and (not is-domain) (not is-bool) inv-index-p)
+      (push (format nil "(:INDEX ~A ~A NIL (~A))"
+                    (lisp-string-literal tname encoding)
+                    uniq-str
+                    (lisp-string-literal slot-name encoding))
+            indexes))
+    (when (and (not is-domain) (not is-bool) inv-index-exact-p)
+      (push (format nil "(:INDEX ~A ~A T (~A))"
+                    (lisp-string-literal tname encoding)
+                    uniq-str
+                    (lisp-string-literal slot-name encoding))
+            indexes))
+    (values (format nil "(~A ~A ~A NIL ~A ~A ~A)"
+                    (lisp-string-literal slot-name encoding)
+                    att-dump uniq-str group-idx del-null no-nulls-str)
+            (nreverse indexes))))
+
 (defun emit-statice-schema-forms (specs domain-names stream encoding)
   "Emit (:DOMAIN ...), (:COMMIT-DOMAINS), (:RELATION ...), and (:INDEX ...) forms."
   (let ((relations '())
@@ -110,63 +178,15 @@
              (binary-rels '()))
         (dolist (attr (getf spec :attrs))
           (destructuring-bind (slot-name type-spec &rest opts) attr
-            (let* ((unique-p (getf opts :unique))
-                   (no-nulls-p (getf opts :no-nulls))
-                   (index-p (getf opts :index))
-                   (inv-index-p (getf opts :inverse-index))
-                   (inv-index-exact-p (getf opts :inverse-index-exact)))
-              (if (and (consp type-spec) (eq (first type-spec) :set-of))
-                  (let* ((elem (second type-spec))
-                         (is-domain (and (stringp elem) (gethash elem domain-names)))
-                         (is-bool (eq elem :boolean))
-                         (rel-name (format nil "%$~A-~A" tname slot-name))
-                         (of-group-idx (if index-p "T" "NIL"))
-                         (uniq-str (if unique-p "T" "NIL"))
-                         (is-group-idx (if (and is-domain inv-index-p) "T" "NIL"))
-                         (elem-dump (if is-domain
-                                        (lisp-string-literal elem encoding)
-                                        (statice-dump-type-name elem))))
-                    (push (format nil "(:RELATION ~A 1 T ((\"OF\" ~A NIL NIL ~A NIL NIL) (\"IS\" ~A ~A NIL ~A NIL T)))"
-                                  (lisp-string-literal rel-name encoding)
-                                  (lisp-string-literal tname encoding)
-                                  of-group-idx
-                                  elem-dump uniq-str is-group-idx)
-                          binary-rels)
-                    ;; Statice 466 forbids indexing SCL:BOOLEAN
-                    (when (and (not is-domain) (not is-bool) inv-index-p)
-                      (push (format nil "(:INDEX ~A ~A NIL (\"IS\"))"
-                                    (lisp-string-literal rel-name encoding) uniq-str)
-                            indexes))
-                    (when (and (not is-domain) (not is-bool) inv-index-exact-p)
-                      (push (format nil "(:INDEX ~A ~A T (\"IS\"))"
-                                    (lisp-string-literal rel-name encoding) uniq-str)
-                            indexes)))
-                  (let* ((is-domain (and (stringp type-spec) (gethash type-spec domain-names)))
-                         (is-bool (eq type-spec :boolean))
-                         (att-dump (if is-domain
-                                       (lisp-string-literal type-spec encoding)
-                                       (statice-dump-type-name type-spec)))
-                         (uniq-str (if unique-p "T" "NIL"))
-                         (group-idx (if (and is-domain inv-index-p) "T" "NIL"))
-                         (del-null (if is-domain "T" "NIL"))
-                         (no-nulls-str (if no-nulls-p "T" "NIL")))
-                    (push (format nil "(~A ~A ~A NIL ~A ~A ~A)"
-                                  (lisp-string-literal slot-name encoding)
-                                  att-dump uniq-str group-idx del-null no-nulls-str)
-                          type-rel-atts)
-                    ;; Statice 466 forbids indexing SCL:BOOLEAN
-                    (when (and (not is-domain) (not is-bool) inv-index-p)
-                      (push (format nil "(:INDEX ~A ~A NIL (~A))"
-                                    (lisp-string-literal tname encoding)
-                                    uniq-str
-                                    (lisp-string-literal slot-name encoding))
-                            indexes))
-                    (when (and (not is-domain) (not is-bool) inv-index-exact-p)
-                      (push (format nil "(:INDEX ~A ~A T (~A))"
-                                    (lisp-string-literal tname encoding)
-                                    uniq-str
-                                    (lisp-string-literal slot-name encoding))
-                            indexes)))))))
+            (if (and (consp type-spec) (eq (first type-spec) :set-of))
+                (multiple-value-bind (brel idxs)
+                    (emit-statice-set-of-attr tname slot-name (second type-spec) opts domain-names encoding)
+                  (push brel binary-rels)
+                  (dolist (idx idxs) (push idx indexes)))
+                (multiple-value-bind (att idxs)
+                    (emit-statice-scalar-attr tname slot-name type-spec opts domain-names encoding)
+                  (push att type-rel-atts)
+                  (dolist (idx idxs) (push idx indexes))))))
         (push (format nil "(:RELATION ~A 1 NIL (~{~A~^ ~}))"
                       (lisp-string-literal tname encoding)
                       (nreverse type-rel-atts))
@@ -969,240 +989,3 @@ otherwise filter to ANCHOR-BY-ID and compute once."
 (defmethod write-snapshot ((format (eql :statice)) snapshot stream &rest options)
   (apply #'snapshot->statice snapshot stream
          (alexandria:remove-from-plist options :mode :tms)))
-
-;;; Round-Trip Statice 466 (:reified-466) Logical Dump Parser -> CLUSTER-SNAPSHOT
-
-(defun statice-reconstruct-object (obj-kind obj-ent-rid obj-str obj-int obj-bool obj-absent obj-dt ent-rid->qid)
-  "Reconstruct a Cartulary OBJECT-REF from NH-FACT relation-data columns."
-  (cond
-    ((or (equal obj-kind "absent") (eq obj-absent t))
-     (make-absent-object))
-    ((equal obj-kind "entity")
-     (let ((qid (gethash obj-ent-rid ent-rid->qid)))
-       (unless qid
-         (invalid "statice-dump" "NH-FACT references unknown object entity rid ~S." obj-ent-rid))
-       (make-entity-object qid)))
-    ((equal obj-kind "literal:integer")
-     (make-literal-object obj-int :integer))
-    ((equal obj-kind "literal:boolean")
-     (make-literal-object (and obj-bool (not (eq obj-bool :statice-null)) t) :boolean))
-    ((equal obj-kind "literal:decimal")
-     (let ((num (if (stringp obj-str)
-                    (multiple-value-bind (n ok) (sexp-parse-number obj-str)
-                      (if ok n (invalid "statice-dump" "Invalid decimal literal ~S." obj-str)))
-                    obj-int)))
-       (make-literal-object num :decimal)))
-    ((equal obj-kind "literal:string")
-     (make-literal-object (or obj-str "") :string))
-    ((equal obj-kind "literal:date")
-     (make-literal-object (or obj-str "") :date))
-    ((equal obj-kind "literal:json")
-     (make-literal-object (if (stringp obj-str) (parse-json obj-str) obj-str) :json))
-    (t
-     (let ((dt (when (and (stringp obj-dt) (plusp (length obj-dt)))
-                 (ignore-errors (parse-vocab 'literal-datatype obj-dt)))))
-       (cond ((eq dt :integer) (make-literal-object obj-int :integer))
-             ((eq dt :boolean) (make-literal-object (and obj-bool (not (eq obj-bool :statice-null)) t) :boolean))
-             ((eq dt :json) (make-literal-object (if (stringp obj-str) (parse-json obj-str) obj-str) :json))
-             (t (make-literal-object (or obj-str "") dt)))))))
-
-(defun statice-dump->snapshot (source)
-  "Parse a Cartulary Statice 466 (:reified-466) logical dump from string or stream SOURCE
-back into a CLUSTER-SNAPSHOT."
-  (let ((forms (read-sexp-forms source))
-        (cluster-row nil)
-        (cluster-imports '())
-        (card-rows '())
-        (card-rid->slug (make-hash-table :test 'eql))
-        (card-expected (make-hash-table :test 'eql))
-        (pdef-rows '())
-        (anchor-rows '())
-        (anchor-rid->id (make-hash-table :test 'eql))
-        (batch-anchors (make-hash-table :test 'eql))
-        (entity-rows '())
-        (ent-rid->qid (make-hash-table :test 'eql))
-        (ent-aliases (make-hash-table :test 'eql))
-        (fact-rows '())
-        (fact-rid->id (make-hash-table :test 'eql))
-        (just-rows '())
-        (just-ants (make-hash-table :test 'eql)))
-    (dolist (form forms)
-      (when (and (consp form) (eq (first form) :relation-data))
-        (let ((rel (second form))
-              (vals (fourth form)))
-          (when (and (stringp rel) (listp vals))
-               (cond
-                 ((string= rel "NH-CLUSTER")
-                  (setf cluster-row vals))
-                 ((string= rel "%$NH-CLUSTER-IMPORTS")
-                  (when (stringp (second vals)) (push (second vals) cluster-imports)))
-                 ((string= rel "NH-SCHEMA-CARD")
-                  (push vals card-rows)
-                  (setf (gethash (first vals) card-rid->slug) (second vals)))
-                 ((string= rel "%$NH-SCHEMA-CARD-EXPECTED-PREDICATES")
-                  (push (second vals) (gethash (first vals) card-expected)))
-                 ((string= rel "NH-PREDICATE-DEF")
-                  (push vals pdef-rows))
-                 ((string= rel "NH-SOURCE-ANCHOR")
-                  (push vals anchor-rows)
-                  (setf (gethash (first vals) anchor-rid->id) (second vals)))
-                 ((string= rel "%$NH-ANCHOR-BATCH-ANCHORS")
-                  (push (second vals) (gethash (first vals) batch-anchors)))
-                 ((string= rel "NH-ENTITY")
-                  (push vals entity-rows)
-                  (setf (gethash (first vals) ent-rid->qid) (second vals)))
-                 ((string= rel "%$NH-ENTITY-ALIASES")
-                  (push (second vals) (gethash (first vals) ent-aliases)))
-                 ((string= rel "NH-FACT")
-                  (push vals fact-rows)
-                  (setf (gethash (first vals) fact-rid->id) (second vals)))
-                 ((string= rel "NH-JUSTIFICATION")
-                  (push vals just-rows))
-                 ((string= rel "%$NH-JUSTIFICATION-ANTECEDENTS")
-                  (push (second vals) (gethash (first vals) just-ants))))))))
-    (unless cluster-row
-      (invalid "statice-dump" "Statice dump does not contain an NH-CLUSTER relation-data row."))
-    (destructuring-bind (crid cid prefix layer-str gate-str desc version last-commit parent-rev created-at)
-        cluster-row
-      (declare (ignore crid))
-      (let* ((cluster (make-cluster-instance
-                       :layer-kind (parse-vocab 'layer-kind (or layer-str "general") :field "layer_kind")
-                       :id (check-cluster-id cid :field "cluster")
-                       :prefix prefix
-                       :gate-status (parse-vocab 'gate-status (or gate-str "draft") :field "gate_status")
-                       :description desc
-                       :version (if (integerp version) (max 1 version) 1)
-                       :last-commit last-commit
-                       :parent-revision-id parent-rev
-                       :imported-cluster-ids (sort (remove-duplicates cluster-imports :test #'string=) #'string<)
-                       :created-at created-at))
-             (schema-cards
-               (loop for row in (nreverse card-rows)
-                     collect (destructuring-bind (rid type-slug crid2 mk-str parent-rid updated-at) row
-                               (declare (ignore crid2))
-                               (make-instance 'schema-card
-                                              :cluster-id cid
-                                              :type-slug type-slug
-                                              :parent-type-slug (when (and (integerp parent-rid) (plusp parent-rid))
-                                                                  (gethash parent-rid card-rid->slug))
-                                              :meta-kind (parse-vocab 'meta-kind (or mk-str "general") :field "meta_kind")
-                                              :expected-predicates (sort (remove-duplicates (copy-list (gethash rid card-expected))
-                                                                                            :test #'string=)
-                                                                         #'string<)
-                                              :updated-at updated-at))))
-             (predicate-defs
-               (loop for row in (nreverse pdef-rows)
-                     when (eq (fourth row) t) ; declared-p = T
-                     collect (destructuring-bind (rid slug crid2 declared-p vk-str card-str pdesc inv-slug) row
-                               (declare (ignore rid crid2 declared-p))
-                               (make-instance 'predicate-def
-                                              :cluster-id cid
-                                              :slug slug
-                                              :value-kind (parse-vocab 'value-kind (or vk-str "entity") :field "value_kind")
-                                              :cardinality (parse-vocab 'cardinality (or card-str "multi") :field "cardinality")
-                                              :description pdesc
-                                              :inverse-slug inv-slug))))
-             (anchors
-               (loop for row in (nreverse anchor-rows)
-                     collect (destructuring-bind (rid aid akey crid2 kind-str loc title cov-str rat) row
-                               (declare (ignore rid crid2))
-                               (make-instance 'source-anchor
-                                              :id aid
-                                              :cluster-id cid
-                                              :anchor-key akey
-                                              :kind (parse-vocab 'anchor-kind kind-str :field "kind")
-                                              :locator loc
-                                              :title title
-                                              :coverage-status (parse-vocab 'coverage-status (or cov-str "uncataloged")
-                                                                            :field "coverage_status")
-                                              :scope-rationale rat))))
-             (entities
-               (loop for row in (nreverse entity-rows)
-                     for qid = (second row)
-                     ;; Only include own-cluster entities in snapshot-entities; external stubs stay in ent-rid->qid
-                     when (and (valid-qid-p qid) (string= (qid-cluster-id qid) cid))
-                     collect (destructuring-bind (rid eqid eslug crid2 cname etype card-rid mk-str summary is-stub cat cby) row
-                               (declare (ignore eqid crid2 card-rid))
-                               (make-entity :cluster-id cid
-                                            :slug eslug
-                                            :canonical-name cname
-                                            :aliases (sort (remove-duplicates (copy-list (gethash rid ent-aliases)) :test #'string=)
-                                                           #'string<)
-                                            :summary summary
-                                            :type-slug etype
-                                            :meta-kind (parse-vocab 'meta-kind (or mk-str "general") :field "meta_kind")
-                                            :stub-p (eq is-stub t)
-                                            :created-by cby
-                                            :created-at cat))))
-             (explicit-just-ids (make-hash-table :test 'equal))
-             (justifications '())
-             (facts '()))
-        ;; Parse explicit NH-JUSTIFICATION rows first
-        (dolist (row (nreverse just-rows))
-          (destructuring-bind (rid jid frid sup-str rname detail-str cat) row
-            (let ((fid (gethash frid fact-rid->id)))
-              (when fid
-                (setf (gethash jid explicit-just-ids) t)
-                (let ((ants (sort (remove nil (mapcar (lambda (arid) (gethash arid fact-rid->id))
-                                                      (gethash rid just-ants)))
-                                  #'string<)))
-                  (push (make-instance 'justification
-                                       :id jid
-                                       :fact-id fid
-                                       :support (parse-vocab 'support-type sup-str :field "support")
-                                       :rule-name rname
-                                       :antecedents ants
-                                       :detail (when (and (stringp detail-str) (plusp (length detail-str)))
-                                                 (parse-json detail-str))
-                                       :created-at cat)
-                        justifications))))))
-        ;; Parse NH-FACT rows and reconstruct any inlined justifications
-        (dolist (row (nreverse fact-rows))
-          (destructuring-bind (rid fid crid2 subj-rid pred pdef-rid obj-kind obj-ent-rid
-                               obj-str obj-int obj-bool obj-absent obj-dt obj-disp
-                               status-str conf sref aby cat rat rcause batch-rid inl-jid inl-jsup)
-              row
-            (declare (ignore rid crid2 pdef-rid obj-disp))
-            (let* ((subj-qid (or (gethash subj-rid ent-rid->qid)
-                                 (invalid "statice-dump" "NH-FACT ~A references unknown subject rid ~S." fid subj-rid)))
-                   (obj (statice-reconstruct-object obj-kind obj-ent-rid obj-str obj-int obj-bool obj-absent obj-dt ent-rid->qid))
-                   (aids (when (and (integerp batch-rid) (plusp batch-rid))
-                           (sort (remove nil (mapcar (lambda (arid) (gethash arid anchor-rid->id))
-                                                     (gethash batch-rid batch-anchors)))
-                                 #'string<)))
-                   (eff-conf (if (realp conf) (min 1 (max 0 (if (= conf (round conf)) (round conf) conf))) 1)))
-              (push (make-instance 'fact
-                                   :id fid
-                                   :cluster-id cid
-                                   :subject subj-qid
-                                   :predicate pred
-                                   :object obj
-                                   :status (parse-vocab 'fact-status (or status-str "active") :field "status")
-                                   :asserted-by aby
-                                   :source-ref sref
-                                   :anchor-ids aids
-                                   :confidence eff-conf
-                                   :created-at cat
-                                   :retracted-at rat
-                                   :retraction-cause rcause)
-                    facts)
-              (when (and (stringp inl-jid) (not (gethash inl-jid explicit-just-ids)))
-                (setf (gethash inl-jid explicit-just-ids) t)
-                (push (make-instance 'justification
-                                     :id inl-jid
-                                     :fact-id fid
-                                     :support (parse-vocab 'support-type (or inl-jsup "source") :field "support")
-                                     :detail (let ((d (json-object)))
-                                               (when sref (setf (gethash "source_ref" d) sref))
-                                               (when aby (setf (gethash "asserted_by" d) aby))
-                                               (when aids (setf (gethash "anchor_ids" d) (coerce aids 'vector)))
-                                               d)
-                                     :created-at cat)
-                      justifications)))))
-        (make-cluster-snapshot :cluster cluster
-                               :entities entities
-                               :facts (nreverse facts)
-                               :justifications (nreverse justifications)
-                               :schema-cards schema-cards
-                               :predicate-defs predicate-defs
-                               :anchors anchors)))))

@@ -5,7 +5,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 url=${CARTULARY_URL:-http://127.0.0.1:7070}
 url=${url%/}
-diff_out=${DIFF_OUT:-/home/taylor/research/dogfood/diff.json}
+diff_out=${DIFF_OUT:-$root/bench/out/dogfood-diff.json}
 fixture=$root/fixtures/neglect-probes.json
 sources=(source/{common-term,herdr-core,clim-2,gnu-emacs,stumpwm})
 rev1=synth/common-mux@rev1

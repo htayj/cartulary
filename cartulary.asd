@@ -20,6 +20,7 @@
                (:file "sexp")
                (:file "trig")
                (:file "statice-export")
+               (:file "statice-import")
                (:file "joshua-export")))
 
 (defsystem "cartulary/jtms"
@@ -82,6 +83,9 @@
                              (:file "rules-declarative")
                              (:file "guards")
                              (:file "inference")
+                             (:file "schema")
+                             (:file "entities")
+                             (:file "import")
                              (:file "findings")))
                (:module "catalog" :serial t
                 :components ((:file "pillars")
@@ -104,7 +108,9 @@
   :serial t
   :components ((:file "package")
                (:file "json-rpc")
-               (:file "tool-schemas")
+               (:file "schema-dsl")
+               (:file "schemas-domain")
+               (:file "tools")
                (:file "registry")
                (:file "mcp")
                (:file "ui")
@@ -148,6 +154,9 @@
   :components ((:file "package")
                (:file "syntax")
                (:file "predication")
+               (:file "env")
+               (:file "codec")
+               (:file "unify")
                (:file "protocol")
                (:file "rules")))
 

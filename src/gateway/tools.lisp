@@ -1,317 +1,7 @@
 (in-package #:cartulary.gateway)
 
-;;; The 22 agent tools (ACTION_PLAN §2.4, plus suggest_merge in contract 1.1.0) as JSON Schema 2020-12, plus mode visibility.
-;;; Schemas are jzon-shaped values (see CARTULARY.CORE:JSON-OBJECT); NIL means JSON false.
-;;; Every object schema with "properties" sets additionalProperties:false; map-shaped
-;;; objects constrain propertyNames and additionalProperties instead.
-
-(alexandria:define-constant +json-schema-dialect+
-    "https://json-schema.org/draft/2020-12/schema" :test #'string=)
-
-;;; Schema constructors
-
-(defun s-string (&key pattern min-length format)
-  (let ((schema (json-object "type" "string")))
-    (when pattern (setf (gethash "pattern" schema) pattern))
-    (when min-length (setf (gethash "minLength" schema) min-length))
-    (when format (setf (gethash "format" schema) format))
-    schema))
-
-(defun s-numeric (type minimum maximum default default-p)
-  (let ((schema (json-object "type" type)))
-    (when minimum (setf (gethash "minimum" schema) minimum))
-    (when maximum (setf (gethash "maximum" schema) maximum))
-    (when default-p (setf (gethash "default" schema) default))
-    schema))
-
-(defun s-integer (&key minimum maximum (default nil default-p))
-  (s-numeric "integer" minimum maximum default default-p))
-
-(defun s-number (&key minimum maximum (default nil default-p))
-  (s-numeric "number" minimum maximum default default-p))
-
-(defun s-count () (s-integer :minimum 0))
-
-(defun s-boolean (&key (default nil default-p))
-  (let ((schema (json-object "type" "boolean")))
-    (when default-p (setf (gethash "default" schema) default))
-    schema))
-
-(defun s-array (items &key min-items max-items)
-  (let ((schema (json-object "type" "array" "items" items)))
-    (when min-items (setf (gethash "minItems" schema) min-items))
-    (when max-items (setf (gethash "maxItems" schema) max-items))
-    schema))
-
-(defun s-pair (first second)
-  (json-object "type" "array" "prefixItems" (vector first second)
-               "items" nil "minItems" 2 "maxItems" 2))
-
-(defun s-any () (json-object))
-
-(defun s-nullable (schema)
-  (json-object "anyOf" (vector schema (json-object "type" "null"))))
-
-(defun s-enum (strings &key (default nil default-p))
-  (let ((schema (json-object "type" "string" "enum" (coerce strings 'vector))))
-    (when default-p (setf (gethash "default" schema) default))
-    schema))
-
-(defun s-vocab (vocabulary &key only (default nil default-p))
-  (let ((strings (if only (mapcar #'vocab-string only) (vocabulary-strings vocabulary))))
-    (if default-p (s-enum strings :default default) (s-enum strings))))
-
-(defun req (name schema) (list name schema t))
-(defun opt (name schema) (list name schema nil))
-
-(defun s-object (&rest properties)
-  (let ((props (json-object))
-        (required '()))
-    (loop for (name schema required-p) in properties
-          do (setf (gethash name props) schema)
-             (when required-p (push name required)))
-    (let ((schema (json-object "type" "object" "properties" props "additionalProperties" nil)))
-      (when required
-        (setf (gethash "required" schema) (coerce (nreverse required) 'vector)))
-      schema)))
-
-(defun s-map (value-schema &key key-schema)
-  (let ((schema (json-object "type" "object" "additionalProperties" value-schema)))
-    (when key-schema (setf (gethash "propertyNames" schema) key-schema))
-    schema))
-
-(defun s-free-object ()
-  (json-object "type" "object" "additionalProperties" t))
-
-(defun with-keys (schema &rest keys-and-values)
-  (let ((copy (alexandria:copy-hash-table schema)))
-    (loop for (key value) on keys-and-values by #'cddr
-          do (setf (gethash key copy) value))
-    copy))
-
-;;; Shared types
-
-(defun s-cluster-id () (s-string :pattern +cluster-id-pattern+))
-(defun s-slug () (s-string :pattern +slug-pattern+))
-(defun s-qid () (s-string :pattern +qid-pattern+))
-(defun s-ref () (s-string :pattern +ref-pattern+))
-(defun s-uuid () (s-string :pattern +uuid-pattern+))
-(defun s-timestamp () (s-string :format "date-time"))
-(defun s-text () (s-string :min-length 1))
-(defun s-nullable-string () (s-nullable (s-string)))
-(defun s-unit-interval (&rest default) (apply #'s-number :minimum 0 :maximum 1 (when default (list :default (first default)))))
-
-(defun s-object-ref (entity-schema)
-  (json-object "oneOf"
-               (vector (s-object (req "entity" entity-schema))
-                       (s-object (req "literal" (s-any))
-                                 (opt "datatype" (s-vocab 'literal-datatype)))
-                       (s-object (req "absent" (json-object "const" t))))))
-
-(defun s-assertion ()
-  (s-object (req "subject" (s-ref))
-            (req "predicate" (s-slug))
-            (req "object" (s-object-ref (s-ref)))))
-
-(defun s-entity-spec ()
-  (s-object (req "slug" (s-slug))
-            (req "canonical_name" (s-text))
-            (opt "aliases" (s-array (s-text)))
-            (opt "type" (s-slug))
-            (opt "summary" (s-string))
-            (opt "force_new" (s-boolean :default nil))))
-
-(defun s-mutate-entity-spec ()
-  (s-object (req "slug" (s-slug))
-            (opt "canonical_name" (s-text))
-            (opt "aliases" (s-array (s-text)))
-            (opt "type" (s-slug))
-            (opt "summary" (s-string))
-            (opt "force_new" (s-boolean :default nil))))
-
-(defun s-untell-spec ()
-  (s-object (req "fact_id" (s-uuid))
-            (req "reason" (s-text))))
-
-(defun s-weights ()
-  (s-map (s-nullable (s-unit-interval)) :key-schema (s-cluster-id)))
-
-(defun s-cluster-info ()
-  (s-object (req "id" (s-cluster-id))
-            (req "layer_kind" (s-vocab 'layer-kind))
-            (req "description" (s-nullable-string))
-            (req "prefix" (s-nullable-string))
-            (req "gate_status" (s-vocab 'gate-status))
-            (req "version" (s-count))
-            (req "parent_revision" (s-nullable (s-cluster-id)))
-            (req "imports" (s-array (s-cluster-id)))
-            (req "last_commit" (s-nullable (s-uuid)))
-            (req "created_at" (s-nullable (s-timestamp)))))
-
-(defun entity-properties ()
-  (list (req "qid" (s-qid))
-        (req "cluster" (s-cluster-id))
-        (req "slug" (s-slug))
-        (req "canonical_name" (s-nullable-string))
-        (req "aliases" (s-array (s-string)))
-        (req "summary" (s-nullable-string))
-        (req "type" (s-nullable (s-slug)))
-        (req "meta_kind" (s-vocab 'meta-kind))
-        (req "is_stub" (s-boolean))
-        (opt "tombstoned" (s-boolean))
-        (req "created_by" (s-nullable-string))
-        (req "created_at" (s-nullable (s-timestamp)))))
-
-(defun s-entity (&rest extra-properties)
-  (apply #'s-object (append (entity-properties) extra-properties)))
-
-(defun s-fact ()
-  (s-object (req "id" (s-uuid))
-            (req "cluster" (s-cluster-id))
-            (req "subject" (s-qid))
-            (req "predicate" (s-slug))
-            (req "object" (s-object-ref (s-qid)))
-            (req "status" (s-vocab 'fact-status))
-            (req "asserted_by" (s-nullable-string))
-            (req "source_ref" (s-nullable-string))
-            (req "anchor_ids" (s-array (s-uuid)))
-            (req "confidence" (s-unit-interval))
-            (req "created_at" (s-nullable (s-timestamp)))
-            (req "retracted_at" (s-nullable (s-timestamp)))
-            (req "retraction_cause" (s-nullable (s-uuid)))))
-
-(defun s-finding ()
-  (s-object (req "kind" (s-vocab 'finding-kind))
-            (req "cluster" (s-cluster-id))
-            (req "severity" (s-vocab 'severity))
-            (req "subjects" (s-array (s-qid)))
-            (req "detail" (s-nullable (s-free-object)))))
-
-(defun s-candidate ()
-  (s-object (req "qid" (s-qid))
-            (req "score" (s-unit-interval))
-            (req "match_kind" (s-vocab 'match-kind))
-            (req "matched_text" (s-nullable-string))))
-
-(defun s-possible-duplicates ()
-  (s-array (s-object (req "query" (s-text))
-                     (req "candidates" (s-array (s-candidate))))))
-
-(defun s-event ()
-  (s-object (req "id" (s-uuid))
-            (req "cluster" (s-cluster-id))
-            (req "kind" (s-vocab 'event-kind))
-            (req "actor" (s-nullable-string))
-            (req "payload" (s-any))
-            (req "created_at" (s-nullable (s-timestamp)))))
-
-(defun envelope-properties ()
-  (list (req "missing_expected_facets"
-             (s-array (s-object (req "entity" (s-qid))
-                                (req "type" (s-nullable (s-slug)))
-                                (req "predicates" (s-array (s-slug))))))
-        (req "frontier_stubs" (s-array (s-qid)))
-        (req "active_contradictions" (s-array (s-finding)))
-        (req "possible_duplicates" (s-possible-duplicates))))
-
-(defun s-target-spec ()
-  (s-object (req "slug" (s-slug))
-            (req "meta_kind" (s-vocab 'meta-kind))
-            (req "canonical_name" (s-text))
-            (opt "summary" (s-string))))
-
-(defun s-invariant-spec ()
-  (s-object (req "slug" (s-slug))
-            (req "statement" (s-text))
-            (req "invariant_family" (s-vocab 'invariant-family))
-            (req "applies_to" (s-array (s-ref) :min-items 1))
-            (opt "resolves" (s-array (s-qid) :min-items 2))))
-
-(defun s-conflict ()
-  (s-object (req "family" (s-vocab 'invariant-family))
-            (req "invariants" (s-array (s-qid)))
-            (req "resolution" (s-nullable (s-qid)))))
-
-(defun s-justification-alternative ()
-  (s-object (req "id" (s-nullable (s-uuid)))
-            (req "enabled" (s-boolean))
-            (req "support" (s-nullable (s-vocab 'support-type)))
-            (req "mnemonic" (s-nullable-string))
-            (req "rule" (s-nullable-string))
-            (req "source" (s-nullable-string))
-            (req "antecedents" (s-array (s-text)))
-            (opt "out_antecedents" (s-array (s-text)))))
-
-(defun s-justification-tree-node ()
-  (s-object (req "fact_id" (s-text))
-            (req "status" (s-nullable (s-vocab 'fact-status)))
-            (opt "label" (s-enum '("in" "out" "unknown")))
-            (req "support" (s-nullable (s-vocab 'support-type)))
-            (opt "mnemonic" (s-nullable-string))
-            (req "rule" (s-nullable-string))
-            (req "source" (s-nullable-string))
-            (req "antecedents" (s-array (json-object "$ref" "#/$defs/justification_node")))
-            (opt "out_antecedents" (s-array (json-object "$ref" "#/$defs/justification_node")))
-            (opt "alternatives" (s-array (s-justification-alternative)))))
-
-(defun s-nogood ()
-  (s-object (req "kind" (s-vocab 'finding-kind))
-            (req "mnemonic" (s-text))
-            (req "subjects" (s-array (s-qid)))
-            (opt "predicate" (s-slug))
-            (req "conflicting_fact_ids" (s-array (s-uuid)))
-            (req "culprit_fact_ids" (s-array (s-uuid)))
-            (req "nogood_summary" (s-text))))
-
-(defun s-rule ()
-  (s-object (req "cluster" (s-cluster-id))
-            (req "name" (s-slug))
-            (req "direction" (s-vocab 'rule-direction))
-            (req "importance" (s-number))
-            (req "body" (s-any))
-            (req "head" (s-any))
-            (req "enabled" (s-boolean))
-            (req "description" (s-nullable-string))
-            (req "created_by" (s-nullable-string))
-            (req "created_at" (s-nullable (s-timestamp)))))
-
-(defun s-clause-ast ()
-  (json-object "anyOf" (vector (s-free-object) (s-array (s-free-object)))))
-
-(defun s-order-by-item ()
-  (json-object "anyOf"
-               (vector (s-string :pattern "^\\?[A-Za-z0-9_-]+$")
-                       (s-object (req "var" (s-string :pattern "^\\?[A-Za-z0-9_-]+$"))
-                                 (opt "direction" (s-enum '("asc" "desc" "ascending" "descending") :default "asc"))))))
-
-(defun s-operator () (s-vocab 'derivation-operator))
-
-(defun s-operator-or-inherited ()
-  (s-nullable (s-enum (append (vocabulary-strings 'derivation-operator) (list "inherited")))))
-
-(defun operator-rule (operator then)
-  (json-object "if" (json-object "properties" (json-object "operator" (json-object "const" operator))
-                                 "required" (vector "operator"))
-               "then" then))
-
-(defun derivation-operator-rules ()
-  (vector
-   (operator-rule "borrow" (json-object "required" (vector "target")))
-   (operator-rule "adapt" (json-object "required" (vector "target")
-                                       "anyOf" (vector (json-object "required" (vector "dropped_invariants"))
-                                                       (json-object "required" (vector "added_invariants")))))
-   (operator-rule "split" (json-object "required" (vector "targets")))
-   (operator-rule "merge" (json-object "required" (vector "target" "added_invariants")
-                                       "properties"
-                                       (json-object "source_entities" (json-object "minItems" 2)
-                                                    "added_invariants"
-                                                    (json-object "contains"
-                                                                 (json-object "required" (vector "resolves"))))))
-   (operator-rule "rename" (json-object "required" (vector "target")))
-   (operator-rule "bridge-new" (json-object "required" (vector "target" "connects")))
-   (operator-rule "subsumed" (json-object "required" (vector "by")))
-   (operator-rule "defer" (json-object "required" (vector "until")))
-   (operator-rule "drop" (json-object "required" (vector "reason")))))
+;;; Tool registry and all 32 agent tool definitions (22 baseline + 5 Layer 1 cataloging + 5 Layer 2 synthesis)
+;;; as JSON Schema 2020-12 with per-mode visibility and :write-p flags.
 
 ;;; Registry
 
@@ -324,7 +14,7 @@
   (output-schema nil))
 
 (defvar *tool-definitions* '()
-  "Tool definitions in ACTION_PLAN §2.4 table order.")
+  "All registered Cartulary agent tool definitions in canonical order.")
 
 (defun root-schema (schema)
   (with-keys schema "$schema" +json-schema-dialect+))
@@ -385,7 +75,7 @@
 (defun tools-list-result (mode)
   (json-object "tools" (map 'vector (lambda (tool) (tool-descriptor tool mode)) (tools-for-mode mode))))
 
-;;; 1a–11: baseline tools
+;;; Baseline tools (22)
 
 (define-tool "list_clusters" (:general :catalog :synthesize :design)
   "List clusters, optionally of one layer."
@@ -430,20 +120,7 @@
                    (opt "parent_types" (s-array (s-slug)))
                    (opt "meta_kind" (s-vocab 'meta-kind))
                    (opt "expected_version" (s-count))
-                   (req "expected_predicates"
-                        (s-array (s-object (req "slug" (s-slug))
-                                           (req "cardinality" (s-vocab 'cardinality))
-                                           (req "value_kind" (s-vocab 'value-kind))
-                                           (opt "inverse" (s-slug))
-                                           (opt "description" (s-string))
-                                           (opt "literal_datatype" (s-vocab 'literal-datatype))
-                                           (opt "domain_types" (s-array (s-slug)))
-                                           (opt "range_types" (s-array (s-slug)))
-                                           (opt "allowed_values" (s-array (s-string)))
-                                           (opt "unique" (s-boolean))
-                                           (opt "read_only" (s-boolean))
-                                           (opt "default_value" (s-any)))
-                                 :min-items 1)))
+                   (req "expected_predicates" (s-array (s-predicate-spec) :min-items 1)))
   :output (s-object (req "type" (s-slug))
                     (req "inherited_expected" (s-array (s-slug)))
                     (req "cluster_version" (s-count))))
@@ -484,7 +161,7 @@
                    (opt "source_ref" (s-text))
                    (opt "source_anchor_keys" (s-array (s-text)))
                    (opt "untells" (s-array (s-untell-spec)))
-                   (opt "entities" (s-array (s-mutate-entity-spec)))
+                   (opt "entities" (s-array (s-entity-spec :require-canonical-name nil)))
                    (opt "facts" (s-array (s-assertion) :max-items 200))
                    (opt "on_conflict" (s-vocab 'on-conflict-policy :default "dispute")))
   :output (apply #'s-object
@@ -512,20 +189,16 @@
 
 (define-tool "ask" (:general :catalog :synthesize :design)
   "Exhaustive fact retrieval by single-triple pattern or multi-triple ?var clauses; never truncated unless limit is given."
-  :input (with-keys (s-object (req "cluster" (s-cluster-id))
-                              (opt "pattern" (s-object (opt "subject" (s-ref))
-                                                       (opt "predicate" (s-slug))
-                                                       (opt "object" (s-object-ref (s-ref)))
-                                                       (opt "subject_type" (s-slug))))
-                              (opt "clauses" (s-clause-ast))
-                              (opt "include_inferred" (s-boolean :default t))
-                              (opt "include_subtypes" (s-boolean :default t))
-                              (opt "include_retracted" (s-boolean :default nil))
-                              (opt "include_tombstoned" (s-boolean :default nil))
-                              (opt "include_imports" (s-boolean :default nil))
-                              (opt "include_proofs" (s-boolean :default nil))
-                              (opt "do_backward_rules" (s-boolean :default t))
-                              (opt "limit" (s-integer :minimum 1)))
+  :input (with-keys (apply #'s-object
+                           (req "cluster" (s-cluster-id))
+                           (opt "pattern" (s-object (opt "subject" (s-ref))
+                                                    (opt "predicate" (s-slug))
+                                                    (opt "object" (s-object-ref (s-ref)))
+                                                    (opt "subject_type" (s-slug))))
+                           (opt "clauses" (s-clause-ast))
+                           (opt "include_retracted" (s-boolean :default nil))
+                           (opt "limit" (s-integer :minimum 1))
+                           (query-flag-properties))
            "anyOf" (vector (json-object "required" (vector "pattern"))
                            (json-object "required" (vector "clauses"))))
   :output (s-object (req "facts" (s-array (s-fact)))
@@ -535,20 +208,16 @@
 
 (define-tool "query" (:general)
   "Unified multi-triple ?var query engine with and/or/not/optional, Statice/Joshua filters, virtual type/meta_kind/absent predicates, order_by, pagination, cross-cluster imports, and proof trees."
-  :input (with-keys (s-object (req "cluster" (s-cluster-id))
-                              (opt "clauses" (s-clause-ast))
-                              (opt "where" (s-clause-ast))
-                              (opt "select" (s-array (s-string :pattern "^\\?[A-Za-z0-9_-]+$")))
-                              (opt "order_by" (s-array (s-order-by-item)))
-                              (opt "limit" (s-integer :minimum 0))
-                              (opt "offset" (s-integer :minimum 0 :default 0))
-                              (opt "count_only" (s-boolean :default nil))
-                              (opt "include_inferred" (s-boolean :default t))
-                              (opt "include_subtypes" (s-boolean :default t))
-                              (opt "include_imports" (s-boolean :default nil))
-                              (opt "include_proofs" (s-boolean :default nil))
-                              (opt "do_backward_rules" (s-boolean :default t))
-                              (opt "include_tombstoned" (s-boolean :default nil)))
+  :input (with-keys (apply #'s-object
+                           (req "cluster" (s-cluster-id))
+                           (opt "clauses" (s-clause-ast))
+                           (opt "where" (s-clause-ast))
+                           (opt "select" (s-array (s-logic-var)))
+                           (opt "order_by" (s-array (s-order-by-item)))
+                           (opt "limit" (s-integer :minimum 0))
+                           (opt "offset" (s-integer :minimum 0 :default 0))
+                           (opt "count_only" (s-boolean :default nil))
+                           (query-flag-properties))
            "anyOf" (vector (json-object "required" (vector "clauses"))
                            (json-object "required" (vector "where"))))
   :output (s-object (req "bindings" (s-array (s-free-object)))
@@ -651,20 +320,6 @@
   :output (s-object (req "deleted" (s-slug))
                     (req "cluster_version" (s-count))))
 
-(defun s-predicate-update-spec ()
-  (s-object (req "slug" (s-slug))
-            (opt "cardinality" (s-vocab 'cardinality))
-            (opt "value_kind" (s-vocab 'value-kind))
-            (opt "inverse" (s-nullable (s-slug)))
-            (opt "description" (s-nullable-string))
-            (opt "literal_datatype" (s-nullable (s-vocab 'literal-datatype)))
-            (opt "domain_types" (s-array (s-slug)))
-            (opt "range_types" (s-array (s-slug)))
-            (opt "allowed_values" (s-array (s-string)))
-            (opt "unique" (s-boolean))
-            (opt "read_only" (s-boolean))
-            (opt "default_value" (s-any))))
-
 (define-tool "delete_entity" (:general)
   "Soft-delete (tombstone) an entity, rejecting or atomically retracting live referencing facts."
   :write-p t
@@ -702,9 +357,9 @@
                    (opt "parent_types" (s-array (s-slug)))
                    (opt "meta_kind" (s-vocab 'meta-kind))
                    (opt "expected_predicates"
-                        (s-array (json-object "anyOf" (vector (s-slug) (s-predicate-update-spec)))))
+                        (s-array (json-object "anyOf" (vector (s-slug) (s-predicate-spec :update-p t)))))
                    (opt "remove_predicates" (s-array (s-slug)))
-                   (opt "predicates" (s-array (s-predicate-update-spec)))
+                   (opt "predicates" (s-array (s-predicate-spec :update-p t)))
                    (opt "preview" (s-boolean :default nil))
                    (opt "expected_version" (s-count)))
   :output (s-object (req "type" (s-slug))
@@ -716,7 +371,7 @@
                     (req "inherited_expected" (s-array (s-slug)))
                     (req "cluster_version" (s-count))))
 
-;;; 12–16: Layer 1 cataloging tools
+;;; Layer 1 cataloging tools (5)
 
 (define-tool "seed_source_anchors" (:general :catalog)
   "Bulk-load mechanical source anchors as uncataloged."
@@ -790,7 +445,7 @@
                                               (req "unanswered_competency_questions" (s-count))))
                     (req "blocking_samples" (s-array (s-finding) :max-items 20))))
 
-;;; 17–20: Layer 2 synthesis tools
+;;; Layer 2 synthesis tools (5)
 
 (define-tool "record_alignment" (:synthesize)
   "Record a preference-neutral alignment between two source entities."
@@ -890,8 +545,6 @@
                                    (req "via" (s-enum '("realizes" "tests-invariant")))
                                    (req "target" (s-qid))
                                    (req "status" (s-vocab 'fact-status)))))))
-
-;;; 22: conflict components (contract 1.1.0)
 
 (define-tool "suggest_merge" (:synthesize :design)
   "Group open invariant conflicts into connected components. Each component carries a ready-to-apply

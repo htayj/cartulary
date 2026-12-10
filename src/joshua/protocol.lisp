@@ -1,348 +1,7 @@
 (in-package #:cartulary.joshua)
 
-;;; Context, Predicate Models, Statement <-> Cartulary Triple Mapping,
-;;; Unification, and the Protocol of Inference (TELL, UNJUSTIFY, UNTELL, ASK, EXPLAIN, CLEAR).
-
-(defvar *current-kb* nil
-  "Active Cartulary KNOWLEDGE-BASE for Joshua operations.")
-
-(defvar *current-cluster* nil
-  "Active Cartulary cluster-id (string) or CLUSTER for Joshua operations.")
-
-(defvar *joshua-envs* (make-hash-table :test 'equal)
-  "Per-(kb . cluster-id) Joshua runtime environments.")
-
-(defvar *joshua-env-lock* (bt:make-lock "joshua-envs"))
-
-(defvar *forward-drain-hook* nil
-  "Hook bound by rules.lisp: (fn env) to drain procedural forward rules after TELL.")
-
-(defvar *global-predicate-defs* (make-hash-table :test 'eq)
-  "Top-level predicate model definitions registered outside WITH-JOSHUA-KB.")
-
-(defstruct (joshua-predicate-model (:copier nil))
-  (name nil :type symbol)
-  (slug "" :type string)
-  (arg-names '() :type list)
-  (arity 0 :type integer)
-  (mixins '() :type list)
-  (tms :default :type keyword) ; :default | :ltms
-  (no-variables-p nil :type boolean))
-
-(defstruct (joshua-env (:conc-name jenv-) (:copier nil))
-  (kb nil)
-  (cluster-id "" :type string)
-  (predicates (make-hash-table :test 'equal))        ; pred-slug -> joshua-predicate-model
-  (pred-slug->sym (make-hash-table :test 'equal))    ; pred-slug -> Lisp symbol
-  (slug->sym (make-hash-table :test 'equal))         ; entity-slug -> Lisp symbol
-  (canonical-by-key (make-hash-table :test 'equal))  ; statement-key -> canonical predication
-  (canonical-by-fid (make-hash-table :test 'equal))  ; fact-id -> canonical predication
-  (var-facts-by-pred (make-hash-table :test 'equal)) ; pred-slug -> list of canonical variable-bearing predications
-  (question-handlers (make-hash-table :test 'equal)) ; pred-slug -> fn(goal env continuation)
-  (proc-forward-rules (make-hash-table :test 'eq))   ; rule-name -> proc-forward-rule
-  (ltms (ltms:make-ltms))                            ; optional clausal LTMS for false/contradiction/clauses
-  (ltms-false-keys (make-hash-table :test 'equal))   ; statement-key -> t when asserted *false*
-  (in-drain-p nil :type boolean)
-  (truth-change-hook nil))
-
-(defun current-cluster-id ()
-  (cond ((stringp *current-cluster*) *current-cluster*)
-        ((typep *current-cluster* 'core:cluster) (core:cluster-id *current-cluster*))
-        (t nil)))
-
-(defun require-joshua-env ()
-  (let ((kb *current-kb*)
-        (cid (current-cluster-id)))
-    (unless (and kb cid)
-      (error 'no-current-joshua-kb))
-    (let ((key (cons kb cid)))
-      (bt:with-lock-held (*joshua-env-lock*)
-        (or (gethash key *joshua-envs*)
-            (setf (gethash key *joshua-envs*)
-                  (make-joshua-env :kb kb :cluster-id cid)))))))
-
-(defun ensure-cluster-exists (kb cluster-id)
-  (handler-case (engine:find-cluster kb cluster-id)
-    (core:cluster-not-found ()
-      (engine:create-cluster kb :id cluster-id :layer-kind :general
-                                :description "Joshua inference cluster"
-                                :agent-id "joshua")
-      (engine:find-cluster kb cluster-id))))
-
-(defmacro with-joshua-kb ((kb cluster &key (ensure-cluster t)) &body body)
-  "Bind *CURRENT-KB* and *CURRENT-CLUSTER* for Joshua inference operations."
-  (let ((kb-sym (gensym "KB"))
-        (cl-sym (gensym "CL"))
-        (cid-sym (gensym "CID")))
-    `(let* ((,kb-sym ,kb)
-            (,cl-sym ,cluster)
-            (,cid-sym (if (typep ,cl-sym 'core:cluster) (core:cluster-id ,cl-sym) ,cl-sym)))
-       ,@(when ensure-cluster
-           `((ensure-cluster-exists ,kb-sym ,cid-sym)))
-       (let ((*current-kb* ,kb-sym)
-             (*current-cluster* ,cid-sym))
-         ,@body))))
-
-;;; Symbol <-> Slug bidirectional mapping (preserves exact EQ symbol identity!)
-
-(defun joshua-symbol->slug (sym)
-  (let ((s (core:slugify (symbol-name sym))))
-    (if (core:valid-slug-p s)
-        s
-        (error 'joshua-error :message (format nil "Cannot derive Cartulary slug from symbol ~S." sym)))))
-
-(defun note-entity-symbol (env sym)
-  (when (and (symbolp sym) (not (null sym)) (not (eq sym t)) (not (keywordp sym))
-             (not (logic-variable-p sym)) (not (anonymous-variable-p sym)))
-    (let ((slug (joshua-symbol->slug sym)))
-      (setf (gethash slug (jenv-slug->sym env)) sym)
-      slug)))
-
-(defun note-pred-symbol (env sym)
-  (let ((slug (joshua-symbol->slug sym)))
-    (setf (gethash slug (jenv-pred-slug->sym env)) sym)
-    slug))
-
-(defun slug->entity-symbol (env slug)
-  (or (gethash slug (jenv-slug->sym env))
-      (intern (string-upcase slug) *package*)))
-
-(defun slug->pred-symbol (env slug)
-  (or (gethash slug (jenv-pred-slug->sym env))
-      (intern (string-upcase slug) *package*)))
-
-(defun qid->joshua-symbol (env qid)
-  (if (core:valid-qid-p qid)
-      (slug->entity-symbol env (core:qid-slug qid))
-      (slug->entity-symbol env qid)))
-
-;;; Predicate models
-
-(defun mixin-name-matches-p (sym target)
-  (and (symbolp sym) (string-equal (symbol-name sym) target)))
-
-(defun register-predicate-model (name arg-names mixins &optional env)
-  (let* ((slug (joshua-symbol->slug name))
-         (ltms-p (some (lambda (m) (mixin-name-matches-p m "LTMS-PREDICATE-MODEL")) mixins))
-         (no-vars-p (some (lambda (m) (mixin-name-matches-p m "NO-VARIABLES-IN-DATA-MIXIN")) mixins))
-         (model (make-joshua-predicate-model :name name
-                                             :slug slug
-                                             :arg-names (copy-list arg-names)
-                                             :arity (length arg-names)
-                                             :mixins (copy-list mixins)
-                                             :tms (if ltms-p :ltms :default)
-                                             :no-variables-p (and no-vars-p t))))
-    (if env
-        (progn
-          (setf (gethash slug (jenv-predicates env)) model
-                (gethash slug (jenv-pred-slug->sym env)) name)
-          ;; Persist predicate-def in the active Cartulary cluster
-          (let* ((arity (length arg-names))
-                 (vk (cond ((<= arity 1) :literal)
-                           ((= arity 2) :entity)
-                           (t :literal)))
-                 (dt (cond ((<= arity 1) :boolean)
-                           ((= arity 2) nil)
-                           (t :json)))
-                 (spec (append (list :slug slug
-                                     :cardinality :multi
-                                     :value-kind vk
-                                     :description (format nil "Joshua predicate (~A ~{~A~^ ~}) [~(~A~)]"
-                                                          name arg-names (if ltms-p :ltms :default)))
-                               (when dt (list :literal-datatype dt)))))
-            ;; Only declare predicate-def if not already declared with a different value-kind
-            (let ((existing (engine:with-read-state (state (jenv-kb env) (jenv-cluster-id env))
-                              (engine:wm-predicate-def (engine:state-wm state) slug))))
-              (unless existing
-                ;; Don't lock binary predicates to :entity if they might carry literal values;
-                ;; declare :entity only when arity=2? Wait: binary Joshua predicates can carry literals too!
-                ;; E.g. [age alice 30] or [label x "foo"]!
-                ;; Let's inspect: Cartulary checks value-kind strictly on declared predicate-defs!
-                ;; If we only enforce value-kind when arity != 2 or register schema metadata cleanly:
-                (when (/= arity 2)
-                  (engine:define-type (jenv-kb env) (jenv-cluster-id env) "joshua-predicate-schema"
-                                      :meta-kind :general
-                                      :expected-predicates (list spec)
-                                      :agent-id "joshua"))))))
-        (setf (gethash name *global-predicate-defs*) model))
-    model))
-
-(defun find-predicate-model (env pred-sym)
-  (let ((slug (joshua-symbol->slug pred-sym)))
-    (or (gethash slug (jenv-predicates env))
-        (gethash pred-sym *global-predicate-defs*))))
-
-(defmacro define-predicate (name (&rest arg-names) &optional mixins)
-  "Register a Joshua predicate model (default-predicate-model, ltms-predicate-model, no-variables-in-data-mixin)."
-  `(let ((env (when (and *current-kb* (current-cluster-id)) (require-joshua-env))))
-     (register-predicate-model ',name ',arg-names ',mixins env)))
-
-;;; Ground & N-ary Statement <-> Cartulary Triple encoding/decoding
-
-(defun encode-json-arg (env arg)
-  (cond ((logic-variable-p arg) (core:json-object "var" (logic-variable-name arg)))
-        ((anonymous-variable-p arg) (core:json-object "var" "?_"))
-        ((and (symbolp arg) (not (null arg)) (not (eq arg t)))
-         (core:json-object "sym" (note-entity-symbol env arg)))
-        (t arg)))
-
-(defun decode-json-arg (env val)
-  (cond ((hash-table-p val)
-         (cond ((nth-value 1 (gethash "sym" val))
-                (slug->entity-symbol env (gethash "sym" val)))
-               ((nth-value 1 (gethash "var" val))
-                (intern (string-upcase (gethash "var" val)) *package*))
-               (t val)))
-        (t val)))
-
-(defun joshua-arg->cartulary-object (env arg)
-  "Encode a binary predication's 2nd argument into a Cartulary OBJECT-REF."
-  (cond ((and (symbolp arg) (not (null arg)) (not (eq arg t)) (not (keywordp arg)))
-         (core:make-entity-object (core:make-qid (jenv-cluster-id env) (note-entity-symbol env arg))))
-        ((integerp arg) (core:make-literal-object arg :integer))
-        ((realp arg) (core:make-literal-object arg :decimal))
-        ((or (eq arg t) (null arg)) (core:make-literal-object arg :boolean))
-        ((stringp arg) (core:make-literal-object arg :string))
-        ((keywordp arg) (core:make-literal-object (symbol-name arg) :string))
-        (t (core:make-literal-object arg :json))))
-
-(defun cartulary-object->joshua-arg (env obj-ref)
-  (cond ((core:entity-object-p obj-ref)
-         (qid->joshua-symbol env (core:object-qid obj-ref)))
-        ((core:literal-object-p obj-ref)
-         (core:object-literal-value obj-ref))
-        (t nil)))
-
-(defun ground-statement->triple (env statement)
-  "Convert a ground Joshua statement (pred a1 ...) into (values subject-qid pred-slug object-ref)."
-  (let* ((cid (jenv-cluster-id env))
-         (pred (first statement))
-         (args (rest statement))
-         (pred-slug (note-pred-symbol env pred))
-         (arity (length args)))
-    (cond
-      ((= arity 0)
-       (values (core:make-qid cid "joshua-world")
-               pred-slug
-               (core:make-literal-object t :boolean)))
-      ((= arity 1)
-       (let ((a1 (first args)))
-         (unless (and (symbolp a1) (not (null a1)) (not (eq a1 t)))
-           (error 'joshua-error :message (format nil "Unary predication argument ~S must be a symbol." a1)))
-         (values (core:make-qid cid (note-entity-symbol env a1))
-                 pred-slug
-                 (core:make-literal-object t :boolean))))
-      ((= arity 2)
-       (let ((a1 (first args))
-             (a2 (second args)))
-         (let ((subj-slug (if (and (symbolp a1) (not (null a1)) (not (eq a1 t)))
-                              (note-entity-symbol env a1)
-                              (core:slugify (princ-to-string a1)))))
-           (values (core:make-qid cid subj-slug)
-                   pred-slug
-                   (joshua-arg->cartulary-object env a2)))))
-      (t
-       ;; N-ary (arity >= 3): subject = arg1, object = JSON vector of encoded tail args
-       (let* ((a1 (first args))
-              (subj-slug (if (and (symbolp a1) (not (null a1)) (not (eq a1 t)))
-                             (note-entity-symbol env a1)
-                             (core:slugify (princ-to-string a1))))
-              (tail-vec (map 'vector (lambda (a) (encode-json-arg env a)) (rest args))))
-         (values (core:make-qid cid subj-slug)
-                 pred-slug
-                 (core:make-literal-object tail-vec :json)))))))
-
-(defun fact->joshua-statement (env fact)
-  "Reconstruct a Joshua statement list from a Cartulary FACT."
-  (let* ((pred-slug (core:fact-predicate fact))
-         (pred-sym (slug->pred-symbol env pred-slug))
-         (model (gethash pred-slug (jenv-predicates env)))
-         (subj-slug (core:qid-slug (core:fact-subject fact)))
-         (obj (core:fact-object fact)))
-    ;; Variable-bearing fact stored as JSON payload
-    (when (and (core:literal-object-p obj)
-               (eq (core:object-literal-datatype obj) :json)
-               (hash-table-p (core:object-literal-value obj))
-               (gethash "_joshua_var_stmt" (core:object-literal-value obj)))
-      (let ((vec (gethash "_joshua_var_stmt" (core:object-literal-value obj))))
-        (return-from fact->joshua-statement
-          (cons pred-sym (map 'list (lambda (el) (decode-json-arg env el)) vec)))))
-    (cond
-      ((and model (= 0 (joshua-predicate-model-arity model)))
-       (list pred-sym))
-      ((and model (= 1 (joshua-predicate-model-arity model)))
-       (list pred-sym (slug->entity-symbol env subj-slug)))
-      ((and (core:literal-object-p obj)
-            (eq (core:object-literal-datatype obj) :json)
-            (vectorp (core:object-literal-value obj))
-            (or (null model) (>= (joshua-predicate-model-arity model) 3)))
-       (list* pred-sym
-              (slug->entity-symbol env subj-slug)
-              (map 'list (lambda (el) (decode-json-arg env el)) (core:object-literal-value obj))))
-      ((and (null model) (string= subj-slug "joshua-world")
-            (core:literal-object-p obj) (eq (core:object-literal-datatype obj) :boolean)
-            (eq (core:object-literal-value obj) t))
-       (list pred-sym))
-      (t
-       (list pred-sym
-             (slug->entity-symbol env subj-slug)
-             (cartulary-object->joshua-arg env obj))))))
-
-;;; Canonical predication identity (variant-equivalent key)
-
-(defun statement-canonical-key (statement)
-  "Canonical structural key for STATEMENT (alpha-renaming logic variables to ?_0, ?_1, ...)."
-  (let ((var-map (make-hash-table :test 'equal))
-        (next 0))
-    (labels ((norm (x)
-               (cond ((anonymous-variable-p x) (list :anon (incf next)))
-                     ((logic-variable-p x)
-                      (let ((name (logic-variable-name x)))
-                        (or (gethash name var-map)
-                            (setf (gethash name var-map) (list :var (incf next))))))
-                     ((consp x) (cons (norm (car x)) (norm (cdr x))))
-                     ((symbolp x) (list :sym (joshua-symbol->slug x)))
-                     (t x))))
-      (norm statement))))
-
-(defun ensure-canonical-predication (env pred &optional fact-id)
-  "Return (values canonical-pred new-entry-p) for PRED in ENV."
-  (let* ((stmt (predication-statement pred))
-         (key (statement-canonical-key stmt))
-         (existing (gethash key (jenv-canonical-by-key env))))
-    (cond
-      (existing
-       (when (and fact-id (null (predication-fact-id existing)))
-         (setf (predication-fact-id existing) fact-id
-               (gethash fact-id (jenv-canonical-by-fid env)) existing))
-       (values existing nil))
-      (t
-       (let ((canon (make-instance 'predication
-                                   :statement stmt
-                                   :truth-value *unknown*
-                                   :fact-id fact-id
-                                   :cluster-id (jenv-cluster-id env)
-                                   :in-database-p t
-                                   :has-variables-p (predication-has-variables-p pred)
-                                   :canonical-p t)))
-         (setf (gethash key (jenv-canonical-by-key env)) canon)
-         (when fact-id
-           (setf (gethash fact-id (jenv-canonical-by-fid env)) canon))
-         (values canon t))))))
-
-(defun canonical-predication-for-fact (env fact)
-  "Look up or synthesize the canonical PREDICATION for a Cartulary FACT."
-  (let ((fid (core:fact-id fact)))
-    (or (gethash fid (jenv-canonical-by-fid env))
-        (let* ((stmt (fact->joshua-statement env fact))
-               (p (predication-maker stmt)))
-          (multiple-value-bind (canon newp) (ensure-canonical-predication env p fid)
-            (declare (ignore newp))
-            (setf (predication-fact-id canon) fid
-                  (gethash fid (jenv-canonical-by-fid env)) canon
-                  (%predication-truth-value canon)
-                  (if (engine:live-fact-p fact) *true* *unknown*))
-            canon)))))
+;;; Protocol of Inference: truth inspection, TELL, UNJUSTIFY, ASK, UNTELL,
+;;; EXPLAIN, justifications, CLEAR, and LTMS clause helpers.
 
 ;;; Predication truth value inspection
 
@@ -388,65 +47,6 @@
                       (gethash (core:fact-id match) (jenv-canonical-by-fid env)) pred)
                 (return-from predication-truth-value *true*)))))
         *unknown*))))
-
-;;; Robinson unification (for N-ary patterns & variable-bearing stored facts)
-
-(defun unify-deref (term subst)
-  (loop while (and (symbolp term)
-                   (not (null term))
-                   (let ((cell (assoc term subst :test #'eq)))
-                     (when cell (setf term (cdr cell)) t))))
-  term)
-
-(defun unify-occurs-p (var term subst)
-  "True when logic variable VAR occurs anywhere in TERM under SUBST."
-  (let ((t-val (unify-deref term subst)))
-    (cond ((eq var t-val) t)
-          ((consp t-val)
-           (or (unify-occurs-p var (car t-val) subst)
-               (unify-occurs-p var (cdr t-val) subst)))
-          (t nil))))
-
-(defun unify-terms (a b subst)
-  "Unify terms A and B under alist SUBST with occurs check. → (values new-subst ok-p)."
-  (let ((x (unify-deref a subst))
-        (y (unify-deref b subst)))
-    (cond
-      ((or (anonymous-variable-p x) (anonymous-variable-p y))
-       (values subst t))
-      ((and (symbolp x) (symbolp y) (eq x y))
-       (values subst t))
-      ((logic-variable-p x)
-       (if (unify-occurs-p x y subst)
-           (values nil nil)
-           (values (acons x y subst) t)))
-      ((logic-variable-p y)
-       (if (unify-occurs-p y x subst)
-           (values nil nil)
-           (values (acons y x subst) t)))
-      ((and (consp x) (consp y))
-       (multiple-value-bind (s1 ok1) (unify-terms (car x) (car y) subst)
-         (if ok1 (unify-terms (cdr x) (cdr y) s1) (values nil nil))))
-      ((and (realp x) (realp y))
-       (if (= x y) (values subst t) (values nil nil)))
-      ((and (stringp x) (stringp y))
-       (if (string= x y) (values subst t) (values nil nil)))
-      ((equal x y)
-       (values subst t))
-      (t (values nil nil)))))
-
-(defun freshen-statement-vars (stmt)
-  "Replace all logic variables in STMT with fresh gensym ?-variables so stored statements are never mutated."
-  (let ((map (make-hash-table :test 'eq)))
-    (labels ((walk (x)
-               (cond ((anonymous-variable-p x)
-                      (gensym "?_F"))
-                     ((logic-variable-p x)
-                      (or (gethash x map)
-                          (setf (gethash x map) (gensym (format nil "?_F_~A_" (subseq (symbol-name x) 1))))))
-                     ((consp x) (cons (walk (car x)) (walk (cdr x))))
-                     (t x))))
-      (walk stmt))))
 
 ;;; TELL (with :justification :none, multi-support, LTMS, and forward drain)
 
@@ -610,52 +210,6 @@ Preserves canonical predication identity and enables clean restoration on re-TEL
               (funcall (jenv-truth-change-hook env) canon old-tv new-tv))))
         res))))
 
-;;; UNTELL (canonical fact or pattern matching without consulting questions)
-
-(defun untell (predication-or-pattern &key (reason "joshua untell") agent-id)
-  "Permanently retract matching fact(s) from the active Cartulary cluster via Cartulary UNTELL.
-Never consults backward rules or question handlers."
-  (let* ((env (require-joshua-env))
-         (kb (jenv-kb env))
-         (cid (jenv-cluster-id env))
-         (retracted '()))
-    (cond
-      ((stringp predication-or-pattern)
-       (core:untell kb cid predication-or-pattern :reason reason :agent-id (or agent-id "joshua"))
-       (alexandria:when-let ((c (gethash predication-or-pattern (jenv-canonical-by-fid env))))
-         (setf (predication-in-database-p c) nil
-               (%predication-truth-value c) *unknown*)
-         (remhash (statement-canonical-key (predication-statement c)) (jenv-canonical-by-key env))
-         (remhash predication-or-pattern (jenv-canonical-by-fid env)))
-       (list predication-or-pattern))
-      (t
-       (let ((p (predication-maker predication-or-pattern)))
-         (if (and (not (predication-has-variables-p p)) (predication-canonical-p p) (predication-fact-id p))
-             (untell (predication-fact-id p) :reason reason :agent-id agent-id)
-             ;; Ask data matches only (no backward rules, no questions, no derived facts)
-             (let ((matched-fids '()))
-               (%ask p
-                     (lambda (deriv)
-                       (let ((dbp (ask-database-predication deriv)))
-                         (when (and dbp (predication-fact-id dbp))
-                           (pushnew (predication-fact-id dbp) matched-fids :test #'string=))))
-                     :do-backward-rules nil
-                     :do-questions nil
-                     :include-inferred nil)
-               (dolist (fid (nreverse matched-fids))
-                 (when (engine:with-read-state (state kb cid)
-                         (let ((wm (engine:state-wm state)))
-                           (and (engine:wm-persisted-fact-p wm fid)
-                                (engine:live-fact-p (engine:wm-fact wm fid)))))
-                   (core:untell kb cid fid :reason reason :agent-id (or agent-id "joshua"))
-                   (alexandria:when-let ((c (gethash fid (jenv-canonical-by-fid env))))
-                     (setf (predication-in-database-p c) nil
-                           (%predication-truth-value c) *unknown*)
-                     (remhash (statement-canonical-key (predication-statement c)) (jenv-canonical-by-key env))
-                     (remhash fid (jenv-canonical-by-fid env)))
-                   (push fid retracted)))
-               (nreverse retracted))))))))
-
 ;;; Question handlers (for :do-questions t)
 
 (defun define-question (predicate-name handler-fn)
@@ -669,87 +223,7 @@ Never consults backward rules or question handlers."
          (slug (joshua-symbol->slug predicate-name)))
     (remhash slug (jenv-question-handlers env))))
 
-;;; Goal compilation to Cartulary query AST (for binary/unary/compound goals)
-
-(defun compile-joshua-term-for-query (env term &key object-p)
-  (cond ((anonymous-variable-p term) "_")
-        ((logic-variable-p term) (logic-variable-name term))
-        ((and (symbolp term) (not (null term)) (not (eq term t)) (not (keywordp term)))
-         (let ((slug (note-entity-symbol env term)))
-           (if object-p
-               (list :entity slug)
-               slug)))
-        (object-p
-         (cond ((integerp term) (list :literal term :integer))
-               ((realp term) (list :literal term :decimal))
-               ((or (eq term t) (null term)) (list :literal term :boolean))
-               ((stringp term) (list :literal term :string))
-               ((keywordp term) (list :literal (symbol-name term) :string))
-               (t (list :literal term :json))))
-        (t (core:slugify (princ-to-string term)))))
-
-(defun compile-joshua-goal-to-cartulary (env stmt)
-  "Compile a Joshua goal statement into a Cartulary query clause AST.
-Returns (values cartulary-clause n-ary-tail-spec) where n-ary-tail-spec is non-nil if post-unification of N-ary tail is needed."
-  (let ((head (first stmt))
-        (args (rest stmt)))
-    (cond
-      ((and (symbolp head) (string-equal (symbol-name head) "AND"))
-       (values (cons :and (mapcar (lambda (sub)
-                                    (compile-joshua-goal-to-cartulary env (normalize-statement sub)))
-                                  args))
-               nil))
-      ((and (symbolp head) (string-equal (symbol-name head) "OR"))
-       (values (cons :or (mapcar (lambda (sub)
-                                   (compile-joshua-goal-to-cartulary env (normalize-statement sub)))
-                                 args))
-               nil))
-      ((and (symbolp head) (string-equal (symbol-name head) "NOT"))
-       (values (cons :not (mapcar (lambda (sub)
-                                    (compile-joshua-goal-to-cartulary env (normalize-statement sub)))
-                                  args))
-               nil))
-      (t
-       (let ((pslug (note-pred-symbol env head))
-             (arity (length args)))
-         (cond
-           ((= arity 0)
-            (values (list :subject "joshua-world" :predicate pslug :object (list :literal t :boolean)) nil))
-           ((= arity 1)
-            (values (list :subject (compile-joshua-term-for-query env (first args))
-                          :predicate pslug
-                          :object (list :literal t :boolean))
-                    nil))
-           ((= arity 2)
-            (values (list :subject (compile-joshua-term-for-query env (first args))
-                          :predicate pslug
-                          :object (compile-joshua-term-for-query env (second args) :object-p t))
-                    nil))
-           (t
-            ;; N-ary (arity >= 3): query predicate + arg1, then unify tail vector in callback
-            (values (list :subject (compile-joshua-term-for-query env (first args))
-                          :predicate pslug
-                          :object "?_nary_tail")
-                    (rest args)))))))))
-
-(defun project-cartulary-env-to-joshua (env q-env)
-  "Convert Cartulary query binding alist ((?v . val) ...) into Joshua Lisp symbol/value alist."
-  (loop for (vname . raw) in q-env
-        unless (and (>= (length vname) 2) (char= (char vname 1) #\_))
-          collect (cons vname
-                        (cond ((and (stringp raw) (core:valid-qid-p raw))
-                               (qid->joshua-symbol env raw))
-                              (t raw)))))
-
-(defun extract-fact-from-proof (proof)
-  (when (and (consp proof) (consp (first proof)) (eq (first (first proof)) :fact))
-    (second (first proof))))
-
-(defun extract-backward-rule-from-proof (proof)
-  (when (and (consp proof) (consp (first proof)) (eq (first (first proof)) :backward-rule))
-    (second (first proof))))
-
-;;; %ASK (continuation-passing unification: data -> backward rules -> questions)
+;;; %ASK & ASK (continuation-passing unification: data -> backward rules -> questions)
 
 (defun %ask (goal continuation &key (do-backward-rules t) (do-questions nil) (include-inferred t) (truth-value *true*))
   (unless (or (eql truth-value *true*) (eql truth-value *false*))
@@ -933,6 +407,51 @@ unwinding bindings on return or nonlocal exit."
                :include-inferred ,include-inferred
                :truth-value ,truth-value))))
 
+;;; UNTELL (canonical fact or pattern matching without consulting questions)
+
+(defun evict-canonical-predication (env fact-id)
+  (alexandria:when-let ((c (gethash fact-id (jenv-canonical-by-fid env))))
+    (setf (predication-in-database-p c) nil
+          (%predication-truth-value c) *unknown*)
+    (remhash (statement-canonical-key (predication-statement c)) (jenv-canonical-by-key env))
+    (remhash fact-id (jenv-canonical-by-fid env))))
+
+(defun untell (predication-or-pattern &key (reason "joshua untell") agent-id)
+  "Permanently retract matching fact(s) from the active Cartulary cluster via Cartulary UNTELL.
+Never consults backward rules or question handlers."
+  (let* ((env (require-joshua-env))
+         (kb (jenv-kb env))
+         (cid (jenv-cluster-id env))
+         (retracted '()))
+    (cond
+      ((stringp predication-or-pattern)
+       (core:untell kb cid predication-or-pattern :reason reason :agent-id (or agent-id "joshua"))
+       (evict-canonical-predication env predication-or-pattern)
+       (list predication-or-pattern))
+      (t
+       (let ((p (predication-maker predication-or-pattern)))
+         (if (and (not (predication-has-variables-p p)) (predication-canonical-p p) (predication-fact-id p))
+             (untell (predication-fact-id p) :reason reason :agent-id agent-id)
+             ;; Ask data matches only (no backward rules, no questions, no derived facts)
+             (let ((matched-fids '()))
+               (%ask p
+                     (lambda (deriv)
+                       (let ((dbp (ask-database-predication deriv)))
+                         (when (and dbp (predication-fact-id dbp))
+                           (pushnew (predication-fact-id dbp) matched-fids :test #'string=))))
+                     :do-backward-rules nil
+                     :do-questions nil
+                     :include-inferred nil)
+               (dolist (fid (nreverse matched-fids))
+                 (when (engine:with-read-state (state kb cid)
+                         (let ((wm (engine:state-wm state)))
+                           (and (engine:wm-persisted-fact-p wm fid)
+                                (engine:live-fact-p (engine:wm-fact wm fid)))))
+                   (core:untell kb cid fid :reason reason :agent-id (or agent-id "joshua"))
+                   (evict-canonical-predication env fid)
+                   (push fid retracted)))
+               (nreverse retracted))))))))
+
 ;;; EXPLAIN, CURRENT-JUSTIFICATION, ALL-JUSTIFICATIONS, DESTRUCTURE-JUSTIFICATION, CLEAR
 
 (defun all-justifications (predication-or-fact-id &key include-disabled)
@@ -1021,16 +540,9 @@ unwinding bindings on return or nonlocal exit."
       (let* ((state (engine:ensure-cluster-state kb cid))
              (snap (engine:state-snapshot state))
              (old-cluster (core:snapshot-cluster snap))
-             (new-cluster (core:make-cluster-instance
-                           :layer-kind (core:cluster-layer-kind old-cluster)
-                           :id cid
-                           :description (core:cluster-description old-cluster)
-                           :prefix (core:cluster-prefix old-cluster)
-                           :gate-status (core:cluster-gate-status old-cluster)
-                           :parent-revision-id (core:cluster-parent-revision-id old-cluster)
-                           :imported-cluster-ids (copy-list (core:cluster-imported-cluster-ids old-cluster))
-                           :version (1+ (core:cluster-version old-cluster))
-                           :created-at (core:cluster-created-at old-cluster)))
+             (new-cluster (core:copy-record-with old-cluster
+                                                 :version (1+ (core:cluster-version old-cluster))
+                                                 :last-commit nil))
              (new-snap (core:make-cluster-snapshot
                         :cluster new-cluster
                         :entities (if clear-database '() (core:snapshot-entities snap))
@@ -1039,10 +551,10 @@ unwinding bindings on return or nonlocal exit."
                         :schema-cards (core:snapshot-schema-cards snap)
                         :predicate-defs (core:snapshot-predicate-defs snap)
                         :anchors (if clear-database '() (core:snapshot-anchors snap))
-                        :cq-resolutions (if clear-database '() (core:snapshot-cq-resolutions snap))
-                        :alignments (if clear-database '() (core:snapshot-alignments snap))
-                        :profiles (if clear-database '() (core:snapshot-profiles snap))
-                        :derivations (if clear-database '() (core:snapshot-derivations snap))
+                        :cq-resolutions (core:snapshot-cq-resolutions snap)
+                        :alignments (core:snapshot-alignments snap)
+                        :profiles (core:snapshot-profiles snap)
+                        :derivations (core:snapshot-derivations snap)
                         :rules (if undefine-rules '() (core:snapshot-rules snap)))))
         (engine:reset-cluster-snapshot kb cid new-snap :if-exists :replace)))
     (when clear-database
