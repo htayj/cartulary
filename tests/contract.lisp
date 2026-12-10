@@ -1,33 +1,7 @@
-(defpackage #:cartulary.tests
-  (:use #:cl #:cartulary.core)
-  (:local-nicknames (#:gw #:cartulary.gateway))
-  (:export #:run-suite))
-
 (in-package #:cartulary.tests)
 
-(fiveam:def-suite cartulary)
 (fiveam:def-suite contract :in cartulary)
 (fiveam:in-suite contract)
-
-(defun run-suite (name)
-  "Run a registered Cartulary FiveAM suite and return true if it passes."
-  (let ((suite (find-symbol (string-upcase name) :cartulary.tests)))
-    (unless (and suite (fiveam:get-test suite))
-      (error "Unknown Cartulary test suite ~S." name))
-    (fiveam:run! suite)))
-
-(defun j (text)
-  "Parse JSON written with single quotes for readability."
-  (parse-json (substitute #\" #\' text)))
-
-(defmacro signals-validation ((&optional field) &body body)
-  `(fiveam:is (eq :signalled
-                  (handler-case (progn ,@body nil)
-                    (validation-error (condition)
-                      (declare (ignorable condition))
-                      ,(if field
-                           `(if (equal (validation-error-field condition) ,field) :signalled condition)
-                           :signalled))))))
 
 ;;; Package locks
 
@@ -471,15 +445,6 @@
     (:design "list_clusters" "create_cluster" "resolve_entity" "define_type" "tell" "untell" "mutate"
      "ask" "list_all" "get_gaps" "explain" "diff_synthesis" "suggest_merge")))
 
-(defparameter *schema-keywords*
-  '("$schema" "$defs" "$ref" "type" "enum" "const" "pattern" "minLength" "format" "minimum" "maximum"
-    "default" "properties" "required" "additionalProperties" "propertyNames" "items" "prefixItems"
-    "minItems" "maxItems" "contains" "anyOf" "oneOf" "allOf" "not" "if" "then" "else" "description"))
-
-(defparameter *json-types* '("string" "integer" "number" "boolean" "object" "array" "null"))
-
-(defun json-array-p (value) (and (vectorp value) (not (stringp value))))
-
 (defun schema-structure-errors (schema root path)
   "Structural check of SCHEMA against the JSON Schema 2020-12 keywords Cartulary uses."
   (let ((errors '()))
@@ -554,104 +519,6 @@
                    ((and (gethash "properties" schema) additional)
                     (fail "object schema with properties must set additionalProperties:false"))))))))
     errors))
-
-(defun json-type-p (type value)
-  (cond ((string= type "string") (stringp value))
-        ((string= type "integer") (integerp value))
-        ((string= type "number") (realp value))
-        ((string= type "boolean") (or (eq value t) (null value)))
-        ((string= type "null") (eq value 'null))
-        ((string= type "object") (hash-table-p value))
-        ((string= type "array") (json-array-p value))))
-
-(defun json-equal (a b) (string= (json-string a) (json-string b)))
-
-(defun instance-errors (instance schema &optional (root schema) (path "$"))
-  "Validate INSTANCE against SCHEMA for the keywords listed in *SCHEMA-KEYWORDS*."
-  (let ((errors '()))
-    (labels ((fail (control &rest arguments)
-               (push (format nil "~A: ~?" path control arguments) errors))
-             (check (value subschema suffix)
-               (instance-errors value subschema root (if suffix (format nil "~A/~A" path suffix) path)))
-             (valid-p (value subschema) (null (check value subschema nil)))
-             (sub (value subschema suffix)
-               (setf errors (append (check value subschema suffix) errors))))
-      (cond
-        ((eq schema t))
-        ((null schema) (fail "false schema"))
-        (t
-         (macrolet ((with-key ((var key) &body body)
-                      `(multiple-value-bind (,var present) (gethash ,key schema)
-                         (when present ,@body))))
-           (with-key (ref "$ref") (sub instance (gethash (subseq ref 8) (gethash "$defs" root)) nil))
-           (with-key (type "type")
-             (unless (some (lambda (one) (json-type-p one instance))
-                           (if (json-array-p type) (coerce type 'list) (list type)))
-               (fail "expected ~A, got ~S" type instance)))
-           (with-key (enum "enum")
-             (unless (find instance enum :test #'equal) (fail "~S not in enum" instance)))
-           (with-key (const "const")
-             (unless (json-equal instance const) (fail "~S is not const ~S" instance const)))
-           (when (stringp instance)
-             (with-key (pattern "pattern")
-               (unless (ppcre:scan pattern instance) (fail "~S does not match ~A" instance pattern)))
-             (with-key (min "minLength")
-               (when (< (length instance) min) (fail "shorter than ~D" min))))
-           (when (and (realp instance) (not (eq instance t)))
-             (with-key (min "minimum") (when (< instance min) (fail "below ~A" min)))
-             (with-key (max "maximum") (when (> instance max) (fail "above ~A" max))))
-           (when (hash-table-p instance)
-             (let ((properties (gethash "properties" schema)))
-               (with-key (required "required")
-                 (loop for name across required
-                       unless (nth-value 1 (gethash name instance))
-                         do (fail "missing required ~S" name)))
-               (maphash
-                (lambda (key value)
-                  (multiple-value-bind (property-schema declared)
-                      (if properties (gethash key properties) (values nil nil))
-                    (if declared
-                        (sub value property-schema key)
-                        (with-key (additional "additionalProperties")
-                          (if additional
-                              (sub value additional key)
-                              (fail "unexpected property ~S" key))))
-                    (with-key (names "propertyNames") (sub key names (format nil "~A(name)" key)))))
-                instance)))
-           (when (json-array-p instance)
-             (let ((prefix (gethash "prefixItems" schema #())))
-               (loop for item across instance
-                     for i from 0
-                     do (if (< i (length prefix))
-                            (sub item (aref prefix i) i)
-                            (with-key (items "items") (sub item items i)))))
-             (with-key (min "minItems") (when (< (length instance) min) (fail "fewer than ~D items" min)))
-             (with-key (max "maxItems") (when (> (length instance) max) (fail "more than ~D items" max)))
-             (with-key (contains "contains")
-               (unless (some (lambda (item) (valid-p item contains)) instance)
-                 (fail "no item matches contains"))))
-           (with-key (any "anyOf")
-             (unless (some (lambda (subschema) (valid-p instance subschema)) any) (fail "matches no anyOf")))
-           (with-key (one "oneOf")
-             (unless (= 1 (count-if (lambda (subschema) (valid-p instance subschema)) one))
-               (fail "matches ~D oneOf branches" (count-if (lambda (subschema) (valid-p instance subschema)) one))))
-           (with-key (all "allOf") (loop for subschema across all do (sub instance subschema nil)))
-           (with-key (negated "not") (when (valid-p instance negated) (fail "matches not")))
-           (with-key (condition "if")
-             (if (valid-p instance condition)
-                 (with-key (then "then") (sub instance then nil))
-                 (with-key (else "else") (sub instance else nil))))))))
-    errors))
-
-(defun tool (name) (gw::find-tool name))
-
-(defun input-valid-p (tool-name json-text &optional mode)
-  (null (instance-errors (j json-text) (gw::tool-input-schema (tool tool-name) mode))))
-
-(defun output-errors (tool-name value)
-  (let ((schema (gw::tool-output-schema (tool tool-name))))
-    (append (instance-errors value schema)
-            (instance-errors (parse-json (json-string value)) schema))))
 
 (fiveam:test twenty-two-tools-in-table-order
   (fiveam:is (equal *expected-tools* (gw::all-tool-names)))

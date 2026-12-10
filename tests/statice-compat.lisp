@@ -6,8 +6,8 @@
 
 (in-package #:cartulary.tests.statice)
 
-(fiveam:def-suite cartulary.tests::statice-compat :in cartulary.tests::cartulary)
-(fiveam:in-suite cartulary.tests::statice-compat)
+(fiveam:def-suite cartulary.tests:statice-compat :in cartulary.tests:cartulary)
+(fiveam:in-suite cartulary.tests:statice-compat)
 
 ;;; Bank account schema exercising inheritance, unique keys, read-only, no-nulls,
 ;;; nullable booleans, sets, and inverse relationships.

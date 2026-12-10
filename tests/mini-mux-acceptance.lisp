@@ -14,137 +14,7 @@
 (defvar *mm-kb*)
 (defvar *mm-stale-ids* nil "Source entity → @rev2 derivation id, from reweight_synthesis_profile's work queues.")
 
-(defun mm-fixture (name)
-  (parse-json (alexandria:read-file-into-string
-               (asdf:system-relative-pathname "cartulary/tests" (format nil "fixtures/mini-mux/~A.json" name)))))
-
-(defun mm-with-synth (object revision)
-  (parse-json (cl-ppcre:regex-replace-all "\\{synth\\}" (json-string object) revision)))
-
-(defun mm-extend (object &rest keys-and-values)
-  (let ((copy (json-object)))
-    (maphash (lambda (key value) (setf (gethash key copy) value)) object)
-    (loop for (key value) on keys-and-values by #'cddr do (setf (gethash key copy) value))
-    copy))
-
-(defun mm-only (object &rest keys)
-  (let ((copy (json-object)))
-    (dolist (key keys copy)
-      (multiple-value-bind (value present) (gethash key object)
-        (when present (setf (gethash key copy) value))))))
-
-(defun mm-list (value) (coerce value 'list))
-
-(defun mm-call (name arguments &key (mode "general") (agent "planner") (transport :mcp) condition (status 422))
-  "Call tool NAME on MODE over TRANSPORT, check its output schema, and → the structured result.
-With CONDITION, the call must fail with that condition (and, over REST, with STATUS)."
-  (ecase transport
-    (:mcp
-     (let* ((reply (call-mcp name arguments :mode mode :agent agent))
-            (result (gethash "result" reply))
-            (content (gethash "structuredContent" result)))
-       (fiveam:is (eq (not (null condition)) (gethash "isError" result :absent)) "~A: ~A" name (json-string content))
-       (fiveam:is (equal (json-string content) (wire-path result "content" 0 "text")))
-       (if condition
-           (fiveam:is (equal condition (wire-path content "error" "condition")) "~A: ~A" name (json-string content))
-           (fiveam:is (null (output-errors name content)) "~A: ~A" name (json-string content)))
-       content))
-    (:rest
-     (let ((content (wire-request (format nil "/api/tools/~A?mode=~A" name mode)
-                                  :body arguments :status (if condition status 200)
-                                  :headers (list (cons "X-Cartulary-Agent" agent)))))
-       (if condition
-           (fiveam:is (equal condition (wire-path content "error" "condition")) "~A: ~A" name (json-string content))
-           (fiveam:is (null (output-errors name content)) "~A: ~A" name (json-string content)))
-       content))))
-
-(defun mm-tool-names (mode)
-  (map 'list (lambda (tool) (gethash "name" tool))
-       (wire-path (wire-request (format nil "/mcp?mode=~A" mode) :body (rpc-request "tools/list")) "result" "tools")))
-
-(defun mm-gaps (cluster &rest kinds)
-  (mm-call "get_gaps" (if kinds
-                          (json-object "cluster" cluster "kinds" (coerce kinds 'vector))
-                          (json-object "cluster" cluster))
-           :mode "general" :agent "reviewer"))
-
-(defun mm-count (cluster kind)
-  (or (gethash kind (gethash "counts" (mm-gaps cluster kind))) 0))
-
-(defun mm-gate (cluster)
-  (let ((entry (find cluster (mm-list (gethash "clusters" (mm-call "list_clusters" (json-object))))
-                     :key (lambda (item) (gethash "id" item)) :test #'equal)))
-    (and entry (gethash "gate_status" entry))))
-
-(defun mm-cluster-version (cluster)
-  (gethash "version" (find cluster (mm-list (gethash "clusters" (mm-call "list_clusters" (json-object))))
-                           :key (lambda (item) (gethash "id" item)) :test #'equal)))
-
 ;;; Layer 1
-
-(defun mm-catalog-gate (cluster status &rest counters)
-  (let ((reply (mm-call "check_catalog_gate" (json-object "cluster" cluster) :mode "catalog" :agent "gatekeeper")))
-    (fiveam:is (equal status (gethash "gate_status" reply)) "~A gate: ~A" cluster (json-string reply))
-    (when counters
-      (fiveam:is (equal counters (loop for key in '("uncataloged_anchors" "frontier_stubs"
-                                                    "four_pillar_schema_gaps" "unanswered_competency_questions")
-                                       collect (wire-path reply "counters" key)))
-                 "~A counters: ~A" cluster (json-string reply)))
-    reply))
-
-(defun mm-catalog-source (source)
-  "Create, seed and fully catalog SOURCE from its fixture until its gate is ready (4x0)."
-  (let* ((fixture (mm-fixture source))
-         (id (wire-path fixture "cluster" "id"))
-         (anchors (wire-path fixture "anchors"))
-         (fact-ids (make-hash-table :test 'equal)))
-    (flet ((catalog (name arguments &rest options)
-             (apply #'mm-call name (mm-extend arguments "cluster" id) :mode "catalog" options)))
-      (let ((created (mm-call "create_cluster"
-                              (json-object "id" id "layer_kind" "source-catalog"
-                                           "description" (wire-path fixture "cluster" "description")
-                                           "cq_packs" #("ui-multiplexer-core"))
-                              :mode "catalog" :agent "cataloguer")))
-        (fiveam:is (equal id (wire-path created "cluster" "id")))
-        (fiveam:is (equal "source-catalog" (wire-path created "cluster" "layer_kind"))))
-      (let ((seeded (catalog "seed_source_anchors" (json-object "anchors" anchors) :agent "seeder")))
-        (fiveam:is (= (length anchors) (gethash "inserted" seeded))))
-      (fiveam:is (= (length anchors) (mm-count id "uncataloged-anchor"))
-                 "~A: every seeded anchor starts uncataloged" id)
-      (mm-catalog-gate id "draft" (length anchors) 0 0 7)
-      (loop for entity across (wire-path fixture "entities")
-            for slug = (gethash "slug" entity)
-            for result = (catalog "catalog_entity" entity :agent "cataloguer")
-            do (fiveam:is (equal slug (wire-path result "entity" "slug")))
-               (fiveam:is (zerop (length (gethash "missing_pillar_facets" result)))
-                          "~A#~A lacks pillar facets ~A" id slug (json-string (gethash "missing_pillar_facets" result)))
-               (setf (gethash slug fact-ids) (gethash "fact_ids" result)))
-      (let ((scoped (wire-path fixture "out_of_scope")))
-        (fiveam:is (= 1 (gethash "updated" (catalog "mark_anchor_out_of_scope" scoped :agent "reviewer")))))
-      (let ((frontier (mm-call "get_frontier" (json-object "cluster" id) :mode "catalog")))
-        (fiveam:is (zerop (gethash "total" frontier)) "~A has frontier stubs: ~A" id (json-string frontier)))
-      (mm-catalog-gate id "draft" 0 0 0 7)
-      (loop for question across (wire-path fixture "competency_questions")
-            for code = (gethash "cq_code" question)
-            do (if (gethash "support" question)
-                   (let ((reply (catalog "resolve_competency_question"
-                                         (json-object "cq_code" code
-                                                      "supporting_fact_ids"
-                                                      (coerce (remove-duplicates
-                                                               (loop for slug across (gethash "support" question)
-                                                                     append (mm-list (gethash slug fact-ids)))
-                                                               :test #'equal)
-                                                              'vector))
-                                         :agent "assessor")))
-                     (fiveam:is (equal "answered" (gethash "status" reply)) "~A ~A: ~A" id code (json-string reply)))
-                   (let ((reply (catalog "resolve_competency_question"
-                                         (json-object "cq_code" code
-                                                      "not_supported_rationale" (gethash "not_supported" question)
-                                                      "source_anchor_keys" (vector (wire-path fixture "cq_anchor")))
-                                         :agent "assessor")))
-                     (fiveam:is (equal "not-supported-in-source" (gethash "status" reply))))))
-      (mm-catalog-gate id "ready" 0 0 0 0)
-      (length (wire-path fixture "entities")))))
 
 (defun mm-layer-separation-negatives ()
   (let ((id "mini-stumpwm")
@@ -607,26 +477,18 @@ With CONDITION, the call must fail with that condition (and, over REST, with STA
       (fiveam:is (zerop (length (gethash "demoted" same)))))))
 
 (fiveam:test mini-mux-lifecycle
-  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
-         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver)))
-         (*mm-derivation-ids* (make-hash-table :test 'equal))
-         (*mm-stale-ids* nil)
-         (*mm-kb* kb))
-    (unwind-protect
-         (let* ((server (gw:start-server :port 0 :context kb :backend backend))
-                (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
-           (unwind-protect
-                (progn
-                  (dolist (source *mm-sources*) (mm-catalog-source source))
-                  (mm-layer-separation-negatives)
-                  (let ((synthesis (mm-fixture "mini-mux-synthesis")))
-                    (mm-synthesis-rev1 synthesis)
-                    (mm-design (gethash "scenarios" synthesis))
-                    (mm-reweight synthesis)
-                    (mm-phantom-and-freehand-negatives)
-                    (mm-promote-candidates)
-                    (mm-dispatch-order-collision)
-                    (mm-silent-omission)
-                    (mm-diff)))
-             (gw:stop-server server)))
-      (backend-close backend))))
+  (with-test-server (:kb-var kb)
+    (let ((*mm-derivation-ids* (make-hash-table :test 'equal))
+          (*mm-stale-ids* nil)
+          (*mm-kb* kb))
+      (dolist (source *mm-sources*) (mm-catalog-source source))
+      (mm-layer-separation-negatives)
+      (let ((synthesis (mm-fixture "mini-mux-synthesis")))
+        (mm-synthesis-rev1 synthesis)
+        (mm-design (gethash "scenarios" synthesis))
+        (mm-reweight synthesis)
+        (mm-phantom-and-freehand-negatives)
+        (mm-promote-candidates)
+        (mm-dispatch-order-collision)
+        (mm-silent-omission)
+        (mm-diff)))))

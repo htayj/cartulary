@@ -223,20 +223,15 @@
     (nreverse transcript)))
 
 (defun run-baseline-session (transport)
-  (let* ((backend (cartulary.memory:make-memory-backend))
-         (kb (cartulary.engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
-    (backend-open backend)
-    (unwind-protect
-         (let* ((server (ecase transport
-                          ;; Exercise both the normal startup path and an isolated registry bound to a KB.
-                          (:rest (gw:start-server :port 0 :backend backend :context kb))
-                          (:mcp (gw:start-server :port 0 :backend backend
-                                                  :registry (gw:register-baseline-handlers
-                                                             (gw:make-handler-registry) kb)))))
-                (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
-           (unwind-protect (call-with-e2e-clock-and-ids server (lambda () (baseline-session transport)))
-             (gw:stop-server server)))
-      (backend-close backend))))
+  (with-memory-kb (kb :backend-var backend)
+    (ecase transport
+      ;; Exercise both the normal startup path and an isolated registry bound to a KB.
+      (:rest (with-test-server (:server-var server :backend backend :kb kb)
+               (call-with-e2e-clock-and-ids server (lambda () (baseline-session transport)))))
+      (:mcp (with-test-server (:server-var server :backend backend
+                               :registry (gw:register-baseline-handlers
+                                          (gw:make-handler-registry) kb))
+              (call-with-e2e-clock-and-ids server (lambda () (baseline-session transport))))))))
 
 (fiveam:test baseline-tools-over-rest-and-mcp
   (let ((rest (run-baseline-session :rest)) (mcp (run-baseline-session :mcp)))
@@ -377,14 +372,8 @@
               do (fiveam:is (and event (equal actor (gethash "actor" event))) "Actor for ~A" kind))))))
 
 (fiveam:test catalog-tools-over-mcp
-  (let* ((backend (cartulary.memory:make-memory-backend))
-         (kb (cartulary.engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
-    (backend-open backend)
-    (unwind-protect
-         (let* ((server (gw:start-server :port 0 :context kb :backend backend))
-                (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
-           (unwind-protect (run-catalog-mcp-workflow) (gw:stop-server server)))
-      (backend-close backend))))
+  (with-test-server ()
+    (run-catalog-mcp-workflow)))
 
 (fiveam:test synthesis-and-design-tool-visibility
   (with-wire-server ()
@@ -503,18 +492,13 @@
             do (fiveam:is (and event (equal actor (gethash "actor" event))) "Actor for ~A" kind)))))
 
 (fiveam:test synthesis-revisions-and-design-impact-over-mcp
-  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
-         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
-    (unwind-protect
-         (progn
-           (seed-source backend "source/alpha" '(("frame" :concept) ("commands" :concept) ("route-order" :invariant))
-                        (invariant-facts "route-order" :dispatch-order "commands"))
-           (seed-source backend "source/beta" '(("frame" :concept) ("encoder" :concept) ("encode-order" :invariant))
-                        (invariant-facts "encode-order" :dispatch-order "encoder"))
-           (let* ((server (gw:start-server :port 0 :context kb :backend backend))
-                  (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
-             (unwind-protect (run-synthesis-mcp-workflow) (gw:stop-server server))))
-      (backend-close backend))))
+  (with-memory-kb (kb :backend-var backend)
+    (seed-source backend "source/alpha" '(("frame" :concept) ("commands" :concept) ("route-order" :invariant))
+                 (invariant-facts "route-order" :dispatch-order "commands"))
+    (seed-source backend "source/beta" '(("frame" :concept) ("encoder" :concept) ("encode-order" :invariant))
+                 (invariant-facts "encode-order" :dispatch-order "encoder"))
+    (with-test-server (:backend backend :kb kb)
+      (run-synthesis-mcp-workflow))))
 
 (defun run-suggest-merge-workflow ()
   (let ((rev1 (wire-path (synthesis-mcp-tool "create_cluster"
@@ -569,18 +553,13 @@
                  "define_type in design mode gives scenarios their meta_kind"))))
 
 (fiveam:test suggest-merge-and-design-types-over-the-wire
-  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
-         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
-    (unwind-protect
-         (progn
-           (seed-source backend "source/alpha" '(("commands" :concept) ("route-order" :invariant))
-                        (invariant-facts "route-order" :dispatch-order "commands"))
-           (seed-source backend "source/beta" '(("encoder" :concept) ("encode-order" :invariant))
-                        (invariant-facts "encode-order" :dispatch-order "encoder"))
-           (let* ((server (gw:start-server :port 0 :context kb :backend backend))
-                  (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
-             (unwind-protect (run-suggest-merge-workflow) (gw:stop-server server))))
-      (backend-close backend))))
+  (with-memory-kb (kb :backend-var backend)
+    (seed-source backend "source/alpha" '(("commands" :concept) ("route-order" :invariant))
+                 (invariant-facts "route-order" :dispatch-order "commands"))
+    (seed-source backend "source/beta" '(("encoder" :concept) ("encode-order" :invariant))
+                 (invariant-facts "encode-order" :dispatch-order "encoder"))
+    (with-test-server (:backend backend :kb kb)
+      (run-suggest-merge-workflow))))
 
 ;;; Multi-replica writes against one PostgreSQL database. Each replica is its own KB with its own
 ;;; connection pool, as separate gateway processes would be. Run with BACKEND=postgres after
@@ -680,49 +659,41 @@
       (fiveam:skip "Set BACKEND=postgres with scripts/services.sh up to run the live multi-replica check.")))
 
 (fiveam:test streaming-export-and-justifications-query-param
-  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
-         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
-    (unwind-protect
-         (let* ((server (gw:start-server :port 0 :context kb :backend backend))
-                (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
-           (unwind-protect
-                (progn
-                  (wire-request "/api/tools/create_cluster?mode=general"
-                                :body (j "{'id':'stream-lab','description':'Términal ◆ streaming','layer_kind':'general'}")
-                                :headers '(("X-Cartulary-Agent" . "tester")))
-                  (wire-request "/api/tools/tell?mode=general"
-                                :body (j "{'cluster':'stream-lab','source_ref':'doc:1',
-                                           'entities':[{'slug':'term','canonical_name':'Términal ◆'}],
-                                           'facts':[{'subject':'term','predicate':'note','object':{'literal':'café ◆'}}]}")
-                                :headers '(("X-Cartulary-Agent" . "tester")))
-                  (let* ((full (wire-request "/api/clusters/stream-lab/export?format=jsonl"
-                                             :method :get :type "application/x-ndjson"))
-                         (trimmed (wire-request "/api/clusters/stream-lab/export?format=jsonl&justifications=false"
-                                                :method :get :type "application/x-ndjson"))
-                         (full-snap (jsonl->snapshot full))
-                         (trimmed-snap (jsonl->snapshot trimmed)))
-                    (fiveam:is (= 1 (length (snapshot-justifications full-snap))))
-                    (fiveam:is (null (snapshot-justifications trimmed-snap)))
-                    (fiveam:is (= 1 (length (snapshot-facts trimmed-snap))))
-                    (fiveam:is (string= "Términal ◆" (entity-canonical-name (first (snapshot-entities trimmed-snap)))))
-                    (fiveam:is (string= "café ◆" (object-literal-value (fact-object (first (snapshot-facts trimmed-snap))))))
-                    (fiveam:is (string= trimmed
-                                        (wire-request "/api/clusters/stream-lab/export?format=jsonl&justifications=0"
-                                                      :method :get :type "application/x-ndjson")))
-                    (fiveam:is (string= trimmed
-                                        (wire-request "/api/clusters/stream-lab/export?format=jsonl&justifications=no"
-                                                      :method :get :type "application/x-ndjson"))))
-                  ;; Missing cluster must return 404 JSON error before streaming headers.
-                  (let ((missing (wire-request "/api/clusters/does-not-exist/export?format=jsonl"
-                                               :method :get :status 404)))
-                    (fiveam:is (equal "cluster-not-found" (wire-path missing "error" "condition"))))
-                  ;; Unbounded ask streams records cleanly with UTF-8 intact.
-                  (let ((asked (wire-request "/api/tools/ask?mode=general"
-                                             :body (j "{'cluster':'stream-lab','pattern':{}}"))))
-                    (fiveam:is (= 1 (gethash "total" asked)))
-                    (fiveam:is (equal "café ◆" (wire-path asked "facts" 0 "object" "literal")))))
-             (gw:stop-server server)))
-      (backend-close backend))))
+  (with-test-server ()
+    (wire-request "/api/tools/create_cluster?mode=general"
+                  :body (j "{'id':'stream-lab','description':'Términal ◆ streaming','layer_kind':'general'}")
+                  :headers '(("X-Cartulary-Agent" . "tester")))
+    (wire-request "/api/tools/tell?mode=general"
+                  :body (j "{'cluster':'stream-lab','source_ref':'doc:1',
+                             'entities':[{'slug':'term','canonical_name':'Términal ◆'}],
+                             'facts':[{'subject':'term','predicate':'note','object':{'literal':'café ◆'}}]}")
+                  :headers '(("X-Cartulary-Agent" . "tester")))
+    (let* ((full (wire-request "/api/clusters/stream-lab/export?format=jsonl"
+                               :method :get :type "application/x-ndjson"))
+           (trimmed (wire-request "/api/clusters/stream-lab/export?format=jsonl&justifications=false"
+                                  :method :get :type "application/x-ndjson"))
+           (full-snap (jsonl->snapshot full))
+           (trimmed-snap (jsonl->snapshot trimmed)))
+      (fiveam:is (= 1 (length (snapshot-justifications full-snap))))
+      (fiveam:is (null (snapshot-justifications trimmed-snap)))
+      (fiveam:is (= 1 (length (snapshot-facts trimmed-snap))))
+      (fiveam:is (string= "Términal ◆" (entity-canonical-name (first (snapshot-entities trimmed-snap)))))
+      (fiveam:is (string= "café ◆" (object-literal-value (fact-object (first (snapshot-facts trimmed-snap))))))
+      (fiveam:is (string= trimmed
+                          (wire-request "/api/clusters/stream-lab/export?format=jsonl&justifications=0"
+                                        :method :get :type "application/x-ndjson")))
+      (fiveam:is (string= trimmed
+                          (wire-request "/api/clusters/stream-lab/export?format=jsonl&justifications=no"
+                                        :method :get :type "application/x-ndjson"))))
+    ;; Missing cluster must return 404 JSON error before streaming headers.
+    (let ((missing (wire-request "/api/clusters/does-not-exist/export?format=jsonl"
+                                 :method :get :status 404)))
+      (fiveam:is (equal "cluster-not-found" (wire-path missing "error" "condition"))))
+    ;; Unbounded ask streams records cleanly with UTF-8 intact.
+    (let ((asked (wire-request "/api/tools/ask?mode=general"
+                               :body (j "{'cluster':'stream-lab','pattern':{}}"))))
+      (fiveam:is (= 1 (gethash "total" asked)))
+      (fiveam:is (equal "café ◆" (wire-path asked "facts" 0 "object" "literal"))))))
 
 (defun run-inverse-ask-session (transport)
   (let ((transcript nil))
@@ -778,14 +749,8 @@
 
 (fiveam:test bidirectional-inverse-inference-over-rest-and-mcp
   (flet ((run-for (transport)
-           (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
-                  (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
-             (unwind-protect
-                  (let* ((server (gw:start-server :port 0 :backend backend :context kb))
-                         (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
-                    (unwind-protect (call-with-e2e-clock-and-ids server (lambda () (run-inverse-ask-session transport)))
-                      (gw:stop-server server)))
-               (backend-close backend)))))
+           (with-test-server (:server-var server)
+             (call-with-e2e-clock-and-ids server (lambda () (run-inverse-ask-session transport))))))
     (let ((rest (run-for :rest))
           (mcp (run-for :mcp)))
       (fiveam:is (= (length rest) (length mcp)))
@@ -896,14 +861,8 @@
 
 (fiveam:test wave-a-e2e-over-rest-and-mcp
   (flet ((run-for (transport)
-           (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
-                  (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
-             (unwind-protect
-                  (let* ((server (gw:start-server :port 0 :backend backend :context kb))
-                         (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
-                    (unwind-protect (call-with-e2e-clock-and-ids server (lambda () (run-wave-a-session transport)))
-                      (gw:stop-server server)))
-               (backend-close backend)))))
+           (with-test-server (:server-var server)
+             (call-with-e2e-clock-and-ids server (lambda () (run-wave-a-session transport))))))
     (let ((rest (run-for :rest))
           (mcp (run-for :mcp)))
       (fiveam:is (= (length rest) (length mcp)))
@@ -913,11 +872,9 @@
 ;;; Pillar A4 E2E: shared export params, Statice 466, Joshua 237.3, since_revision, and import_cluster
 
 (defun run-pillar-a4-e2e (backend kb)
-  (let* ((server (gw:start-server :port 0 :backend backend :context kb))
-         (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server)))
-         (em (string (code-char #x2014))))
-    (unwind-protect
-         (flet ((tool (name args &key (actor "exporter") (status 200))
+  (with-test-server (:backend backend :kb kb)
+    (let ((em (string (code-char #x2014))))
+      (flet ((tool (name args &key (actor "exporter") (status 200))
                   (wire-request (format nil "/api/tools/~A?mode=general" name)
                                 :body args :status status
                                 :headers (when actor (list (cons "X-Cartulary-Agent" actor))))))
@@ -1071,14 +1028,11 @@
                         (mcp-res (gethash "result" mcp-reply)))
                    (fiveam:is (eq nil (gethash "isError" mcp-res :missing)))
                    (fiveam:is (equal "nh-mcp-restored"
-                                     (wire-path mcp-res "structuredContent" "cluster" "id"))))))))
-      (gw:stop-server server))))
+                                     (wire-path mcp-res "structuredContent" "cluster" "id")))))))))))
 
 (fiveam:test pillar-a4-exporters-and-import-e2e-memory
-  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
-         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
-    (unwind-protect (run-pillar-a4-e2e backend kb)
-      (backend-close backend))))
+  (with-memory-kb (kb :backend-var backend)
+    (run-pillar-a4-e2e backend kb)))
 
 (fiveam:test pillar-a4-exporters-and-import-e2e-postgres
   (if (equal (uiop:getenv "BACKEND") "postgres")
@@ -1096,10 +1050,8 @@
 ;;; Wave B E2E (memory + postgres): multi-triple query, declarative rules, Joshua defrule export, LTMS nogoods
 
 (defun run-wave-b-e2e (backend kb)
-  (let* ((server (gw:start-server :port 0 :backend backend :context kb))
-         (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
-    (unwind-protect
-         (flet ((tool (name args &key (actor "agent") (status 200))
+  (with-test-server (:backend backend :kb kb)
+    (flet ((tool (name args &key (actor "agent") (status 200))
                   (e2e-tool :rest name args :actor actor :status status)))
            (tool "create_cluster" (j "{'id':'nh-b','description':'NetHack Wave B E2E','layer_kind':'general'}"))
            (tool "define_type"
@@ -1165,14 +1117,11 @@
                     (gaps (tool "get_gaps" (j "{'cluster':'nh-b','kinds':['single-valued-contradiction']}")))
                     (exp (tool "explain" (json-object "cluster" "nh-b" "fact_id" conf-fid))))
                (fiveam:is (= 2 (length (wire-path gaps "findings" 0 "detail" "culprit_fact_ids"))))
-               (fiveam:is (= 1 (length (gethash "nogoods" exp)))))))
-      (gw:stop-server server))))
+               (fiveam:is (= 1 (length (gethash "nogoods" exp)))))))))
 
 (fiveam:test wave-b-query-rules-and-ltms-e2e-memory
-  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
-         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
-    (unwind-protect (run-wave-b-e2e backend kb)
-      (backend-close backend))))
+  (with-memory-kb (kb :backend-var backend)
+    (run-wave-b-e2e backend kb)))
 
 (fiveam:test wave-b-query-rules-and-ltms-e2e-postgres
   (if (equal (uiop:getenv "BACKEND") "postgres")
@@ -1191,10 +1140,8 @@
 ;;; Statice dump & Joshua derivation round-trip, /api/clusters/:id/version, and live SSE /api/events/stream!
 
 (defun run-wave-c-e2e (backend kb)
-  (let* ((server (gw:start-server :port 0 :backend backend :context kb))
-         (*wire-url* (format nil "http://127.0.0.1:~D" (gw:server-port server))))
-    (unwind-protect
-         (flet ((tool (name args &key (actor "agent") (status 200))
+  (with-test-server (:backend backend :kb kb)
+    (flet ((tool (name args &key (actor "agent") (status 200))
                   (e2e-tool :rest name args :actor actor :status status)))
            (tool "create_cluster" (j "{'id':'wc-e2e','description':'Wave C E2E','layer_kind':'general'}"))
            ;; 1. Multiple parent_types + write-time cycle rejection + update_type preview vs apply
@@ -1303,14 +1250,11 @@
                  (fiveam:is (eq t (gethash "tombstoned" del)))
                  (fiveam:is (>= (length (gethash "retracted_facts" del)) 2)))
                (fiveam:is (= 0 (gethash "total" (tool "list_all" (j "{'cluster':'wc-e2e','type':'child'}")))))
-               (fiveam:is (= 1 (gethash "total" (tool "list_all" (j "{'cluster':'wc-e2e','type':'child','include_tombstoned':true}"))))))))
-      (gw:stop-server server))))
+               (fiveam:is (= 1 (gethash "total" (tool "list_all" (j "{'cluster':'wc-e2e','type':'child','include_tombstoned':true}"))))))))))
 
 (fiveam:test wave-c-e2e-memory
-  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
-         (kb (engine:make-kb :backend backend :resolver (cartulary.lexical:make-lexical-resolver))))
-    (unwind-protect (run-wave-c-e2e backend kb)
-      (backend-close backend))))
+  (with-memory-kb (kb :backend-var backend)
+    (run-wave-c-e2e backend kb)))
 
 (fiveam:test wave-c-e2e-postgres
   (if (equal (uiop:getenv "BACKEND") "postgres")
@@ -1350,27 +1294,23 @@
 
 (fiveam:test phase1b-gateway-handler-uniqueness-and-stop-server
   ;; 1. No duplicate handler clobbering between register-baseline-handlers and register-catalog-handlers
-  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
-         (kb (engine:make-kb :backend backend))
-         (reg (gw:make-handler-registry)))
-    (unwind-protect
-         (progn
-           (gw:register-baseline-handlers reg kb)
-           (let ((seed-before (gw:lookup-handler "seed_source_anchors" :catalog reg))
-                 (scope-before (gw:lookup-handler "mark_anchor_out_of_scope" :catalog reg)))
-             (fiveam:is (functionp seed-before))
-             (fiveam:is (functionp scope-before))
-             (gw:register-catalog-handlers reg kb)
-             (fiveam:is (eq seed-before (gw:lookup-handler "seed_source_anchors" :catalog reg))
-                        "register-catalog-handlers must not clobber seed_source_anchors")
-             (fiveam:is (eq scope-before (gw:lookup-handler "mark_anchor_out_of_scope" :catalog reg))
-                        "register-catalog-handlers must not clobber mark_anchor_out_of_scope")
-             (fiveam:is (functionp (gw:lookup-handler "catalog_entity" :catalog reg))))
-           ;; 2. stop-server with :soft t unregisters change listener and sets server-stopping-p
-           (let ((server (gw:start-server :port 0 :backend backend :context kb)))
-             (fiveam:is (not (null (gw::server-event-listener server))))
-             (fiveam:is (null (gw::server-stopping-p server)))
-             (gw:stop-server server :soft t)
-             (fiveam:is (null (gw::server-event-listener server)))
-             (fiveam:is (eq t (gw::server-stopping-p server)))))
-      (backend-close backend))))
+  (with-memory-kb (kb :backend-var backend :resolver nil)
+    (let ((reg (gw:make-handler-registry)))
+      (gw:register-baseline-handlers reg kb)
+      (let ((seed-before (gw:lookup-handler "seed_source_anchors" :catalog reg))
+            (scope-before (gw:lookup-handler "mark_anchor_out_of_scope" :catalog reg)))
+        (fiveam:is (functionp seed-before))
+        (fiveam:is (functionp scope-before))
+        (gw:register-catalog-handlers reg kb)
+        (fiveam:is (eq seed-before (gw:lookup-handler "seed_source_anchors" :catalog reg))
+                   "register-catalog-handlers must not clobber seed_source_anchors")
+        (fiveam:is (eq scope-before (gw:lookup-handler "mark_anchor_out_of_scope" :catalog reg))
+                   "register-catalog-handlers must not clobber mark_anchor_out_of_scope")
+        (fiveam:is (functionp (gw:lookup-handler "catalog_entity" :catalog reg))))
+      ;; 2. stop-server with :soft t unregisters change listener and sets server-stopping-p
+      (let ((server (gw:start-server :port 0 :backend backend :context kb)))
+        (fiveam:is (not (null (gw::server-event-listener server))))
+        (fiveam:is (null (gw::server-stopping-p server)))
+        (gw:stop-server server :soft t)
+        (fiveam:is (null (gw::server-event-listener server)))
+        (fiveam:is (eq t (gw::server-stopping-p server)))))))

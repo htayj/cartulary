@@ -8,8 +8,8 @@
 
 (enable-joshua-syntax)
 
-(fiveam:def-suite cartulary.tests::joshua-compat :in cartulary.tests::cartulary)
-(fiveam:in-suite cartulary.tests::joshua-compat)
+(fiveam:def-suite cartulary.tests:joshua-compat :in cartulary.tests:cartulary)
+(fiveam:in-suite cartulary.tests:joshua-compat)
 
 (defun make-fresh-joshua-kb ()
   (let ((backend (mem:make-memory-backend)))

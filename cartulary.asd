@@ -173,7 +173,8 @@
   :in-order-to ((test-op (load-op "cartulary/tests")))
   :pathname "tests/"
   :serial t
-  :components ((:file "contract")
+  :components ((:file "helpers")
+               (:file "contract")
                (:file "backend-conformance")
                (:file "resolver-conformance")
                (:file "jtms")
