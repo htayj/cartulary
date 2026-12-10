@@ -40,6 +40,9 @@
                                "type" (gethash "meta_kind" (finding-detail finding))
                                "predicates" (gethash "facets" (finding-detail finding)))))
 
+(defmethod prepare-write-changeset ((cluster source-catalog-cluster) changeset wm)
+  (add-pillar-definitions changeset (cluster-id cluster) wm))
+
 (defmethod tell ((kb knowledge-base) (cluster source-catalog-cluster) assertions
                  &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version)
   (declare (ignore on-conflict expected-version))
@@ -48,11 +51,12 @@
          (cluster-id (wm-cluster-id wm))
          (assertions (parse-assertions assertions cluster-id))
          (specs (parse-entity-specs entities))
-         (anchor-keys (as-list source-anchor-keys))
+         (anchor-keys (remove-duplicates (as-list source-anchor-keys) :test #'equal))
          (anchor-ids (anchor-ids-for-keys wm anchor-keys))
          (now (now-timestamp))
          (changeset (make-changeset :cluster-id cluster-id :expected-version (state-version state)
                                     :agent-id agent-id)))
+    (prepare-write-changeset cluster changeset wm)
     (multiple-value-bind (created defined) (plan-entities changeset state specs assertions agent-id now)
       (type-signature-stubs changeset wm assertions)
       (let* ((duplicates (possible-duplicates kb cluster-id
@@ -72,7 +76,8 @@
                                               (let ((entity (gethash subject (wm-entities wm))))
                                                 (and entity (not (entity-stub-p entity)))))))
                                       assertions))
-        (changeset-insert changeset (tell-event cluster-id agent-id now fact-ids created source-ref))
+        (changeset-insert changeset (tell-event cluster-id agent-id now fact-ids created source-ref
+                                                (1+ (state-version state))))
         (let* ((new-state (commit-to-state kb state changeset))
                (envelope (anti-neglect-envelope (state-findings new-state)
                                                 :subjects subjects :possible-duplicates duplicates)))

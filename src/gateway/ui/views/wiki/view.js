@@ -292,11 +292,14 @@ Cart.registerView({
     renderBook();
     live.instance = {jump: jump, toggleBookmark: toggleBookmark, showEntry: showEntry,
       isBookmarked: function (q) { return b.current.indexOf(q) >= 0; }};
-    if (ctx.focus) setTimeout(function () { focus(ctx.focus.obj, ctx.focus.type); }, 0);
+    var focusTimer = ctx.focus ? setTimeout(function () { focusTimer = null; focus(ctx.focus.obj, ctx.focus.type); }, 0) : null;
     return {
       focus: focus,
       refresh: function (nm) { m = nm; ctx.model = nm; renderCandidates(); renderBookmarks(); renderBook(); },
-      unmount: function () { live.instance = null; }
+      unmount: function () {
+        if (focusTimer !== null) { clearTimeout(focusTimer); focusTimer = null; }
+        live.instance = null;
+      }
     };
   }
 });

@@ -382,3 +382,42 @@
       (declare (ignore nogoods))
       (fiveam:is (= 1 (length contradictions)))
       (fiveam:is (eq :contradictory (cartulary.ltms:node-truth ltms "x"))))))
+
+(fiveam:test non-monotonic-defeasible-defeat-survives-reload-and-node-label-api
+  ;; 1. Exported jtms:node-label takes (jtms id) and returns :in / :out / :unknown / nil
+  (let* ((f-bird (jfact 1 :source-ref "guide"))
+         (f-peng (jfact 2 :source-ref "zoo"))
+         (f-fly  (jfact 3))
+         (f-odd  (jfact 4))
+         (j-bird (make-instance 'justification :id (fid 9301) :fact-id (fid 1) :support :source))
+         (j-peng (make-instance 'justification :id (fid 9302) :fact-id (fid 2) :support :source))
+         (j-fly  (make-instance 'justification :id (fid 9303) :fact-id (fid 3) :support :rule
+                                               :rule-name "default-fly"
+                                               :antecedents (list (fid 1))
+                                               :out-antecedents (list (fid 2))))
+         (j-odd  (make-instance 'justification :id (fid 9304) :fact-id (fid 4) :support :rule
+                                               :rule-name "odd-self"
+                                               :out-antecedents (list (fid 4))))
+         (tms (jbuild (list f-bird f-peng f-fly f-odd) (list j-bird j-peng j-fly j-odd))))
+    (fiveam:is (eq :in (cartulary.jtms:node-label tms (fid 1))))
+    (fiveam:is (eq :in (cartulary.jtms:node-label tms (fid 2))))
+    (fiveam:is (eq :out (cartulary.jtms:node-label tms (fid 3))))
+    (fiveam:is (eq :unknown (cartulary.jtms:node-label tms (fid 4))))
+    (fiveam:is (null (cartulary.jtms:node-label tms (fid 999))))
+    ;; 2. Defeasibly-defeated fact and :unknown cycle fact project to :blocked (NOT :retracted with cause nil)
+    (fiveam:is (equal '(:blocked nil) (projection tms 3)))
+    (fiveam:is (equal '(:blocked nil) (projection tms 4)))
+    ;; 3. Persist projected statuses into a reloaded snapshot: NEITHER node is permanently retracted!
+    (let* ((reloaded (jbuild (list (jfact 1 :status :active)
+                                   (jfact 2 :status :active)
+                                   (jfact 3 :status :blocked)
+                                   (jfact 4 :status :blocked))
+                             (list j-bird j-peng j-fly j-odd))))
+      (fiveam:is (not (in-p reloaded 3)))
+      (fiveam:is (not (cartulary.jtms:node-permanently-retracted-p reloaded (fid 3))))
+      (fiveam:is (not (cartulary.jtms:node-permanently-retracted-p reloaded (fid 4))))
+      ;; Retracting the defeating out-antecedent AFTER reload restores f-fly to IN!
+      (cartulary.jtms:retract-node reloaded (fid 2))
+      (fiveam:is (in-p reloaded 3))
+      (fiveam:is (eq :in (cartulary.jtms:node-label reloaded (fid 3))))
+      (fiveam:is (equal '(:active nil) (projection reloaded 3))))))

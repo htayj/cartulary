@@ -105,11 +105,12 @@
 ;;; Procedural forward rule priority-queue drain (Joshua 237.3 forward scheduling!)
 
 (defun activation-still-supported-p (env fact-ids)
-  (let ((wm (engine:state-wm (engine:ensure-cluster-state (jenv-kb env) (jenv-cluster-id env)))))
-    (every (lambda (fid)
-             (let ((f (engine::wm-fact wm fid)))
-               (and f (engine::live-fact-p f))))
-           fact-ids)))
+  (engine:with-read-state (state (jenv-kb env) (jenv-cluster-id env))
+    (let ((wm (engine:state-wm state)))
+      (every (lambda (fid)
+               (let ((f (engine::wm-fact wm fid)))
+                 (and f (engine::live-fact-p f))))
+             fact-ids))))
 
 (defun collect-proof-fact-ids (proof)
   (let ((fids '()))
@@ -139,8 +140,8 @@ drain in descending importance order, and verify support is still live before fi
                 (let ((goal (predication-maker (proc-forward-rule-body-stmt rule))))
                   (%ask goal
                         (lambda (deriv)
-                          (let* ((bindings (ask-bindings deriv))
-                                 (support-fids (collect-proof-fact-ids (ask-proof deriv)))
+                          (let* ((bindings (sort (copy-list (ask-bindings deriv)) #'string< :key #'car))
+                                 (support-fids (sort (copy-list (collect-proof-fact-ids (ask-proof deriv))) #'string<))
                                  (fkey (list bindings support-fids)))
                             (unless (gethash fkey (proc-forward-rule-fired-keys rule))
                               (let ((imp (funcall (proc-forward-rule-importance-fn rule))))

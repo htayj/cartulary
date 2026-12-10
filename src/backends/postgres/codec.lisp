@@ -174,7 +174,8 @@
           unless populated collect class)))
 
 (defun read-cluster-rows (class cluster-id)
-  (query-records class (format nil "WHERE ~A = $1" (owner-column class)) cluster-id))
+  (sort (query-records class (format nil "WHERE ~A = $1" (owner-column class)) cluster-id)
+        #'string< :key #'record-sort-key))
 
 (defun insert-records (records cluster-id)
   (let ((groups (make-hash-table)))

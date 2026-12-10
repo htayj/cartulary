@@ -927,3 +927,68 @@ object names an entity of CLUSTER-ID, (:lit value) is a literal, and a keyword i
                                                        (gethash "to_operator" row)))
                              (getf diff :operator-changed)))
                  "only the borrow's carried invariant reads inherited; an explicit drop list is not inheritance"))))
+
+(fiveam:test phase1b-synthesis-ephemeral-jtms-and-fork-preservation
+  ;; 1. Ephemeral forward-derived facts in synthesis (apply-derivation supersede) and app-design (sync-design-gate-premises)
+  ;;    do NOT crash status-updates commit, AND fork-revision-records preserves rules & remaps out_antecedents!
+  (let ((kb (mux-kb)))
+    (let* ((d1 (derive kb :borrow (list (sq "gnu-emacs" "buffer"))
+                       :targets (list (list :slug "buf" :meta-kind :concept :canonical-name "Buf" :summary "Buffer"))))
+           (d1-id (getf d1 :derivation-id)))
+      ;; Add a declarative :forward rule on synthesis cluster deriving an ephemeral fact from derived-from
+      (define-rule kb *sc* "fw-synth-tag"
+                   :direction :forward :importance 5
+                   :body (j "{'subject':'?t','predicate':'derived-from','object':'?s'}")
+                   :head (j "{'subject':'?t','predicate':'has-lineage','object':{'literal':true}}")
+                   :agent-id "author")
+      ;; Supersede d1 -> JTMS cascades the ephemeral forward-derived fact; must filter wm-persisted-fact-p cleanly!
+      (let ((d2 (derive kb :adapt (list (sq "gnu-emacs" "buffer"))
+                        :targets (list (list :slug "buf" :meta-kind :concept :canonical-name "Buf" :summary "Adapted buffer"))
+                        :dropped-invariants (list (sq "gnu-emacs" "inv-shared-buffer"))
+                        :supersedes d1-id)))
+        (fiveam:is (not (null (getf d2 :derivation-id)))))
+      ;; Add a persisted justification with out_antecedents referencing a live fact in *sc*
+      (let* ((snap1 (load-cluster-snapshot (engine:kb-backend kb) *sc*))
+             (live-facts (remove-if-not #'fact-live-p (snapshot-facts snap1)))
+             (target-f (first live-facts))
+             (other-f (second live-facts))
+             (out-jid (make-uuid-v7))
+             (out-j (make-instance 'justification
+                                   :id out-jid :fact-id (fact-id target-f)
+                                   :support :rule :rule-name "default-check"
+                                   :antecedents (list (fact-id target-f))
+                                   :out-antecedents (list (fact-id other-f))))
+             (cs (make-changeset :cluster-id *sc* :expected-version (snapshot-version snap1) :agent-id "tester")))
+        (changeset-insert cs out-j)
+        (commit-changeset (engine:kb-backend kb) cs)
+        (engine:refresh-cluster-state kb *sc*)
+        ;; Reweight -> fork into *rev2*!
+        (engine:reweight-synthesis-profile kb *sc* :profile-name "reweight-check"
+                                                   :source-weights '(("source/gnu-emacs" . 0.9) ("source/clim-2" . 0.1))
+                                                   :agent-id "architect")
+        (let* ((snap2 (load-cluster-snapshot (engine:kb-backend kb) *rev2*))
+               (forked-rule (find "fw-synth-tag" (snapshot-rules snap2) :key #'rule-name :test #'string=))
+               (forked-out-j (find "default-check" (snapshot-justifications snap2)
+                                   :key #'justification-rule-name :test #'equal))
+               (rev2-fids (mapcar #'fact-id (snapshot-facts snap2))))
+          (fiveam:is (not (null forked-rule)) "reweight-synthesis-profile must preserve snapshot-rules")
+          (fiveam:is (string= *rev2* (rule-cluster-id forked-rule)))
+          (fiveam:is (not (null forked-out-j)))
+          (fiveam:is (= 1 (length (justification-out-antecedents forked-out-j))))
+          (fiveam:is (member (first (justification-out-antecedents forked-out-j)) rev2-fids :test #'string=)
+                     "fork-revision-records must remap out_antecedents to the forked fact IDs")
+          (fiveam:is (string/= (fact-id other-f) (first (justification-out-antecedents forked-out-j))))))
+      ;; Also test app-design cluster with forward rule during sync-design-gate-premises!
+      (engine:create-cluster kb :id "design/ephemeral-test" :layer-kind :app-design
+                                :imports (list *sc*) :allow-draft-imports t :agent-id "designer")
+      (define-rule kb "design/ephemeral-test" "fw-design-tag"
+                   :direction :forward :importance 5
+                   :body (j "{'subject':'?c','predicate':'realizes','object':'?t'}")
+                   :head (j "{'subject':'?c','predicate':'traced-comp','object':{'literal':true}}")
+                   :agent-id "designer")
+      (tell kb "design/ephemeral-test"
+            (list (list :subject "comp-a" :predicate "realizes" :object (list :entity (make-qid *sc* "buf"))))
+            :entities (list (list :slug "comp-a" :canonical-name "Comp A" :meta-kind :component))
+            :source-ref "design:1" :agent-id "designer")
+      ;; Trigger sync-design-gate-premises (flips gate premise -> ephemeral fw-design-tag fact changes status too!)
+      (fiveam:is (listp (engine:sync-design-gate-premises kb *sc*))))))

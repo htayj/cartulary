@@ -248,7 +248,7 @@
         (t (list :literal-const raw))))
 
 (alexandria:define-constant +filter-ops+
-    '("=" "!=" "<" "<=" ">" ">=" "contains" "contains-exact" "prefix" "prefix-exact"
+    '("=" "!=" "<" "<=" ">" ">=" "string-equal" "contains" "contains-exact" "prefix" "prefix-exact"
       "present" "absent" "missing")
   :test #'equal)
 
@@ -535,6 +535,9 @@
      (cond ((and (realp actual) (realp target)) (>= actual target))
            ((and (stringp actual) (stringp target)) (not (null (string>= actual target))))
            (t nil)))
+    ((string= op "string-equal")
+     (and (stringp actual) (stringp target)
+          (not (null (string-equal actual target)))))
     ((string= op "contains")
      (and (stringp actual) (stringp target)
           (not (null (search target actual :test #'char-equal)))))

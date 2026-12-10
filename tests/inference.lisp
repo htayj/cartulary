@@ -1577,3 +1577,78 @@
         (fiveam:is (= 2 (gethash "facts" (getf imp2 :imported-counts))))
         (fiveam:is (= 1 (getf (ask kb "wc-rt-restored" (list :subject "red-dsm" :predicate "ac")) :total)))
         (fiveam:is (= 1 (getf (ask kb "wc-rt-restored" (list :subject "fire-res" :predicate "blocks")) :total)))))))
+
+(fiveam:test phase1b-source-catalog-cas-and-atomic-mutate-deletes
+  ;; 1. source-catalog-cluster missing pillar defs folds them into tell/mutate WITHOUT bumping version in :before!
+  (let ((kb (ikb)))
+    (let* ((cid "cat-cas")
+           (backend (engine:kb-backend kb))
+           (cluster (make-cluster-instance :layer-kind :source-catalog :id cid :version 1
+                                           :created-at "2026-12-09T20:00:00.000Z"))
+           (anchor (make-instance 'source-anchor :id "01a24a3d-4a32-7000-8000-00000000f001"
+                                                 :cluster-id cid :anchor-key "sec:intro"
+                                                 :kind :manual-section :locator "manual:1"))
+           (snap (make-cluster-snapshot :cluster cluster :anchors (list anchor))))
+      ;; Replace directly in backend WITHOUT pillar definitions (version = 1)
+      (replace-cluster-snapshot backend cid snap :if-exists :error)
+      ;; Tell with expected-version 1 MUST succeed in ONE commit (version 1 -> 2), folding pillars in!
+      (let ((res (tell kb cid
+                       (list (list :subject "widget" :predicate "identity-basis" :object (list :literal "id")))
+                       :entities (list (list :slug "widget" :canonical-name "Widget" :type "concept"))
+                       :source-ref "manual:1"
+                       :source-anchor-keys '("sec:intro")
+                       :expected-version 1
+                       :agent-id "cataloguer")))
+        (fiveam:is (= 2 (getf res :cluster-version)))
+        (let ((snap2 (load-cluster-snapshot backend cid)))
+          (fiveam:is (plusp (length (snapshot-schema-cards snap2))))
+          (fiveam:is (eq :concept (entity-meta-kind
+                                   (find (make-qid cid "widget") (snapshot-entities snap2)
+                                         :key #'entity-qid :test #'string=))))))
+      ;; Also verify mutate on a pillar-less source-catalog-cluster with expected-version 1!
+      (let* ((cid2 "cat-cas-mut")
+             (c2 (make-cluster-instance :layer-kind :source-catalog :id cid2 :version 1
+                                        :created-at "2026-12-09T20:00:00.000Z"))
+             (a2 (make-instance 'source-anchor :id "01a24a3d-4a32-7000-8000-00000000f002"
+                                               :cluster-id cid2 :anchor-key "sec:mut"
+                                               :kind :manual-section :locator "manual:2")))
+        (replace-cluster-snapshot backend cid2 (make-cluster-snapshot :cluster c2 :anchors (list a2))
+                                  :if-exists :error)
+        (let ((mres (mutate kb cid2
+                            :expected-version 1
+                            :source-ref "manual:2"
+                            :source-anchor-keys '("sec:mut")
+                            :entities (list (list :slug "gadget" :canonical-name "Gadget" :type "concept"))
+                            :facts (list (list :subject "gadget" :predicate "identity-basis" :object (list :literal "gid")))
+                            :agent-id "cataloguer")))
+          (fiveam:is (= 2 (getf mres :cluster-version)))))))
+  ;; 2. core:mutate with :deletes is atomic (single commit, rolls back on :reject reference conflict)
+  (let ((kb (ikb)))
+    (engine:create-cluster kb :id "mut-del" :layer-kind :general :agent-id "a")
+    (let* ((t1 (tell kb "mut-del"
+                     (list (list :subject "owner" :predicate "holds" :object (list :entity "item")))
+                     :source-ref "s1" :agent-id "a"))
+           (v1 (getf t1 :cluster-version)))
+      ;; Mutate attempting both a new fact AND a :reject delete of referenced item fails atomically
+      (fiveam:is (eq :referenced
+                     (handler-case
+                         (mutate kb "mut-del"
+                                 :expected-version v1
+                                 :source-ref "s2"
+                                 :facts (list (list :subject "owner" :predicate "note" :object (list :literal "should-rollback")))
+                                 :deletes (list (list :qid "item" :on-references :reject))
+                                 :agent-id "a")
+                       (entity-referenced () :referenced))))
+      ;; Version and facts are unchanged!
+      (fiveam:is (= v1 (cluster-version (engine:find-cluster kb "mut-del"))))
+      (fiveam:is (zerop (getf (ask kb "mut-del" (list :subject "owner" :predicate "note")) :total)))
+      ;; Atomic mutate with :retract delete commits BOTH new fact and tombstone in ONE version bump!
+      (let ((m2 (mutate kb "mut-del"
+                        :expected-version v1
+                        :source-ref "s2"
+                        :facts (list (list :subject "owner" :predicate "note" :object (list :literal "committed")))
+                        :deletes (list (list :qid "item" :on-references :retract))
+                        :agent-id "a")))
+        (fiveam:is (= (1+ v1) (getf m2 :cluster-version)))
+        (fiveam:is (= 1 (getf (ask kb "mut-del" (list :subject "owner" :predicate "note")) :total)))
+        (fiveam:is (zerop (getf (ask kb "mut-del" (list :subject "owner" :predicate "holds")) :total)))))))

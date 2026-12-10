@@ -163,7 +163,7 @@ When T or :ALWAYS, signals RESTARTABLE-TRANSACTION-ABORT on every attempt.")
         (t nil)))
 
 (defun commit-tx (tx)
-  "Commit outermost TX atomically into Cartulary via MUTATE with EXPECTED-VERSION CAS."
+  "Commit outermost TX atomically into Cartulary via a single MUTATE with EXPECTED-VERSION CAS."
   (maybe-inject-restart-abort)
   (let* ((frame (tx-top-frame tx))
          (db (tx-database tx))
@@ -172,123 +172,109 @@ When T or :ALWAYS, signals RESTARTABLE-TRANSACTION-ABORT on every attempt.")
          (base-version (tx-base-version tx)))
     (unless (tx-frame-dirty-p frame)
       (return-from commit-tx nil))
-    (let* ((state (engine:ensure-cluster-state kb cid))
-           (wm (engine:state-wm state))
-           (entity-specs '())
-           (untells '())
-           (facts '())
-           (touched-sets (make-hash-table :test 'equal))
-           (deletes '())
-           (installed-handles '()))
-      ;; 1. Collect newly created entities (excluding any also deleted in the same tx)
-      (maphash (lambda (qid info)
-                 (unless (nth-value 1 (gethash qid (tx-frame-deleted-entities frame)))
-                   (push (list :slug (getf info :slug)
-                               :type (getf info :type)
-                               :canonical-name (getf info :canonical-name)
-                               :force-new t)
-                         entity-specs)
-                   (push (cons qid (getf info :handle)) installed-handles)))
-               (tx-frame-created-entities frame))
-      ;; 2. Collect scalar writes
-      (maphash (lambda (key write)
-                 (destructuring-bind (qid . pred-slug) key
-                   (unless (nth-value 1 (gethash qid (tx-frame-deleted-entities frame)))
-                     (let ((existing (engine::wm-facts-about wm qid pred-slug)))
-                       (if (eq (first write) :null)
+    (let ((entity-specs '())
+          (untells '())
+          (facts '())
+          (touched-sets (make-hash-table :test 'equal))
+          (deletes '())
+          (installed-handles '()))
+      (engine:with-read-state (state kb cid)
+        (let ((wm (engine:state-wm state)))
+          ;; 1. Collect newly created entities (excluding any also deleted in the same tx)
+          (maphash (lambda (qid info)
+                     (unless (nth-value 1 (gethash qid (tx-frame-deleted-entities frame)))
+                       (push (list :slug (getf info :slug)
+                                   :type (getf info :type)
+                                   :canonical-name (getf info :canonical-name)
+                                   :force-new t)
+                             entity-specs)
+                       (push (cons qid (getf info :handle)) installed-handles)))
+                   (tx-frame-created-entities frame))
+          ;; 2. Collect scalar writes
+          (maphash (lambda (key write)
+                     (destructuring-bind (qid . pred-slug) key
+                       (unless (nth-value 1 (gethash qid (tx-frame-deleted-entities frame)))
+                         (let ((existing (engine::wm-facts-about wm qid pred-slug)))
+                           (if (eq (first write) :null)
+                               (dolist (f existing)
+                                 (push (list :fact-id (core:fact-id f)
+                                             :reason "statice set-attribute-value-to-null")
+                                       untells))
+                               (let* ((obj-ref (second write))
+                                      (okey (engine:object-ref-key obj-ref))
+                                      (already nil))
+                                 (dolist (f existing)
+                                   (if (string= (engine:object-ref-key (core:fact-object f)) okey)
+                                       (setf already t)
+                                       (push (list :fact-id (core:fact-id f)
+                                                   :reason "statice scalar attribute update")
+                                             untells)))
+                                 (unless already
+                                   (push (list :subject qid :predicate pred-slug :object obj-ref)
+                                         facts))))))))
+                   (tx-frame-scalar-writes frame))
+          ;; 3. Collect set-valued mutations
+          (dolist (tbl (list (tx-frame-set-replaces frame)
+                             (tx-frame-set-adds frame)
+                             (tx-frame-set-removes frame)))
+            (maphash (lambda (key v)
+                       (declare (ignore v))
+                       (setf (gethash key touched-sets) t))
+                     tbl))
+          (maphash (lambda (key v)
+                     (declare (ignore v))
+                     (destructuring-bind (qid . pred-slug) key
+                       (unless (nth-value 1 (gethash qid (tx-frame-deleted-entities frame)))
+                         (let ((desired (tx-effective-set-map tx wm qid pred-slug))
+                               (existing (engine::wm-facts-about wm qid pred-slug))
+                               (existing-keys (make-hash-table :test 'equal)))
                            (dolist (f existing)
-                             (push (list :fact-id (core:fact-id f)
-                                         :reason "statice set-attribute-value-to-null")
-                                   untells))
-                           (let* ((obj-ref (second write))
-                                  (okey (engine:object-ref-key obj-ref))
-                                  (already nil))
-                             (dolist (f existing)
-                               (if (string= (engine:object-ref-key (core:fact-object f)) okey)
-                                   (setf already t)
-                                   (push (list :fact-id (core:fact-id f)
-                                               :reason "statice scalar attribute update")
-                                         untells)))
-                             (unless already
-                               (push (list :subject qid :predicate pred-slug :object obj-ref)
-                                     facts))))))))
-               (tx-frame-scalar-writes frame))
-      ;; 3. Collect set-valued mutations
-      (dolist (tbl (list (tx-frame-set-replaces frame)
-                         (tx-frame-set-adds frame)
-                         (tx-frame-set-removes frame)))
-        (maphash (lambda (key v)
-                   (declare (ignore v))
-                   (setf (gethash key touched-sets) t))
-                 tbl))
-      (maphash (lambda (key v)
-                 (declare (ignore v))
-                 (destructuring-bind (qid . pred-slug) key
-                   (unless (nth-value 1 (gethash qid (tx-frame-deleted-entities frame)))
-                     (let ((desired (tx-effective-set-map tx wm qid pred-slug))
-                           (existing (engine::wm-facts-about wm qid pred-slug))
-                           (existing-keys (make-hash-table :test 'equal)))
-                       (dolist (f existing)
-                         (let ((k (engine:object-ref-key (core:fact-object f))))
-                           (setf (gethash k existing-keys) t)
-                           (unless (nth-value 1 (gethash k desired))
-                             (push (list :fact-id (core:fact-id f)
-                                         :reason "statice set member removed")
-                                   untells))))
-                       (maphash (lambda (k obj-ref)
-                                  (unless (gethash k existing-keys)
-                                    (push (list :subject qid :predicate pred-slug :object obj-ref)
-                                          facts)))
-                                desired)))))
-               touched-sets)
-      ;; 4. Collect entity deletes (for entities that actually existed in committed WM)
-      (maphash (lambda (qid policy)
-                 (when (engine::wm-entity wm qid)
-                   (push (cons qid policy) deletes)))
-               (tx-frame-deleted-entities frame))
-      ;; 5. Execute atomic Cartulary mutate with CAS expected-version
-      (let ((cur-ver base-version))
-        (when (or entity-specs untells facts)
-          (handler-case
-              (let ((res (core:mutate kb cid
-                                      :expected-version cur-ver
-                                      :agent-id "statice"
-                                      :source-ref "statice:transaction"
-                                      :untells (nreverse untells)
-                                      :entities (nreverse entity-specs)
-                                      :facts (nreverse facts)
-                                      :on-conflict :reject)))
-                (setf cur-ver (getf res :cluster-version)))
-            (core:stale-cluster-version (c)
-              (error 'restartable-transaction-abort
-                     :cause c
-                     :reason (format nil "CAS version conflict: ~A" c)))
-            (core:uniqueness-violation (c)
-              (error 'unique-violation
-                     :attribute (core:uniqueness-violation-predicate c)
-                     :existing-entity (core:uniqueness-violation-existing-subject c)
-                     :cause c
-                     :message (format nil "Unique key violation: ~A" c)))))
-        ;; 6. Execute entity deletions
-        (dolist (del (nreverse deletes))
-          (destructuring-bind (qid . policy) del
-            (handler-case
-                (let ((res (core:delete-entity kb cid qid
-                                               :expected-version cur-ver
-                                               :on-references policy
-                                               :agent-id "statice"
-                                               :reason "statice delete-entity")))
-                  (setf cur-ver (getf res :cluster-version)))
-              (core:stale-cluster-version (c)
-                (error 'restartable-transaction-abort
-                       :cause c
-                       :reason (format nil "CAS version conflict on delete: ~A" c)))
-              (core:entity-referenced (c)
-                (error 'entity-referenced-error
-                       :entity qid
-                       :cause c
-                       :message (format nil "Cannot delete ~A: referenced by :NO-NULLS attribute (~A)." qid c)))))))
-      ;; 7. Finish routine: invalidate deleted handles BEFORE installing new handles (S466 order)
+                             (let ((k (engine:object-ref-key (core:fact-object f))))
+                               (setf (gethash k existing-keys) t)
+                               (unless (nth-value 1 (gethash k desired))
+                                 (push (list :fact-id (core:fact-id f)
+                                             :reason "statice set member removed")
+                                       untells))))
+                           (maphash (lambda (k obj-ref)
+                                      (unless (gethash k existing-keys)
+                                        (push (list :subject qid :predicate pred-slug :object obj-ref)
+                                              facts)))
+                                    desired)))))
+                   touched-sets)
+          ;; 4. Collect entity deletes (for entities that actually existed in committed WM)
+          (maphash (lambda (qid policy)
+                     (when (engine::wm-entity wm qid)
+                       (push (list :qid qid :on-references policy) deletes)))
+                   (tx-frame-deleted-entities frame))))
+      ;; 5. Execute single atomic Cartulary mutate (writes + deletes) with CAS expected-version
+      (when (or entity-specs untells facts deletes)
+        (handler-case
+            (core:mutate kb cid
+                         :expected-version base-version
+                         :agent-id "statice"
+                         :source-ref "statice:transaction"
+                         :untells (nreverse untells)
+                         :entities (nreverse entity-specs)
+                         :facts (nreverse facts)
+                         :deletes (nreverse deletes)
+                         :on-conflict :reject)
+          (core:stale-cluster-version (c)
+            (error 'restartable-transaction-abort
+                   :cause c
+                   :reason (format nil "CAS version conflict: ~A" c)))
+          (core:uniqueness-violation (c)
+            (error 'unique-violation
+                   :attribute (core:uniqueness-violation-predicate c)
+                   :existing-entity (core:uniqueness-violation-existing-subject c)
+                   :cause c
+                   :message (format nil "Unique key violation: ~A" c)))
+          (core:entity-referenced (c)
+            (error 'entity-referenced-error
+                   :entity (core:entity-referenced-qid c)
+                   :cause c
+                   :message (format nil "Cannot delete ~A: referenced by :NO-NULLS attribute (~A)."
+                                    (core:entity-referenced-qid c) c)))))
+      ;; 6. Finish routine: invalidate deleted handles BEFORE installing new handles (S466 order)
       (bt:with-lock-held ((database-lock db))
         (maphash (lambda (qid policy)
                    (declare (ignore policy))
@@ -322,10 +308,11 @@ When T or :ALWAYS, signals RESTARTABLE-TRANSACTION-ABORT on every attempt.")
              (cid (database-cluster-id db))
              (limit (max 1 (or max-retries 100))))
          (loop for attempt from 1
-               do (let* ((state (engine:ensure-cluster-state kb cid))
+               do (let* ((base-ver (engine:with-read-state (state kb cid)
+                                     (engine:state-version state)))
                          (tx (make-statice-tx :id (incf *tx-id-counter*)
                                               :database db
-                                              :base-version (engine:state-version state)
+                                              :base-version base-ver
                                               :read-only-p (and read-only t)
                                               :frames (list (make-tx-frame))))
                          (*current-tx* tx))

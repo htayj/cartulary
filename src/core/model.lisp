@@ -141,7 +141,7 @@
         (:integer (integerp value))
         (:number (realp value))
         (:unit-interval (and (realp value) (<= 0 value 1)))
-        (:boolean t)
+        (:boolean (or (eq value t) (null value)))
         (:json t)
         (:object-ref (object-ref-p value)))))
 
@@ -151,7 +151,7 @@
   (cond ((list-kind-p kind)
          (and (listp value) (every (lambda (item) (scalar-kind-valid-p (second kind) item)) value)))
         ((eq kind :weights) (weights-p value))
-        ((eq kind :boolean) t)
+        ((eq kind :boolean) (or (eq value t) (null value)))
         ((null value) t)
         (t (scalar-kind-valid-p kind value))))
 
@@ -244,6 +244,10 @@
   (created-at :timestamp)
   (retracted-at :timestamp)
   (retraction-cause :uuid))
+
+(defun fact-live-p (fact)
+  "True when FACT's status is one of +LIVE-FACT-STATUSES+ (:active, :disputed, :human-verified)."
+  (and (member (fact-status fact) +live-fact-statuses+) t))
 
 (define-record justification () (:wire-name "justification" :key (id))
   (id :uuid :required t)

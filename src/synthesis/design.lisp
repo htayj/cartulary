@@ -25,7 +25,9 @@ statuses its flip implies (:blocked while the gate is not ready, :active again o
         (with-cluster-lock (kb design-id)
           (refresh-cluster-state kb design-id)
           (with-cluster-transaction (kb design-id state)
-            (let ((updates (cartulary.jtms:status-updates (state-jtms state))))
+            (let* ((wm (state-wm state))
+                   (updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id)))
+                                           (cartulary.jtms:status-updates (state-jtms state)))))
               (when updates
                 (let ((changeset (make-changeset :cluster-id design-id :expected-version (state-version state))))
                   (dolist (update updates)

@@ -111,7 +111,7 @@
            (sb-thread:wait-on-semaphore shutdown)
            0)
       (unwind-protect
-           (when server (hunchentoot:stop server :soft t))
+           (when server (stop-server server :soft t))
         (backend-close backend)))))
 
 (defun main (&optional (arguments (uiop:command-line-arguments)))

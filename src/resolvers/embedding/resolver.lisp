@@ -49,50 +49,73 @@
                  (setf (gethash qid (cluster-index-pending index)) item)))
     index))
 
-(defun load-cached-rows (index cluster-id)
-  ;; The optional third value is the text hashes, in QID order, from the same read.
-  ;; A two-value backend cannot establish freshness after a cold start.
-  (multiple-value-bind (qids matrix hashes)
-      (load-entity-vectors (cluster-index-backend index) cluster-id +cache-model+)
-    (when (and hashes (= (length hashes) (length qids))
-               (= (length matrix) (row-offset (length qids))))
-      (loop for qid across (coerce qids 'vector)
-            for hash across (coerce hashes 'vector)
-            for offset from 0 by +dimension+
-            for item = (gethash qid (cluster-index-pending index))
-            when (and item (equal hash (entry-hash item)))
-              do (replace (cluster-index-matrix index)
-                          (normalized-vector (subseq matrix offset (+ offset +dimension+)))
-                          :start1 (row-offset (gethash qid (cluster-index-positions index))))
-                 (remhash qid (cluster-index-pending index))))))
+(defun apply-cached-rows (index qids matrix hashes)
+  (when (and hashes (= (length hashes) (length qids))
+             (= (length matrix) (row-offset (length qids))))
+    (loop for qid across (coerce qids 'vector)
+          for hash across (coerce hashes 'vector)
+          for offset from 0 by +dimension+
+          for item = (gethash qid (cluster-index-pending index))
+          when (and item (equal hash (entry-hash item)))
+            do (replace (cluster-index-matrix index)
+                        (normalized-vector (subseq matrix offset (+ offset +dimension+)))
+                        :start1 (row-offset (gethash qid (cluster-index-positions index))))
+               (remhash qid (cluster-index-pending index)))))
 
-(defun fill-pending (resolver cluster-id index)
-  "Return true when the index is complete. Publish each batch only after storage succeeds."
-  (let ((remaining (alexandria:hash-table-values (cluster-index-pending index))))
-    (loop while remaining
-          for batch = (loop repeat 64 while remaining collect (pop remaining))
-          do (multiple-value-bind (vectors degraded) (request-vectors resolver (mapcar #'entry-text batch))
-               (when degraded (return-from fill-pending nil))
-               (let ((rows (map 'list (lambda (entry vector)
-                                        (list (entry-qid entry) (entry-hash entry) (normalized-vector vector)))
-                                batch vectors)))
-                 (store-entity-vectors (cluster-index-backend index) cluster-id +cache-model+ rows)
-                 (loop for (qid nil vector) in rows
-                       do (replace (cluster-index-matrix index) vector
-                                   :start1 (row-offset (gethash qid (cluster-index-positions index))))
-                          (remhash qid (cluster-index-pending index))))))
-    t))
+(defun fill-pending (resolver cluster-id)
+  "Fill pending embeddings for CLUSTER-ID without holding RESOLVER-LOCK across HTTP or backend I/O.
+Returns (values ok-p index) where INDEX is the current cluster-index (or NIL if dropped)."
+  (loop
+    (multiple-value-bind (index batch backend)
+        (bt:with-lock-held ((resolver-lock resolver))
+          (let ((idx (gethash cluster-id (resolver-indexes resolver))))
+            (if (null idx)
+                (values nil nil nil)
+                (let ((items '())
+                      (count 0))
+                  (maphash (lambda (qid entry)
+                             (declare (ignore qid))
+                             (when (< count 64)
+                               (push entry items)
+                               (incf count)))
+                           (cluster-index-pending idx))
+                  (values idx (nreverse items) (cluster-index-backend idx))))))
+      (when (null index)
+        (return (values t nil)))
+      (when (null batch)
+        (return (values t index)))
+      (multiple-value-bind (vectors degraded)
+          (request-vectors resolver (mapcar #'entry-text batch))
+        (when degraded
+          (return (values nil index)))
+        (let ((rows (map 'list (lambda (entry vector)
+                                 (list (entry-qid entry) (entry-hash entry) (normalized-vector vector)))
+                         batch vectors)))
+          (store-entity-vectors backend cluster-id +cache-model+ rows)
+          (bt:with-lock-held ((resolver-lock resolver))
+            (let ((current (gethash cluster-id (resolver-indexes resolver))))
+              (when (and current (eq (cluster-index-backend current) backend))
+                (loop for (qid hash vector) in rows
+                      for pos = (gethash qid (cluster-index-positions current))
+                      for cur-entry = (and pos (aref (cluster-index-entries current) pos))
+                      when (and cur-entry (equal hash (entry-hash cur-entry)))
+                        do (replace (cluster-index-matrix current) vector
+                                    :start1 (row-offset pos))
+                           (remhash qid (cluster-index-pending current)))))))))))
 
 (defmethod index-cluster ((resolver embedding-resolver) backend snapshot)
   (let ((id (snapshot-cluster-id snapshot))
         (entries (mapcar #'entity-entry (snapshot-entities snapshot))))
-    (bt:with-lock-held ((resolver-lock resolver))
-      (let* ((previous (gethash id (resolver-indexes resolver)))
-             (index (new-layout backend entries (and previous (eq backend (cluster-index-backend previous))
-                                                     previous))))
-        (load-cached-rows index id)
-        (setf (gethash id (resolver-indexes resolver)) index)
-        (fill-pending resolver id index)))))
+    ;; Load cached vectors outside RESOLVER-LOCK so DB/HTTP I/O never stalls other clusters.
+    (multiple-value-bind (qids matrix hashes)
+        (load-entity-vectors backend id +cache-model+)
+      (bt:with-lock-held ((resolver-lock resolver))
+        (let* ((previous (gethash id (resolver-indexes resolver)))
+               (index (new-layout backend entries (and previous (eq backend (cluster-index-backend previous))
+                                                       previous))))
+          (apply-cached-rows index qids matrix hashes)
+          (setf (gethash id (resolver-indexes resolver)) index))))
+    (nth-value 0 (fill-pending resolver id))))
 
 (defun update-layout (backend previous changes)
   (if (and previous
@@ -119,8 +142,8 @@
       (let* ((previous (gethash cluster-id (resolver-indexes resolver)))
              (index (update-layout backend (and previous (eq backend (cluster-index-backend previous)) previous)
                                    changes)))
-        (setf (gethash cluster-id (resolver-indexes resolver)) index)
-        (fill-pending resolver cluster-id index)))))
+        (setf (gethash cluster-id (resolver-indexes resolver)) index)))
+    (nth-value 0 (fill-pending resolver cluster-id))))
 
 (defmethod drop-cluster-index ((resolver embedding-resolver) cluster-id)
   (bt:with-lock-held ((resolver-lock resolver))
@@ -133,21 +156,26 @@
       (request-vectors resolver (list (embedding-text query aliases type-slug nil)))
     (when degraded (return-from resolve-candidates (values nil t)))
     (let ((query-vector (normalized-vector (aref vectors 0))))
-      (bt:with-lock-held ((resolver-lock resolver))
-        (let ((index (gethash cluster-id (resolver-indexes resolver))))
-          (unless index (return-from resolve-candidates (values nil nil)))
-          (unless (fill-pending resolver cluster-id index) (return-from resolve-candidates (values nil t)))
-          (let* ((entries (cluster-index-entries index))
-                 (eligible (when type-slug
-                             (map 'simple-bit-vector
-                                  (lambda (entry) (if (equal type-slug (entry-type-slug entry)) 1 0))
-                                  entries))))
-            (values
-             (loop for (position . cosine) in (top-k (cluster-index-matrix index) (length entries)
-                                                      query-vector limit eligible)
-                   for entry = (aref entries position)
-                   for score = (min 1f0 (max 0f0 cosine))
-                   when (>= cosine (score-threshold resolver))
-                     collect (make-instance 'candidate :qid (copy-seq (entry-qid entry)) :match-kind :embedding
-                                            :score score :matched-text (copy-seq (entry-text entry))))
-             nil)))))))
+      (loop
+        (multiple-value-bind (ok idx) (fill-pending resolver cluster-id)
+          (unless ok (return-from resolve-candidates (values nil t)))
+          (unless idx (return-from resolve-candidates (values nil nil))))
+        (bt:with-lock-held ((resolver-lock resolver))
+          (let ((index (gethash cluster-id (resolver-indexes resolver))))
+            (unless index (return-from resolve-candidates (values nil nil)))
+            (when (zerop (hash-table-count (cluster-index-pending index)))
+              (let* ((entries (cluster-index-entries index))
+                     (eligible (when type-slug
+                                 (map 'simple-bit-vector
+                                      (lambda (entry) (if (equal type-slug (entry-type-slug entry)) 1 0))
+                                      entries))))
+                (return-from resolve-candidates
+                  (values
+                   (loop for (position . cosine) in (top-k (cluster-index-matrix index) (length entries)
+                                                            query-vector limit eligible)
+                         for entry = (aref entries position)
+                         for score = (min 1f0 (max 0f0 cosine))
+                         when (>= cosine (score-threshold resolver))
+                           collect (make-instance 'candidate :qid (copy-seq (entry-qid entry)) :match-kind :embedding
+                                                  :score score :matched-text (copy-seq (entry-text entry))))
+                   nil))))))))))

@@ -467,19 +467,26 @@ function entityPicker(m, opts) {
   var h = Cart.dom.h;
   var id = 'sem-dl-' + (++pickerSeq);
   var list = h('datalist', {id: id});
-  var ents = [];
-  m.entities.forEach(function (e) { if (!e.is_stub && !(opts.exclude && opts.exclude(e))) ents.push(e); });
-  ents.sort(function (a, b) {
-    var la = (a.canonical_name || a.slug).toLowerCase(), lb = (b.canonical_name || b.slug).toLowerCase();
-    return la < lb ? -1 : la > lb ? 1 : 0;
-  });
-  ents.slice(0, opts.max || 5000).forEach(function (e) {
-    Cart.dom.add(list, h('option', {value: e.qid, label: (e.canonical_name || e.slug) + ' · ' + (e.meta_kind || e.type || '')}));
-  });
+  var curModel = m;
+  function populate(nm) {
+    curModel = nm || curModel;
+    Cart.dom.clear(list);
+    var ents = [];
+    curModel.entities.forEach(function (e) { if (!e.is_stub && !(opts.exclude && opts.exclude(e))) ents.push(e); });
+    ents.sort(function (a, b) {
+      var la = (a.canonical_name || a.slug).toLowerCase(), lb = (b.canonical_name || b.slug).toLowerCase();
+      return la < lb ? -1 : la > lb ? 1 : 0;
+    });
+    ents.slice(0, opts.max || 5000).forEach(function (e) {
+      Cart.dom.add(list, h('option', {value: e.qid, label: (e.canonical_name || e.slug) + ' · ' + (e.meta_kind || e.type || '')}));
+    });
+  }
+  populate(m);
   var input = h('input', {type: 'search', list: id, size: opts.size || 24, placeholder: opts.placeholder || 'entity…',
     'aria-label': opts.label || 'Entity', value: opts.value || ''});
-  return {el: h('span', {'class': 'sem-picker'}, input, list), input: input,
-    resolve: function () { return L.resolveQid(m, input.value); },
+  return {el: h('span', {'class': 'sem-picker'}, input, list), input: input, list: list,
+    refresh: populate,
+    resolve: function () { return L.resolveQid(curModel, input.value); },
     set: function (q) { input.value = q || ''; }};
 }
 

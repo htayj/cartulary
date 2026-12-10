@@ -750,3 +750,100 @@
           (fiveam:is (= 2 (length (snapshot-facts restored))))
           (fiveam:is (find "conformance-wave-c-statice#new-node" (snapshot-entities restored)
                            :key #'entity-qid :test #'string=)))))))
+
+(fiveam:test phase1c-backend-parity-and-atomicity
+  (fiveam:with-fixture conformance-store ()
+    (let* ((id "conformance-p1c")
+           (cluster (make-cluster-instance :layer-kind :general :id id :description "p1c"
+                                           :created-at "2026-12-09T20:00:00.000Z"))
+           (e1 (make-entity :cluster-id id :slug "zeta" :canonical-name "Zeta"))
+           (e2 (make-entity :cluster-id id :slug "alpha" :canonical-name "Alpha"))
+           (a1 (make-instance 'source-anchor :id "01a24a3d-4a32-7000-8000-00000000e001"
+                                             :cluster-id id :anchor-key "sec:1"
+                                             :kind :manual-section :locator "manual:1"))
+           (f-hv (make-instance 'fact :id "01a24a3d-4a32-7000-8000-00000000e002"
+                                      :cluster-id id :subject (entity-qid e1) :predicate "verified-rel"
+                                      :object (make-entity-object (entity-qid e2))
+                                      :status :human-verified :source-ref "human"))
+           (ev1 (make-instance 'event :id "01a24a3d-4a32-7000-8000-00000000e003"
+                                      :cluster-id id :kind :cluster-created :actor "tester"
+                                      :created-at "2026-12-09T20:00:01.000Z"
+                                      :payload (json-object "note" "keep-me"))))
+      ;; Initial commit
+      (fiveam:is (= 1 (conformance-changes backend id 0 :cluster cluster
+                                           :inserts (list e1 e2 a1 f-hv ev1))))
+      ;; 1. Deterministic ordering on load-cluster-snapshot (alpha before zeta)
+      (let* ((snap (load-cluster-snapshot backend id))
+             (qids (mapcar #'entity-qid (snapshot-entities snap))))
+        (fiveam:is (equal (list (entity-qid e2) (entity-qid e1)) qids))
+        (fiveam:is (eq :human-verified (fact-status (first (snapshot-facts snap))))))
+      ;; 2. Reject layer_kind mutation on cluster update across all 3 backends
+      (let ((wrong-layer (make-cluster-instance :layer-kind :source-catalog :id id :description "changed")))
+        (signals-validation ("layer_kind")
+          (conformance-changes backend id 1 :cluster wrong-layer)))
+      ;; 3. Missing record updates map to proper not-found subclasses across all 3 backends
+      (fiveam:is (eq :fact-not-found
+                     (handler-case
+                         (conformance-changes backend id 1
+                                              :updates (list (list :fact-status
+                                                                   :fact-id "01a24a3d-4a32-7000-8000-00000000e999"
+                                                                   :status :retracted)))
+                       (fact-not-found () :fact-not-found))))
+      (fiveam:is (eq :entity-not-found
+                     (handler-case
+                         (conformance-changes backend id 1
+                                              :updates (list (list :entity-tombstone
+                                                                   :qid (make-qid id "ghost")
+                                                                   :tombstoned t)))
+                       (entity-not-found () :entity-not-found))))
+      (fiveam:is (eq :not-found
+                     (handler-case
+                         (conformance-changes backend id 1
+                                              :updates (list (list :anchor-coverage
+                                                                   :anchor-id "01a24a3d-4a32-7000-8000-00000000e998"
+                                                                   :status :cataloged)))
+                       (not-found () :not-found))))
+      ;; 4. O(1) anchor-coverage update works cleanly
+      (fiveam:is (= 2 (conformance-changes backend id 1
+                                           :updates (list (list :anchor-coverage
+                                                                :anchor-id (source-anchor-id a1)
+                                                                :status :cataloged)))))
+      ;; 5. list-cluster-records validates :layer; list-events validates :limit
+      (signals-validation ("layer") (list-cluster-records backend :layer :bogus-layer))
+      (signals-validation ("limit") (list-events backend :cluster-id id :limit -1))
+      ;; 6. ensure-competency-pack returns pack
+      (let* ((q (make-instance 'competency-question :id "01a24a3d-4a32-7000-8000-00000000e010"
+                                                    :domain-pack "p1c-pack" :cq-code "P1C-1"
+                                                    :question-text "Parity check?" :required-meta-kinds '(:concept)))
+             (pack (make-instance 'competency-pack :name "p1c-pack" :questions (list q))))
+        (fiveam:is (eq pack (ensure-competency-pack backend pack))))
+      ;; 7. store-entity-vectors returns count, rejects bad vector with validation-error, and :entity-rename drops old QID vector!
+      (let ((vec (make-array 384 :element-type 'single-float :initial-element 0.25f0)))
+        (fiveam:is (= 1 (store-entity-vectors backend id "m1" (list (list (entity-qid e1) "h1" vec)))))
+        (signals-validation ("embedding")
+          (store-entity-vectors backend id "m1" (list (list (entity-qid e1) "h1" #(1.0 2.0)))))
+        (let ((new-qid (make-qid id "zeta-renamed")))
+          (fiveam:is (= 3 (conformance-changes
+                           backend id 2
+                           :updates (list (list :entity-rename
+                                                :old-qid (entity-qid e1) :new-qid new-qid
+                                                :new-slug "zeta-renamed" :aliases '("zeta"))))))
+          (multiple-value-bind (vqids vmat vhashes) (load-entity-vectors backend id "m1")
+            (declare (ignore vmat vhashes))
+            (fiveam:is (not (member (entity-qid e1) vqids :test #'string=))
+                       "Old QID vector must be dropped on :entity-rename"))))
+      ;; 8. replace-cluster-snapshot preserves review_events AND rejects orphan justifications!
+      (let* ((bad-cluster (make-cluster-instance :layer-kind :general :id id :version 4))
+             (orphan-j (make-instance 'justification :id "01a24a3d-4a32-7000-8000-00000000e099"
+                                                     :fact-id "01a24a3d-4a32-7000-8000-00000000e098"
+                                                     :support :source))
+             (bad-snap (make-cluster-snapshot :cluster bad-cluster :justifications (list orphan-j))))
+        (fiveam:is (eq :backend-error
+                       (handler-case (replace-cluster-snapshot backend id bad-snap :if-exists :replace)
+                         (backend-error () :backend-error)))))
+      (let* ((fresh-cluster (make-cluster-instance :layer-kind :general :id id :version 5))
+             (fresh-snap (make-cluster-snapshot :cluster fresh-cluster :entities (list e2))))
+        (fiveam:is (= 5 (replace-cluster-snapshot backend id fresh-snap :if-exists :replace)))
+        (let ((events (list-events backend :cluster-id id)))
+          (fiveam:is (find (event-id ev1) events :key #'event-id :test #'string=)
+                     "replace-cluster-snapshot must preserve existing review_events"))))))

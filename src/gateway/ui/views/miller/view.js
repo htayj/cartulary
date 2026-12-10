@@ -334,7 +334,7 @@ Cart.registerView({
       if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
       var c = mem.col;
       var n = rows[c].length;
-      if (ev.key === '/') { ev.preventDefault(); filter.focus(); filter.select(); return; }
+      if (ev.key === '/') { ev.preventDefault(); ev.stopPropagation(); filter.focus(); filter.select(); return; }
       if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
         ev.preventDefault();
         if (!n) return;
@@ -381,7 +381,8 @@ Cart.registerView({
     root.addEventListener('keydown', onKey);
     d.replace(el, root);
     renderAll();
-    ctx.store.clusters().then(function (list) { clusters = list; renderC1(); }, function () {});
+    var unmounted = false;
+    ctx.store.clusters().then(function (list) { if (unmounted) return; clusters = list; renderC1(); }, function () {});
     live.instance = {focusEntity: focusEntity, focusType: focusType, setPredicate: function (p) { if (quick && quick.setPredicate) quick.setPredicate(p); }};
     if (ctx.focus && ctx.focus.obj && Cart.presentation.isa(ctx.focus.type, 'entity')) focusEntity(ctx.focus.obj);
 
@@ -397,7 +398,7 @@ Cart.registerView({
         clusters = Cart.state.clusters || clusters;
         renderAll();
       },
-      unmount: function () { F.widgets.releaseWithin(el); live.instance = null; }
+      unmount: function () { unmounted = true; F.widgets.releaseWithin(el); live.instance = null; }
     };
   }
 });

@@ -44,7 +44,7 @@
                (:static-file "schema.sql")))
 
 (defsystem "cartulary/oxigraph"
-  :depends-on ("cartulary/core" "dexador")
+  :depends-on ("cartulary/core" "dexador" "cl-base64")
   :pathname "src/backends/oxigraph/"
   :serial t
   :components ((:file "backend")
@@ -60,7 +60,7 @@
                (:file "resolver")))
 
 (defsystem "cartulary/embedding"
-  :depends-on ("cartulary/core" "dexador")
+  :depends-on ("cartulary/core" "dexador" "cl-base64" "ironclad")
   :pathname "src/resolvers/embedding/"
   :serial t
   :components ((:file "provider")

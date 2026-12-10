@@ -23,10 +23,8 @@
                         (error 'backend-error :backend "gateway" :cause name
                                :message (format nil "~A returned an invalid result: ~A" name e)))))))
               registry))))
-    (install "seed_source_anchors" #'cartulary.engine:seed-source-anchors '("anchors"))
     (install "catalog_entity" #'cartulary.engine:catalog-entity nil
              :meta-kind :slug :canonical-name :aliases :summary :facets :relations :source-anchor-keys)
-    (install "mark_anchor_out_of_scope" #'cartulary.engine:mark-anchor-out-of-scope '("anchor_keys" "rationale"))
     (install "resolve_competency_question" #'cartulary.engine:resolve-competency-question '("cq_code")
              :supporting-fact-ids :not-supported-rationale :source-anchor-keys)
     (install "check_catalog_gate" #'cartulary.engine:check-catalog-gate nil))

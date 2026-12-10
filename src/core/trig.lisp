@@ -195,7 +195,7 @@
           (when (literal-object-p (fact-object record))
             (emit (cy "objectForm") (literal (json-string (encode-field-value :object-ref (fact-object record)))
                                              (cy "json"))))
-          (when (member (fact-status record) '(:active :disputed))
+          (when (fact-live-p record)
             (push (cons (main-graph cluster) spo) quads)))))
     quads))
 

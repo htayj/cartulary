@@ -124,9 +124,7 @@ Returns T on success, NIL if IF-EXISTS is NIL and the database already exists (S
                                                      :version 1
                                                      :created-at (core:now-timestamp)))
                 (snap (core:make-cluster-snapshot :cluster cluster)))
-           (core:replace-cluster-snapshot (engine:kb-backend kb) cluster-id snap :if-exists :replace)
-           (engine:drop-cluster-state kb cluster-id)
-           (engine:ensure-cluster-state kb cluster-id)
+           (engine:reset-cluster-snapshot kb cluster-id snap :if-exists :replace)
            (instantiate-schema-into-cluster kb cluster-id schema)
            (return-from make-database t)))
         (otherwise
@@ -165,8 +163,8 @@ Accepts optional positional OK-IF-NOT-FOUND and/or keyword :OK-IF-NOT-FOUND, :KB
           (unless ok-if-not-found
             (when schema-name
               (get-template-schema schema-name)))
-          (let* ((state (engine:ensure-cluster-state kb cluster-id))
-                 (ent-count (length (core:snapshot-entities (engine:state-snapshot state))))
+          (let* ((ent-count (engine:with-read-state (state kb cluster-id)
+                              (length (core:snapshot-entities (engine:state-snapshot state)))))
                  (db (make-statice-database :pathname pathname
                                             :cluster-id cluster-id
                                             :kb kb
@@ -212,11 +210,12 @@ Accepts optional positional OK-IF-NOT-FOUND and/or keyword :OK-IF-NOT-FOUND, :KB
 (defun get-real-schema (pathname &key kb)
   "Return a plist summarizing the stored Cartulary schema cards and predicate defs for PATHNAME."
   (let* ((kb (or kb (ensure-default-kb)))
-         (cluster-id (pathname->cluster-id pathname))
-         (snap (engine:state-snapshot (engine:ensure-cluster-state kb cluster-id))))
-    (list :schema-name (decode-schema-marker (core:cluster-description (core:snapshot-cluster snap)))
-          :schema-cards (core:snapshot-schema-cards snap)
-          :predicate-defs (core:snapshot-predicate-defs snap))))
+         (cluster-id (pathname->cluster-id pathname)))
+    (engine:with-read-state (state kb cluster-id)
+      (let ((snap (engine:state-snapshot state)))
+        (list :schema-name (decode-schema-marker (core:cluster-description (core:snapshot-cluster snap)))
+              :schema-cards (core:snapshot-schema-cards snap)
+              :predicate-defs (core:snapshot-predicate-defs snap))))))
 
 (defun update-schema-diff-nonempty-p (diff-json)
   (and (hash-table-p diff-json)
@@ -237,7 +236,6 @@ Returns NIL when no schema changes are needed, or (values T report) when changes
                           (error 'schema-not-loaded :message "Database has no associated schema name.")))
          (schema (get-template-schema schema-name))
          (ordered (topo-sort-entity-types (template-schema-type-names schema)))
-         (wm (engine:state-wm (engine:ensure-cluster-state kb cid)))
          (report '()))
     (dolist (tn ordered)
       (let* ((et (get-template-entity-type tn))
@@ -247,7 +245,8 @@ Returns NIL when no schema changes are needed, or (values T report) when changes
                                                   (template-entity-type-parent-names et))))
              (pred-specs (mapcar (lambda (a) (template-attribute->cartulary-spec a slug))
                                  (template-entity-type-attributes et)))
-             (existing-card (engine::wm-schema-card wm slug)))
+             (existing-card (engine:with-read-state (state kb cid)
+                              (engine::wm-schema-card (engine:state-wm state) slug))))
         (if (null existing-card)
             (progn
               (unless no-effect

@@ -17,15 +17,18 @@ function clusterSelect(clusters, selected) {
 Cart.registerView({
   id: 'synthesis-legacy', label: 'Synthesis Workbench', order: 40,
   mount: function (el, ctx) {
+    var unmounted = false, loadSeq = 0;
     var out = h('div', null);
     var sel = null;
     function load() {
       if (!sel || !sel.value) { d.replace(out, h('p', {'class': 'mut'}, 'No synthesis clusters.')); return; }
+      var s = ++loadSeq;
       d.replace(out, d.loading());
       var tool = ctx.api.tool;
       var gaps = tool('get_gaps', 'synthesize', {cluster: sel.value});
       var merge = tool('suggest_merge', 'synthesize', {synth_cluster: sel.value}).then(function (r) { return {ok: r}; }, function (e) { return {err: e}; });
       Promise.all([gaps, merge]).then(function (rs) {
+        if (unmounted || s !== loadSeq) return;
         var findings = rs[0].findings || [];
         d.clear(out);
         var m = rs[1];
@@ -59,17 +62,18 @@ Cart.registerView({
         d.add(out, promo.length ? Cart.render.findings(promo) : h('p', {'class': 'mut'}, 'none'));
         d.add(out, h('h3', null, 'All findings'));
         d.add(out, Cart.render.findings(findings));
-      }).catch(function (e) { d.replace(out, d.fail(e)); });
+      }).catch(function (e) { if (!unmounted && s === loadSeq) d.replace(out, d.fail(e)); });
     }
     d.replace(el, d.loading());
     ctx.store.clusters().then(function (clusters) {
+      if (unmounted) return;
       var synth = clusters.filter(function (c) { return c.layer_kind === 'synthesis'; });
       var initial = synth.some(function (c) { return c.id === ctx.cluster; }) ? ctx.cluster : (synth[0] && synth[0].id);
       sel = clusterSelect(synth, initial);
       sel.addEventListener('change', load);
       d.replace(el, h('div', {'class': 'bar'}, d.field('Synthesis cluster', sel), d.button('Refresh', load)), out);
       load();
-    }).catch(function (e) { d.replace(el, d.fail(e)); });
-    return {refresh: function () { if (sel) load(); }};
+    }).catch(function (e) { if (!unmounted) d.replace(el, d.fail(e)); });
+    return {refresh: function () { if (sel) load(); }, unmount: function () { unmounted = true; }};
   }
 });

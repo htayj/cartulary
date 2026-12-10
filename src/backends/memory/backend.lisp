@@ -157,13 +157,13 @@ commit is all-or-nothing under one lock."))
   (txn-put txn (cluster-table store (record-table-name record))
            (record-sort-key record) (copy-record record)))
 
-(defun find-by-slot (store class-name accessor value)
-  (loop for record being the hash-values of (cluster-table store class-name)
-        when (equal (funcall accessor record) value) return record))
-
-(defun require-record (store class-name accessor value condition)
-  (or (find-by-slot store class-name accessor value)
-      (error condition :id value :message (format nil "~(~A~) ~A does not exist." class-name value))))
+(defun require-record (store class-name key condition)
+  (let* ((table (cluster-table store class-name))
+         (lookup-key (if (eq class-name 'source-anchor)
+                         (gethash key (cs-anchor-ids store))
+                         key)))
+    (or (and lookup-key (gethash lookup-key table))
+        (error condition :id key :message (format nil "~(~A~) ~A does not exist." class-name key)))))
 
 (defun replace-record (txn store old new)
   (let ((table (cluster-table store (record-table-name old)))
@@ -177,32 +177,31 @@ commit is all-or-nothing under one lock."))
                    (copy-value value)))
     copy))
 
-(defun apply-update (txn store cluster-id update)
+(defun apply-update (backend txn store cluster-id update)
   (destructuring-bind (op &rest args) update
     (flet ((arg (key) (getf args key)))
       (ecase op
         (:fact-status
-         (let ((fact (require-record store 'fact #'fact-id (arg :fact-id) 'fact-not-found)))
+         (let ((fact (require-record store 'fact (arg :fact-id) 'fact-not-found)))
            (replace-record txn store fact
                            (modified fact 'status (arg :status)
                                           'retracted-at (arg :retracted-at)
                                           'retraction-cause (arg :cause)))))
         (:justification-detail
-         (let ((justification (require-record store 'justification #'justification-id
-                                              (arg :justification-id) 'not-found)))
+         (let ((justification (require-record store 'justification (arg :justification-id) 'not-found)))
            (replace-record txn store justification
                            (modified justification 'detail (arg :detail)))))
         (:entity-define
-         (let* ((entity (require-record store 'entity #'entity-qid (arg :qid) 'entity-not-found))
+         (let* ((entity (require-record store 'entity (arg :qid) 'entity-not-found))
                 (new (arg :entity)))
            (unless (and (string= (entity-qid new) (entity-qid entity)))
              (invalid "qid" "Defining ~A cannot change its QID to ~A." (entity-qid entity) (entity-qid new)))
            (replace-record txn store entity (copy-record new))))
         (:entity-aliases
-         (let ((entity (require-record store 'entity #'entity-qid (arg :qid) 'entity-not-found)))
+         (let ((entity (require-record store 'entity (arg :qid) 'entity-not-found)))
            (replace-record txn store entity (modified entity 'aliases (arg :aliases)))))
         (:entity-tombstone
-         (let ((entity (require-record store 'entity #'entity-qid (arg :qid) 'entity-not-found)))
+         (let ((entity (require-record store 'entity (arg :qid) 'entity-not-found)))
            (replace-record txn store entity (modified entity 'tombstoned-p (and (arg :tombstoned) t)))))
         (:entity-rename
          (let* ((old-qid (arg :old-qid))
@@ -210,7 +209,7 @@ commit is all-or-nothing under one lock."))
                 (new-slug (arg :new-slug))
                 (aliases (arg :aliases))
                 (ent-table (cluster-table store 'entity))
-                (entity (require-record store 'entity #'entity-qid old-qid 'entity-not-found)))
+                (entity (require-record store 'entity old-qid 'entity-not-found)))
            (unless (and (string= (qid-cluster-id old-qid) cluster-id)
                         (string= (qid-cluster-id new-qid) cluster-id)
                         (string= new-qid (make-qid cluster-id new-slug)))
@@ -218,6 +217,11 @@ commit is all-or-nothing under one lock."))
            (when (nth-value 1 (gethash new-qid ent-table))
              (error 'duplicate-entity :field "new_slug" :existing-qid new-qid
                                       :message (format nil "Entity ~A already exists." new-qid)))
+           ;; Drop stale entity vectors for OLD-QID across all models in this cluster.
+           (maphash (lambda (vkey vtable)
+                      (when (and (consp vkey) (string= (first vkey) cluster-id))
+                        (txn-rem txn vtable old-qid)))
+                    (backend-vectors backend))
            (let ((renamed (make-entity :cluster-id cluster-id :slug new-slug
                                        :canonical-name (copy-value (entity-canonical-name entity))
                                        :aliases (copy-value aliases)
@@ -255,20 +259,17 @@ commit is all-or-nothing under one lock."))
                                      (alignment-distinguishing-invariant-qids copy))))
                      (txn-put txn align-table (alignment-id copy) copy))))))))
         (:anchor-coverage
-         (let ((anchor (require-record store 'source-anchor #'source-anchor-id (arg :anchor-id)
-                                       'not-found)))
+         (let ((anchor (require-record store 'source-anchor (arg :anchor-id) 'not-found)))
            (replace-record txn store anchor
                            (if (getf args :rationale)
                                (modified anchor 'coverage-status (arg :status)
                                                 'scope-rationale (arg :rationale))
                                (modified anchor 'coverage-status (arg :status))))))
         (:derivation-status
-         (let ((derivation (require-record store 'derivation #'derivation-id (arg :derivation-id)
-                                           'not-found)))
+         (let ((derivation (require-record store 'derivation (arg :derivation-id) 'not-found)))
            (replace-record txn store derivation (modified derivation 'status (arg :status)))))
         (:profile-active
-         (let ((profile (require-record store 'synthesis-profile #'synthesis-profile-id
-                                        (arg :profile-id) 'not-found)))
+         (let ((profile (require-record store 'synthesis-profile (arg :profile-id) 'not-found)))
            (replace-record txn store profile (modified profile 'active-p (and (arg :active) t)))))
         (:cluster-gate
          (unless (string= (arg :cluster-id) cluster-id)
@@ -304,7 +305,7 @@ commit is all-or-nothing under one lock."))
       (check-record-cluster record cluster-id)
       (apply-upsert txn store record))
     (dolist (update (changeset-updates changeset))
-      (apply-update txn store cluster-id update))
+      (apply-update backend txn store cluster-id update))
     (check-justification-targets store)))
 
 (defmethod commit-changeset ((backend memory-backend) changeset)

@@ -222,7 +222,7 @@ function predicateChoices(m, e) {
   return out;
 }
 
-function quickAssertBar(m, e, ctx) {
+function quickAssertBar(m, e, ctx, opts) {
   var choices = predicateChoices(m, e);
   var pred = d.select(choices, choices[0] ? choices[0].value : null, {'aria-label': 'Predicate for ' + m.label(e.qid)});
   var value = h('input', {size: 20, 'aria-label': 'Value', placeholder: 'value'});
@@ -237,8 +237,12 @@ function quickAssertBar(m, e, ctx) {
     d.replace(kindLabel, k);
     value.placeholder = k === 'entity' ? 'click an entity or type a qid' : 'literal value';
   }
-  var pick = d.button('pick', function () {
+  function release() {
     if (accepting) { Cart.context.pop(accepting); accepting = null; }
+  }
+  var pick = d.button('pick', function () {
+    release();
+    if (opts && opts.onAcceptStart) opts.onAcceptStart(release);
     accepting = Cart.context.push({accepting: 'entity', prompt: 'Use as ' + pred.value + ' of ' + m.label(e.qid),
       resolve: function (q) { accepting = null; value.value = q; value.focus(); }, cancel: function () { accepting = null; }});
   }, {title: 'Enter entity accept mode: click any entity presentation'});
@@ -250,6 +254,7 @@ function quickAssertBar(m, e, ctx) {
     var obj;
     try { obj = Cart.cmd.objectFor(kind(), v, kind() === 'literal' ? dt : undefined); }
     catch (err) { Cart.toast('Quick-Assert', err.message, 'warn'); value.focus(); return; }
+    release();
     var fact = {subject: e.qid, predicate: pred.value, object: obj};
     Cart.cmd.tell(ctx.cluster, [fact], {view: 'cards', label: 'tell ' + pred.value + ' on ' + m.label(e.qid)}).then(function () { value.value = ''; }, function () {});
   }
@@ -258,6 +263,7 @@ function quickAssertBar(m, e, ctx) {
   sync();
   var bar = h('div', {'class': 'qa'}, pred, ' ', value, ' ', kindLabel, ' ', pick, ' ', d.button('Tell', submit, {'class': 'act primary'}));
   bar.setPredicate = function (p) { pred.value = p; sync(); value.focus(); };
+  bar.release = release;
   return bar;
 }
 
@@ -337,8 +343,9 @@ function renderCard(m, e, ctx, opts) {
     prose = prose.filter(function (s) { return s.missing || PILLAR_KEEP[s.facet] || !classified.compactPredicates.has(s.facet); });
   }
   incoming = incoming.filter(function (f) { return !rel.coveredSubjects[f.subject] && !inferredSourceIds.has(f.id); });
+  var incomingSubjects = dedupe(incoming.map(function (f) { return f.subject; }));
   var pinned = ctx.selection.has(qid);
-  var qa = opts.compact ? null : quickAssertBar(m, e, ctx);
+  var qa = opts.compact ? null : quickAssertBar(m, e, ctx, opts);
   var card = h('article', {'class': 'ecard' + (e.is_stub ? ' stub' : '') + (findings.length ? ' has-findings' : '') + (pinned ? ' pinned' : ''),
     'data-qid': qid, 'aria-label': 'Card ' + m.label(qid)},
     h('header', {'class': 'ecard-h'},
@@ -363,9 +370,9 @@ function renderCard(m, e, ctx, opts) {
         return [i ? ' vs ' : '', Cart.prose.value(f, {}), h('span', {'class': 'mut'}, ' (' + f.status + ')')];
       }));
     })) : null,
-    incoming.length && !opts.compact ? h('div', {'class': 'pline links'}, h('span', {'class': 'mut'}, rel.lines.length ? 'Also referenced by: ' : 'Referenced by: '),
-      Cart.prose.join(dedupe(incoming.map(function (f) { return f.subject; })).slice(0, 6).map(function (q) { return P(q, 'entity'); })),
-      incoming.length > 6 ? h('span', {'class': 'mut'}, ' … ' + (dedupe(incoming.map(function (f) { return f.subject; })).length - 6) + ' more') : null) : null,
+    incomingSubjects.length && !opts.compact ? h('div', {'class': 'pline links'}, h('span', {'class': 'mut'}, rel.lines.length ? 'Also referenced by: ' : 'Referenced by: '),
+      Cart.prose.join(incomingSubjects.slice(0, 6).map(function (q) { return P(q, 'entity'); })),
+      incomingSubjects.length > 6 ? h('span', {'class': 'mut'}, ' … ' + (incomingSubjects.length - 6) + ' more') : null) : null,
     anchors.length ? h('div', {'class': 'pline anchors'}, h('span', {'class': 'mut'}, 'Anchored in: '),
       Cart.prose.join(anchors.map(function (a) { return a.missing ? a.anchor_key : P(a, 'anchor', {label: a.anchor_key}); }))) : null,
     findings.length ? h('div', {'class': 'pline'}, findings.map(function (f) { return [P(f, 'finding', {label: f.kind, 'class': 'pill ' + f.severity}), ' ']; })) : null,
@@ -405,6 +412,19 @@ Cart.registerView({
     var stripEl = h('aside', {'class': 'cards-strip', 'aria-label': 'Compare pinned cards'});
     var countEl = h('span', {'class': 'mut'});
     var focusQid = null;
+    var activeAccepts = new Set();
+
+    function releaseAccepts() {
+      activeAccepts.forEach(function (fn) { fn(); });
+      activeAccepts.clear();
+    }
+
+    function onAcceptStart(releaseFn) {
+      releaseAccepts();
+      activeAccepts.add(releaseFn);
+    }
+
+    var cardOpts = {onAcceptStart: onAcceptStart};
 
     function buildFilters() {
       var metas = {}, typesSeen = {};
@@ -434,13 +454,14 @@ Cart.registerView({
     }
 
     function renderList() {
+      releaseAccepts();
       d.storeJson('cart.cards.filters', {meta: metaSel.value, type: typeSel.value, stub: stubSel.value, findings: findChk.checked, q: search.value, layout: layoutSel.value});
       listEl.className = 'cards-list ' + layoutSel.value;
       var list = m.sortedEntities().filter(matches);
       d.replace(countEl, list.length + ' of ' + m.entities.size + ' cards');
       d.clear(listEl);
       if (!list.length) { d.add(listEl, h('p', {'class': 'mut'}, 'No cards match.')); return; }
-      d.more(list, PAGE, function (e) { return renderCard(m, e, ctx); }, listEl);
+      d.more(list, PAGE, function (e) { return renderCard(m, e, ctx, cardOpts); }, listEl);
       if (focusQid) highlight(focusQid, false);
     }
 
@@ -463,7 +484,7 @@ Cart.registerView({
         renderList();
         c = cardEl(qid);
         if (!c) {
-          c = renderCard(m, m.entities.get(qid), ctx);
+          c = renderCard(m, m.entities.get(qid), ctx, cardOpts);
           listEl.insertBefore(c, listEl.firstChild);
         }
       }
@@ -510,7 +531,7 @@ Cart.registerView({
         renderList(); renderStrip();
         if (focusQid) highlight(focusQid, false);
       },
-      unmount: function () { live.instance = null; }
+      unmount: function () { releaseAccepts(); live.instance = null; }
     };
   }
 });

@@ -195,11 +195,15 @@ function ctxFor(viewId) {
   return makeCtx({viewId: viewId, el: null, cleanups: []});
 }
 
+function unmountPane(p) {
+  p.cleanups.forEach(function (fn) { try { fn(); } catch (e) { setTimeout(function () { throw e; }); } });
+  p.cleanups = [];
+  if (p.mounted && p.mounted.unmount) { try { p.mounted.unmount(); } catch (e) { setTimeout(function () { throw e; }); } }
+  p.mounted = null;
+}
+
 function unmountAll() {
-  panes.forEach(function (p) {
-    p.cleanups.forEach(function (fn) { try { fn(); } catch (e) { setTimeout(function () { throw e; }); } });
-    if (p.mounted && p.mounted.unmount) { try { p.mounted.unmount(); } catch (e) { setTimeout(function () { throw e; }); } }
-  });
+  panes.forEach(unmountPane);
   panes = [];
 }
 
@@ -323,12 +327,12 @@ function refreshAll() {
     if (panes.some(function (p) { return !(p.mounted && p.mounted.refresh); })) {
       var keep = panes.filter(function (p) { return p.mounted && p.mounted.refresh; });
       if (!keep.length) layoutPanes(ids);
-      else panes.forEach(function (p) { if (!(p.mounted && p.mounted.refresh)) { p.cleanups.forEach(function (fn) { fn(); }); p.cleanups = []; mountPane(p); } });
+      else panes.forEach(function (p) { if (!(p.mounted && p.mounted.refresh)) { unmountPane(p); mountPane(p); } });
     }
   }).catch(function (e) { Cart.toast('Refresh failed', d.fail(e), 'bad'); });
 }
 
-var FINDINGS_VIEWS = {cards: 1, inspector: 1, wiki: 1, alignment: 1};
+var FINDINGS_VIEWS = {cards: 1, inspector: 1, wiki: 1, alignment: 1, jtms: 1};
 var scheduled = null;
 function onInvalidate(id, detail) {
   if (detail && detail.kind === 'findings') {
@@ -340,8 +344,7 @@ function onInvalidate(id, detail) {
           p.ctx.model = state.model;
           try { p.mounted.refresh(state.model, p.ctx); } catch (e) { setTimeout(function () { throw e; }); }
         } else {
-          p.cleanups.forEach(function (fn) { fn(); });
-          p.cleanups = [];
+          unmountPane(p);
           mountPane(p);
         }
       });
@@ -689,6 +692,7 @@ function closeQuickJump(restoreFocus) {
 
 function openQuickJump() {
   closePopover();
+  closeCommandPalette(false);
   if (els.quickJump) {
     var existingInput = els.quickJump.querySelector('input');
     if (existingInput) { existingInput.focus(); existingInput.select(); }
@@ -835,6 +839,12 @@ function buildCommands() {
       run: function () { if (state.clusterId) download(A.exportUrl(state.clusterId, 'jsonl')); }
     },
     {
+      id: 'export-trig', name: 'Export TriG', category: 'Export',
+      keywords: 'download rdf trig quads',
+      hint: cid ? cid + ' (.trig)' : 'no cluster selected',
+      run: function () { if (state.clusterId) download(A.exportUrl(state.clusterId, 'trig')); }
+    },
+    {
       id: 'export-statice', name: 'Export Statice', category: 'Export',
       keywords: 'download lisp statice schema',
       hint: cid ? cid + ' (Statice Lisp)' : 'no cluster selected',
@@ -853,7 +863,7 @@ function buildCommands() {
       run: function () { setTheme(nextTheme()); }
     }
   ];
-  orderedViews().forEach(function (v) {
+  enabledViews().forEach(function (v) {
     cmds.push({
       id: 'view:' + v.id,
       name: 'Switch View: ' + v.label,
@@ -967,11 +977,13 @@ function openCommandPalette() {
     if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeCommandPalette(true); return; }
     if (ev.key === 'ArrowDown' || (ev.ctrlKey && String(ev.key || '').toLowerCase() === 'n')) {
       ev.preventDefault();
+      ev.stopPropagation();
       if (currentHits.length) { activeIdx = (activeIdx + 1) % currentHits.length; syncActive(); }
       return;
     }
     if (ev.key === 'ArrowUp' || (ev.ctrlKey && String(ev.key || '').toLowerCase() === 'p')) {
       ev.preventDefault();
+      ev.stopPropagation();
       if (currentHits.length) { activeIdx = (activeIdx - 1 + currentHits.length) % currentHits.length; syncActive(); }
       return;
     }

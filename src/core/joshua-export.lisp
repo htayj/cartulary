@@ -146,6 +146,16 @@
     ((eq value t) "T")
     (t (joshua-lisp-string (json-string value) encoding))))
 
+(defun joshua-filter-operator (op)
+  "Map Cartulary filter OP string to a safe Joshua/Lisp operator token."
+  (cond ((string= op "=") "=")
+        ((string= op "<") "<")
+        ((string= op "<=") "<=")
+        ((string= op ">") ">")
+        ((string= op ">=") ">=")
+        ((string= op "!=") "/=")
+        (t (joshua-sanitize-symbol op "filter"))))
+
 (defun joshua-collect-rule-predicates (node table)
   "Register predicate slugs mentioned in rule AST NODE into TABLE."
   (cond
@@ -160,6 +170,20 @@
      (dolist (k '("and" "or" "not" "optional"))
        (alexandria:when-let ((sub (gethash k node)))
          (joshua-collect-rule-predicates sub table))))))
+
+(defun joshua-rule-uses-clause-p (node key)
+  "True when rule AST NODE contains a hash-table clause with KEY."
+  (cond
+    ((or (vectorp node) (listp node))
+     (and (not (stringp node))
+          (some (lambda (item) (joshua-rule-uses-clause-p item key)) node)))
+    ((hash-table-p node)
+     (or (nth-value 1 (gethash key node))
+         (some (lambda (k)
+                 (alexandria:when-let ((sub (gethash k node)))
+                   (joshua-rule-uses-clause-p sub key)))
+               '("and" "or" "not" "optional"))))
+    (t nil)))
 
 (defun joshua-format-rule-clause (clause cid encoding)
   "Render a declarative Cartulary rule clause AST as a Joshua bracketed predication form."
@@ -190,7 +214,7 @@
                   (joshua-sanitize-symbol (and (hash-table-p spec) (gethash "type" spec)) "general"))))
        ((nth-value 1 (gethash "meta_kind" clause))
         (let ((spec (gethash "meta_kind" clause)))
-          (format nil "[nh-entity ~A ~A ?_]"
+          (format nil "[nh-meta-kind ~A ~A]"
                   (joshua-rule-term (and (hash-table-p spec) (gethash "var" spec)) cid encoding)
                   (joshua-sanitize-symbol (and (hash-table-p spec) (gethash "meta_kind" spec)) "general"))))
        ((nth-value 1 (gethash "absent" clause))
@@ -203,7 +227,7 @@
                (var (joshua-rule-term (and (hash-table-p spec) (gethash "var" spec)) cid encoding))
                (op (or (and (hash-table-p spec) (gethash "op" spec)) "="))
                (val (and (hash-table-p spec) (gethash "value" spec))))
-          (format nil "(~A ~A ~A)" (joshua-sanitize-symbol op "filter") var
+          (format nil "(~A ~A ~A)" (joshua-filter-operator op) var
                   (joshua-rule-term val cid encoding))))
        (t
         (let ((subj (joshua-rule-term (gethash "subject" clause) cid encoding))
@@ -264,7 +288,8 @@
                                                    (string< (fact-id a) (fact-id b))))))))))
          (rules (snapshot-rules prepared))
          (non-absent-preds (make-hash-table :test 'equal))
-         (has-absent nil))
+         (has-absent nil)
+         (has-meta-kind nil))
     (dolist (e entities) (setf (gethash (entity-qid e) entities-by-qid) e))
     (dolist (pd (snapshot-predicate-defs prepared))
       (setf (gethash (predicate-def-slug pd) pdefs-by-slug) pd))
@@ -278,7 +303,13 @@
     (dolist (r rules)
       (when (rule-enabled-p r)
         (joshua-collect-rule-predicates (rule-body r) non-absent-preds)
-        (joshua-collect-rule-predicates (rule-head r) non-absent-preds)))
+        (joshua-collect-rule-predicates (rule-head r) non-absent-preds)
+        (when (or (joshua-rule-uses-clause-p (rule-body r) "absent")
+                  (joshua-rule-uses-clause-p (rule-head r) "absent"))
+          (setf has-absent t))
+        (when (or (joshua-rule-uses-clause-p (rule-body r) "meta_kind")
+                  (joshua-rule-uses-clause-p (rule-head r) "meta_kind"))
+          (setf has-meta-kind t))))
     (let ((pred-slugs (sort (alexandria:hash-table-keys non-absent-preds) #'string<)))
       (format stream ";;; -*- Mode: Joshua; Syntax: Joshua; Package: (~A :use (joshua scl)); Base: 10; Lowercase: Yes -*-~%"
               pkg-sym)
@@ -297,6 +328,9 @@
       ;; Base predicates
       (format stream "(define-predicate nh-entity (entity kind label)~%  (no-variables-in-data-mixin ~A))~%~%"
               model)
+      (when has-meta-kind
+        (format stream "(define-predicate nh-meta-kind (entity meta-kind)~%  (no-variables-in-data-mixin ~A))~%~%"
+                model))
       (when has-absent
         (format stream "(define-predicate absent-fact (subject predicate)~%  (no-variables-in-data-mixin ~A))~%~%"
                 model))
@@ -317,7 +351,10 @@
               (tsym (joshua-sanitize-symbol (or (entity-type-slug e) (vocab-string (entity-meta-kind e))) "general"))
               (label (or (entity-canonical-name e) (entity-slug e))))
           (format stream "  (tell [nh-entity ~A ~A ~A] :justification :premise)~%"
-                  esym tsym (joshua-lisp-string label encoding))))
+                  esym tsym (joshua-lisp-string label encoding))
+          (when has-meta-kind
+            (format stream "  (tell [nh-meta-kind ~A ~A] :justification :premise)~%"
+                    esym (joshua-sanitize-symbol (vocab-string (entity-meta-kind e)) "general")))))
       (dolist (f facts)
         (let ((subj (joshua-entity-symbol (fact-subject f) cid))
               (pred (joshua-sanitize-symbol (fact-predicate f) "pred"))
@@ -455,17 +492,30 @@
 
 (defun joshua-sexp->string (val field)
   (cond ((stringp val) val)
-        ((and (consp val) (eq (first val) :sym)) (string-downcase (second val)))
+        ((and (consp val) (member (first val) '(:sym :kw))) (string-downcase (second val)))
         ((keywordp val) (string-downcase (symbol-name val)))
         (t (invalid field "Expected a string or symbol for ~A, got ~S." field val))))
+
+(defun joshua-resolve-entity-ref (val cluster-id &key (field "ref"))
+  "Resolve VAL to a QID, decoding Joshua external cluster--slug symbols back to cluster#slug."
+  (if (and (consp val) (eq (first val) :sym))
+      (let* ((text (string-downcase (second val)))
+             (sep (search "--" text)))
+        (if (and sep (> sep 0) (< (+ sep 2) (length text)))
+            (let ((left (subseq text 0 sep))
+                  (right (subseq text (+ sep 2))))
+              (if (and (valid-cluster-id-p left) (valid-slug-p right))
+                  (make-qid left right)
+                  (resolve-ref text cluster-id :field field)))
+            (resolve-ref text cluster-id :field field)))
+      (resolve-ref (joshua-sexp->string val field) cluster-id :field field)))
 
 (defun joshua-sexp->object-ref (val cluster-id)
   (cond
     ((eq val :absent) (make-absent-object))
     ((and (consp val) (eq (first val) :absent) (null (rest val))) (make-absent-object))
     ((and (consp val) (eq (first val) :entity))
-     (make-entity-object (resolve-ref (joshua-sexp->string (second val) "object.entity")
-                                      cluster-id :field "object.entity")))
+     (make-entity-object (joshua-resolve-entity-ref (second val) cluster-id :field "object.entity")))
     ((and (consp val) (eq (first val) :literal))
      (let* ((lval (second val))
             (raw-dt (third val))
@@ -474,7 +524,7 @@
                                :field "object.datatype"))))
        (make-literal-object (if (and (consp lval) (eq (first lval) :sym)) (second lval) lval) dt)))
     ((and (consp val) (eq (first val) :sym))
-     (make-entity-object (resolve-ref (string-downcase (second val)) cluster-id :field "object")))
+     (make-entity-object (joshua-resolve-entity-ref val cluster-id :field "object")))
     ((stringp val)
      (if (valid-qid-p val)
          (make-entity-object val)
@@ -527,7 +577,7 @@
             (invalid "object" "Derivation record is missing :object."))
           (unless (and (realp conf) (<= 0 conf 1))
             (invalid "confidence" "Derivation :confidence ~S is not in [0, 1]." conf))
-          (let* ((subject (resolve-ref (joshua-sexp->string subj-raw "subject") cluster-id :field "subject"))
+          (let* ((subject (joshua-resolve-entity-ref subj-raw cluster-id :field "subject"))
                  (predicate (check-slug (joshua-sexp->string pred-raw "predicate") :field "predicate"))
                  (object (joshua-sexp->object-ref obj-raw cluster-id))
                  (rule-name (joshua-sexp->string rule-raw "rule"))

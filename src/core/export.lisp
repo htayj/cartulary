@@ -675,7 +675,7 @@ Returns (values prepared-snapshot metadata-plist)."
             (batched-facts '()))
         (loop for line = (read-line source nil)
               while line
-              unless (string= (string-trim " " line) "")
+              unless (string= (string-trim '(#\Space #\Tab #\Return) line) "")
                 do (let* ((json (parse-json line))
                           (wire-rec (gethash "record" json)))
                      (cond
@@ -748,13 +748,28 @@ Returns (values prepared-snapshot metadata-plist)."
                   (values num t)))
             (error () (values nil nil))))))))
 
+(defparameter *sexp-known-keywords*
+  (let ((table (make-hash-table :test 'equal)))
+    (dolist (kw '(:entity :relation-data :version :schema :area :areas :name :domains :types
+                  :attributes :unique :index :inverse :no-nulls :read-only :set-of :single-valued
+                  :statice-null :derived :subject :predicate :object :rule :rule-name
+                  :antecedents :out-antecedents :confidence :source-ref :literal :absent
+                  :string :integer :decimal :boolean :date :json
+                  :manifest :cluster :entities :active-facts :retracted-filtered :ref
+                  :tms :ltms :default :retracted-ids :e :r :s :i :f :b :a))
+      (setf (gethash (symbol-name kw) table) kw))
+    table)
+  "Closed allowlist of keywords recognized by SEXP-PARSE-ATOM without interning untrusted tokens.")
+
 (defun sexp-parse-atom (token)
   (let ((upper (string-upcase token)))
     (cond ((string= upper "T") t)
           ((string= upper "NIL") nil)
           ((string= upper "STATICE-MODEL::THE-NULL-VALUE") :statice-null)
           ((and (> (length token) 1) (char= (char token 0) #\:))
-           (intern (string-upcase (subseq token 1)) :keyword))
+           (let ((name (subseq token 1)))
+             (or (gethash (string-upcase name) *sexp-known-keywords*)
+                 (list :kw name))))
           (t (multiple-value-bind (num ok) (sexp-parse-number token)
                (if ok num (list :sym token)))))))
 

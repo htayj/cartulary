@@ -17,6 +17,7 @@
           id)))
 
 (defmethod list-cluster-records ((backend oxigraph-backend) &key layer)
+  (when layer (check-vocab 'layer-kind layer :field "layer"))
   (let* ((quads (construct backend
                            (format nil "GRAPH <~A> { ?s a <~A> ; ?p ?o }" +meta+ (class-iri 'cluster))))
          (clusters (decode-records quads nil)))
@@ -282,20 +283,40 @@
         (setf (cluster-version cluster) version (cluster-last-commit cluster) commit)
         ;; Set subtraction handles multiple reifiers and simultaneous status changes
         ;; against the final transaction state. Unrelated triples are never deleted.
-        (let ((after (quad-set (cons cluster updated) cluster)))
+        (let ((after (quad-set (cons cluster updated) cluster))
+              (renamed-old-qids (loop for (op . args) in (changeset-updates cs)
+                                      when (eq op :entity-rename)
+                                        collect (getf args :old-qid))))
           (update-store backend
                         (with-output-to-string (out)
                           (write-line "DELETE {" out) (write-difference before after out)
                           (write-line "} INSERT {" out)
                           (write-difference after before out
                                             (removed-fact-properties before after (main-graph cluster)))
-                          (format out "} WHERE { ~A }" guard))))
+                          (format out "} WHERE { ~A }" guard)
+                          (when renamed-old-qids
+                            (let ((vg (vec-graph id))
+                                  (iris (mapcar (lambda (q) (term-text (entity-iri q))) renamed-old-qids)))
+                              (format out " ;~%DELETE { GRAPH <~A> { ?e ?vp ?vo } } WHERE { GRAPH <~A> { ~A <~A> ~A } VALUES ?e { ~{~A~^ ~} } GRAPH <~A> { ?e ?vp ?vo } }"
+                                      vg +meta+ subject (cy "lastCommit") commit-lit iris vg)
+                              (format out " ;~%DELETE { GRAPH <~A> { ?vrow ?vrp ?vro } } WHERE { GRAPH <~A> { ~A <~A> ~A } VALUES ?e { ~{~A~^ ~} } GRAPH <~A> { ?vrow <~A> ?e . ?vrow ?vrp ?vro } }"
+                                      vg +meta+ subject (cy "lastCommit") commit-lit iris vg (cy "entity")))))))
         (unless (ask-store backend
                            (format nil "GRAPH <~A> { ~A <~A> ~A ; <~A> ~D }"
                                    +meta+ subject (cy "lastCommit") commit-lit (cy "version") version))
           (let ((current (read-cluster backend id)))
             (error 'stale-cluster-version :expected expected :actual (if current (cluster-version current) 0))))
         version))))
+
+(defun check-justification-targets (snapshot)
+  (let ((fact-ids (make-hash-table :test 'equal)))
+    (dolist (f (snapshot-facts snapshot))
+      (setf (gethash (fact-id f) fact-ids) t))
+    (dolist (j (snapshot-justifications snapshot))
+      (unless (gethash (justification-fact-id j) fact-ids)
+        (error 'backend-error :backend "oxigraph" :cause "missing fact"
+               :message (format nil "Justification ~A references missing fact ~A."
+                                (justification-id j) (justification-fact-id j)))))))
 
 (defmethod replace-cluster-snapshot ((backend oxigraph-backend) cluster-id snapshot &key (if-exists :error))
   (check-cluster-id cluster-id)
@@ -314,13 +335,19 @@
              (after (quad-set (cons cluster records) cluster))
              (empty (make-hash-table :test 'equal)))
         (dolist (r records) (check-owner r cluster-id))
-        (when old
-          (update-store backend
-                        (format nil "DROP SILENT GRAPH <~A> ; DROP SILENT GRAPH <~A> ; DROP SILENT GRAPH <~A> ; DROP SILENT GRAPH <~A> ; DELETE WHERE { GRAPH <~A> { ~A ?p ?o } }"
-                                (main-graph old) (prov-graph cluster-id) (work-graph cluster-id)
-                                (vec-graph cluster-id) +meta+ (term-text (cluster-iri cluster-id)))))
+        (check-justification-targets snapshot)
+        ;; Single atomic SPARQL Update: preserve review_events in prov-graph (never DROP prov-graph!)
+        ;; while clearing old cluster graphs and inserting the new snapshot.
         (update-store backend
                       (with-output-to-string (out)
+                        (when old
+                          (format out "DROP SILENT GRAPH <~A> ;~%" (main-graph old))
+                          (format out "DELETE { GRAPH <~A> { ?s ?p ?o } } WHERE { GRAPH <~A> { ?s ?p ?o . FILTER NOT EXISTS { ?s a <~A> } } } ;~%"
+                                  (prov-graph cluster-id) (prov-graph cluster-id) (class-iri 'event))
+                          (format out "DROP SILENT GRAPH <~A> ;~%" (work-graph cluster-id))
+                          (format out "DROP SILENT GRAPH <~A> ;~%" (vec-graph cluster-id))
+                          (format out "DELETE WHERE { GRAPH <~A> { ~A ?p ?o } } ;~%"
+                                  +meta+ (term-text (cluster-iri cluster-id))))
                         (write-line "INSERT DATA {" out)
                         (write-difference after empty out)
                         (write-line "}" out)))
@@ -342,7 +369,9 @@
     pack))
 
 (defmethod list-events ((backend oxigraph-backend) &key since cluster-id limit)
-  (when limit (check-type limit (integer 0 *)))
+  (when limit
+    (unless (and (integerp limit) (>= limit 0))
+      (invalid "limit" "~S is not a non-negative integer." limit)))
   ;; LIMIT the event subjects before expanding their properties.
   (let* ((graph (if cluster-id (term-text (prov-graph (check-cluster-id cluster-id))) "?g"))
          (pattern (format nil "{ SELECT ?s ~A WHERE { GRAPH ~A { ?s a <~A> . OPTIONAL { ?s <~A> ?time } }
@@ -356,7 +385,8 @@
               (if (string= ta tb) (string< (event-id a) (event-id b)) (string< ta tb)))))))
 
 (defun pack-vector (vector)
-  (check-type vector (simple-array single-float (384)))
+  (unless (typep vector '(simple-array single-float (384)))
+    (invalid "embedding" "Expected 384 single-floats."))
   (let ((bytes (make-array 1536 :element-type '(unsigned-byte 8))))
     (dotimes (i 384)
       (let ((bits (sb-kernel:single-float-bits (aref vector i))))

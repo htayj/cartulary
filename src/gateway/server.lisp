@@ -74,13 +74,13 @@ CLUSTER-ORIGINS lists exact trusted HTTP(S) origins in addition to loopback."
 
 (defun server-port (server) (hunchentoot:acceptor-port server))
 
-(defun stop-server (server)
+(defun stop-server (server &key soft)
   (alexandria:when-let ((listener (server-event-listener server)))
     (unregister-cluster-change-listener listener)
     (setf (server-event-listener server) nil))
   (bt:with-lock-held ((server-event-lock server))
     (setf (server-stopping-p server) t)
     (broadcast-event-cv server))
-  (hunchentoot:stop server))
+  (hunchentoot:stop server :soft soft))
 
 (export '(start-server server-port stop-server))

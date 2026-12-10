@@ -491,7 +491,7 @@ function mountContainment(el, ctx) {
   }
 
   rebuild(true);
-  requestAnimationFrame(function () { fit(false); });
+  var fitRaf = requestAnimationFrame(function () { fitRaf = null; fit(false); });
   if (ctx.focus && Cart.presentation.isa(ctx.focus.type, 'entity') && boxEls.has(ctx.focus.obj)) select(ctx.focus.obj, {center: true, silent: true});
 
   var api = {
@@ -507,7 +507,11 @@ function mountContainment(el, ctx) {
       if (Cart.presentation.isa(type, 'entity') && forest && forest.nodes.has(obj)) select(obj, {center: true, silent: true});
     },
     refresh: function (nm) { m = nm; rebuild(false); renderStrip(); },
-    unmount: function () { pz.destroy(); if (live.instance === api) live.instance = null; }
+    unmount: function () {
+      if (fitRaf !== null && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(fitRaf); fitRaf = null; }
+      pz.destroy();
+      if (live.instance === api) live.instance = null;
+    }
   };
 }
 

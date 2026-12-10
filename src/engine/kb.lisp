@@ -3,7 +3,7 @@
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (export '(knowledge-base make-kb kb-backend kb-resolver kb-max-retries kb-retry-count
             ensure-cluster-state refresh-cluster-state drop-cluster-state find-cluster
-            with-cluster-lock
+            with-cluster-lock with-read-state reset-cluster-snapshot
             assertion make-assertion assertion-subject assertion-predicate assertion-object
             parse-assertion parse-entity-spec parse-pattern
             list-clusters create-cluster define-type resolve-entity get-review-feed export-cluster-text
@@ -38,6 +38,16 @@ recursive lock; cluster states are rebuilt after each commit and never persisted
 (defmacro with-cluster-lock ((kb cluster-id) &body body)
   `(bt:with-recursive-lock-held ((cluster-lock ,kb ,cluster-id))
      ,@body))
+
+(defmacro with-read-state ((state kb cluster) &body body)
+  "Lazily memoized indexes and the JTMS are not thread-safe: reads hold the cluster lock too.
+CLUSTER may be a CLUSTER record or a cluster-id string."
+  (alexandria:once-only (kb cluster)
+    (let ((cid (gensym "CID")))
+      `(let ((,cid (if (stringp ,cluster) ,cluster (cluster-id ,cluster))))
+         (with-cluster-lock (,kb ,cid)
+           (let ((,state (ensure-cluster-state ,kb ,cid)))
+             ,@body))))))
 
 (defmacro with-cluster-transaction ((kb cluster-id state &key (retry-on-stale t)) &body body)
   "Bind STATE to the current state of CLUSTER-ID and run BODY with lock and CAS retries."
@@ -89,6 +99,17 @@ recursive lock; cluster states are rebuilt after each commit and never persisted
   "Reload CLUSTER-ID from the backend (after a lost compare-and-swap)."
   (drop-cluster-state kb cluster-id)
   (ensure-cluster-state kb cluster-id))
+
+(defun reset-cluster-snapshot (kb cluster-id snapshot &key (if-exists :replace))
+  "Atomically replace CLUSTER-ID's snapshot under its cluster lock, drop cached state and resolver index,
+and reload fresh state."
+  (let ((cid (check-cluster-id cluster-id)))
+    (with-cluster-lock (kb cid)
+      (replace-cluster-snapshot (kb-backend kb) cid snapshot :if-exists if-exists)
+      (drop-cluster-state kb cid)
+      (alexandria:when-let ((resolver (kb-resolver kb)))
+        (drop-cluster-index resolver cid))
+      (ensure-cluster-state kb cid))))
 
 (defun find-cluster (kb cluster-id)
   "The current cluster record of CLUSTER-ID, an instance of its layer class."

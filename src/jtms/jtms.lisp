@@ -28,7 +28,7 @@
   (retracted-p nil)
   (in nil)
   (was-in nil)
-  (label :out :type keyword)
+  (current-label :out :type keyword)
   (was-label :out :type keyword)
   (support nil)
   (justifications '() :type list)
@@ -177,9 +177,9 @@
          (n (length nodes)))
     (loop for node across nodes
           do (setf (node-was-in node) (node-in node)
-                   (node-was-label node) (node-label node)
+                   (node-was-label node) (node-current-label node)
                    (node-in node) nil
-                   (node-label node) :out
+                   (node-current-label node) :out
                    (node-support node) nil))
     (let ((definitely-in (make-array n :element-type 'bit :initial-element 0))
           (possibly-in nil))
@@ -194,14 +194,14 @@
             for node = (aref nodes idx)
             do (cond ((= 1 (sbit definitely-in idx))
                       (setf (node-in node) t
-                            (node-label node) :in))
+                            (node-current-label node) :in))
                      ((= 1 (sbit possibly-in idx))
                       (setf (node-in node) nil
-                            (node-label node) :unknown
+                            (node-current-label node) :unknown
                             (node-support node) nil))
                      (t
                       (setf (node-in node) nil
-                            (node-label node) :out
+                            (node-current-label node) :out
                             (node-support node) nil)))))
     (let ((went-in '()) (went-out '()))
       (loop for node across nodes
@@ -220,9 +220,9 @@
         (stack '()))
     (loop for node across nodes
           do (setf (node-was-in node) (node-in node)
-                   (node-was-label node) (node-label node)
+                   (node-was-label node) (node-current-label node)
                    (node-in node) nil
-                   (node-label node) :out
+                   (node-current-label node) :out
                    (node-support node) nil))
     (loop for link across links
           do (setf (link-out-count link) (link-antecedent-count link))
@@ -233,7 +233,7 @@
                     (node (link-consequent link)))
                (unless (node-in node)
                  (setf (node-in node) t
-                       (node-label node) :in
+                       (node-current-label node) :in
                        (node-support node) link)
                  (dolist (consequence (node-consequences node))
                    (when (and (zerop (decf (link-out-count consequence)))
@@ -251,9 +251,13 @@
   (let ((node (find-node jtms id)))
     (and node (node-in node))))
 
+(defun node-label (jtms id)
+  (let ((node (find-node jtms id)))
+    (and node (node-current-label node))))
+
 (defun node-unknown-p (jtms id)
   (let ((node (find-node jtms id)))
-    (and node (eq (node-label node) :unknown))))
+    (and node (eq (node-current-label node) :unknown))))
 
 (defun node-permanently-retracted-p (jtms id)
   (let ((node (find-node jtms id)))
@@ -267,7 +271,7 @@
 
 (defun in-node-ids (jtms) (fact-node-ids jtms #'node-in))
 (defun out-node-ids (jtms) (fact-node-ids jtms (complement #'node-in)))
-(defun unknown-node-ids (jtms) (fact-node-ids jtms (lambda (n) (eq (node-label n) :unknown))))
+(defun unknown-node-ids (jtms) (fact-node-ids jtms (lambda (n) (eq (node-current-label n) :unknown))))
 
 (defun set-premise (jtms id in)
   "Enable or disable ID's premise justifications (e.g. flip gate:<rev>), then relabel.
@@ -308,7 +312,8 @@
 
 (defun out-cause (node memo)
   "For an OUT node: :retracted with the smallest retracted root reachable through OUT
-antecedents, else :blocked when only OUT synthetic premises (gates) are reachable."
+antecedents, else :blocked when only OUT synthetic premises (gates), :unknown cycles,
+or active out-antecedents defeat it."
   (multiple-value-bind (cached found) (gethash node memo)
     (when found
       (return-from out-cause (values (car cached) (cdr cached)))))
@@ -319,6 +324,7 @@ antecedents, else :blocked when only OUT synthetic premises (gates) are reachabl
            (setf root (node-id node)))
           ((and (null (node-fact node)) (null (node-justifications node))) (setf blocked t))
           ((and (null (node-fact node)) (premise-links node)) (setf blocked t))
+          ((eq (node-current-label node) :unknown) (setf blocked t))
           (t
            (dolist (link (node-justifications node))
              (when (link-enabled link)
@@ -328,7 +334,10 @@ antecedents, else :blocked when only OUT synthetic premises (gates) are reachabl
                      (case kind
                        (:retracted (when (and cause (or (null root) (string< cause root)))
                                      (setf root cause)))
-                       (:blocked (setf blocked t))))))))))
+                       (:blocked (setf blocked t))))))
+               (when (some (lambda (out-ant) (not (eq (node-current-label out-ant) :out)))
+                           (link-out-antecedents link))
+                 (setf blocked t))))))
     (let ((result (if (or root (not blocked)) (cons :retracted root) (cons :blocked nil))))
       (setf (gethash node memo) result)
       (values (car result) (cdr result)))))
@@ -336,7 +345,7 @@ antecedents, else :blocked when only OUT synthetic premises (gates) are reachabl
 (defun project (node memo)
   (cond ((null (node-fact node)) (values nil nil))
         ((node-in node)
-         (values (if (member (node-status node) '(:active :disputed :human-verified))
+         (values (if (member (node-status node) +live-fact-statuses+)
                      (node-status node)
                      :active)
                  nil))
@@ -449,7 +458,7 @@ enabled justification. Cycles among OUT nodes are cut with empty antecedents."
                  (json-object
                   "fact_id" (node-id node)
                   "status" (if status (vocab-string status) 'null)
-                  "label" (vocab-string (node-label node))
+                  "label" (vocab-string (node-current-label node))
                   "support" (if (and link (link-support link)) (vocab-string (link-support link)) 'null)
                   "mnemonic" (json-or-null (link-mnemonic link))
                   "rule" (json-or-null (and link (link-rule-name link)))

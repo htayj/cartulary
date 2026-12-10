@@ -83,9 +83,10 @@ and explicit initargs override the connection settings."
                   derivations, review_events, entity_vectors CASCADE")))
 
 (defmethod list-cluster-records ((backend postgres-backend) &key layer)
+  (when layer (check-vocab 'layer-kind layer :field "layer"))
   (with-backend (backend)
     (query-records 'cluster "WHERE $1::text IS NULL OR layer_kind = $1 ORDER BY id"
-                   (if layer (vocab-string (check-vocab 'layer-kind layer)) :null))))
+                   (if layer (vocab-string layer) :null))))
 
 (defmethod load-cluster-snapshot ((backend postgres-backend) cluster-id &key (include-justifications t))
   (with-backend (backend)
@@ -116,8 +117,11 @@ and explicit initargs override the connection settings."
         (error 'stale-cluster-version :expected expected
                :actual (or (pg:query "SELECT version FROM clusters WHERE id = $1" id :single) 0)))
       (when (and record (plusp expected))
+        (let ((existing-layer (pg:query "SELECT layer_kind FROM clusters WHERE id = $1" id :single)))
+          (when (and existing-layer (string/= existing-layer (vocab-string (cluster-layer-kind record))))
+            (invalid "layer_kind" "The layer kind of ~A cannot change." id)))
         (pg:execute "UPDATE clusters c SET description = r.description, prefix = r.prefix,
-                       layer_kind = r.layer_kind, gate_status = r.gate_status, parent_revision_id = r.parent_revision_id,
+                       gate_status = r.gate_status, parent_revision_id = r.parent_revision_id,
                        imported_cluster_ids = r.imported_cluster_ids
                      FROM jsonb_populate_record(NULL::clusters, $2) r WHERE c.id = $1"
                     id (json-string (encode-row record id))))
@@ -204,6 +208,8 @@ and explicit initargs override the connection settings."
                  (pg:execute "UPDATE synthesis_profiles SET active = $3 WHERE synth_cluster_id = $1 AND id = $2"
                              cluster-id (arg :profile-id) (if (arg :active) "true" "false")))
                 (:cluster-gate
+                 (unless (string= (arg :cluster-id) cluster-id)
+                   (invalid "cluster" "Gate update for ~A inside a changeset for ~A." (arg :cluster-id) cluster-id))
                  (pg:execute "UPDATE clusters SET gate_status = $3 WHERE id = $1 AND id = $2"
                              cluster-id (arg :cluster-id) (vocab-string (arg :gate-status))))
                 (:rule-delete
@@ -212,7 +218,34 @@ and explicit initargs override the connection settings."
                  (pg:execute "DELETE FROM rules WHERE cluster_id = $1 AND name = $2"
                              cluster-id (arg :name))))))
         (when (zerop count)
-          (invalid "update" "~A has no matching record in cluster ~A." op cluster-id))))))
+          (ecase op
+            (:fact-status
+             (error 'fact-not-found :id (arg :fact-id)
+                                    :message (format nil "Fact ~A does not exist in cluster ~A." (arg :fact-id) cluster-id)))
+            ((:entity-define :entity-aliases :entity-tombstone)
+             (error 'entity-not-found :id (arg :qid)
+                                      :message (format nil "Entity ~A does not exist in cluster ~A." (arg :qid) cluster-id)))
+            (:entity-rename
+             (error 'entity-not-found :id (arg :old-qid)
+                                      :message (format nil "Entity ~A does not exist in cluster ~A." (arg :old-qid) cluster-id)))
+            (:justification-detail
+             (error 'not-found :kind "justification" :id (arg :justification-id)
+                               :message (format nil "Justification ~A does not exist in cluster ~A." (arg :justification-id) cluster-id)))
+            (:anchor-coverage
+             (error 'not-found :kind "source-anchor" :id (arg :anchor-id)
+                               :message (format nil "Anchor ~A does not exist in cluster ~A." (arg :anchor-id) cluster-id)))
+            (:derivation-status
+             (error 'not-found :kind "derivation" :id (arg :derivation-id)
+                               :message (format nil "Derivation ~A does not exist in cluster ~A." (arg :derivation-id) cluster-id)))
+            (:profile-active
+             (error 'not-found :kind "synthesis-profile" :id (arg :profile-id)
+                               :message (format nil "Synthesis profile ~A does not exist in cluster ~A." (arg :profile-id) cluster-id)))
+            (:cluster-gate
+             (error 'cluster-not-found :id cluster-id
+                                       :message (format nil "Cluster ~A does not exist." cluster-id)))
+            (:rule-delete
+             (error 'not-found :kind "rule" :id (arg :name)
+                               :message (format nil "Rule ~A does not exist in cluster ~A." (arg :name) cluster-id)))))))))
 
 (defmethod commit-changeset ((backend postgres-backend) changeset)
   ;; Replicas queue per cluster on a transaction-scoped advisory lock; the version CAS still
@@ -299,9 +332,13 @@ and explicit initargs override the connection settings."
     (pg:with-transaction ()
       (dolist (question (competency-pack-questions pack))
         (check-type question competency-question)
-        (upsert-record question)))))
+        (upsert-record question))))
+  pack)
 
 (defmethod list-events ((backend postgres-backend) &key since cluster-id limit)
+  (when limit
+    (unless (and (integerp limit) (>= limit 0))
+      (invalid "limit" "~S is not a non-negative integer." limit)))
   (with-backend (backend)
     (query-records 'event "WHERE ($1::timestamptz IS NULL OR created_at > $1)
                              AND ($2::text IS NULL OR cluster_id = $2)
@@ -318,7 +355,8 @@ and explicit initargs override the connection settings."
                      VALUES ($1, $2, $3, $4, $5::vector)
                      ON CONFLICT (cluster_id, model, qid) DO UPDATE
                      SET text_hash = EXCLUDED.text_hash, embedding = EXCLUDED.embedding"
-                    cluster-id qid model hash (json-string embedding))))))
+                    cluster-id qid model hash (json-string embedding)))))
+  (length rows))
 
 (defmethod load-entity-vectors ((backend postgres-backend) cluster-id model)
   (with-backend (backend)

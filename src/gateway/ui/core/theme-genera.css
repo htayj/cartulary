@@ -30,15 +30,21 @@ html[data-theme^=genera] .toast.warn{border-left-color:var(--g-warn)}
 html[data-theme^=genera] .toast.bad{border-left-color:var(--g-bad)}
 html[data-theme^=genera] input,html[data-theme^=genera] select,html[data-theme^=genera] textarea,html[data-theme^=genera] button.act,html[data-theme^=genera] button.more{border:1px solid var(--g-fg);border-radius:0;background:var(--g-bg);color:var(--g-fg)}
 html[data-theme^=genera] button.act.primary{background:var(--g-fg);color:var(--g-bg)}
-html[data-theme^=genera] .pill,html[data-theme^=genera] .meta{border-radius:0;color:var(--g-fg);border-color:var(--g-fg)}
+html[data-theme^=genera] .pill{border-radius:0;color:var(--g-fg);border-color:var(--g-fg)}
+html[data-theme^=genera] .meta{border-radius:0}
 html[data-theme^=genera] .pill.ok,html[data-theme^=genera] .pill.ready{color:var(--g-ok);border-color:var(--g-ok)}
 html[data-theme^=genera] .pill.warn,html[data-theme^=genera] .pill.draft{color:var(--g-warn);border-color:var(--g-warn)}
 html[data-theme^=genera] .pill.bad,html[data-theme^=genera] .pill.blocked{color:var(--g-bad);border-color:var(--g-bad)}
 html[data-theme^=genera] .pill.layer{color:var(--g-acc);border-color:var(--g-acc)}
-html[data-theme^=genera] .meta-concept{color:var(--g-acc);border-color:var(--g-acc)}
-html[data-theme^=genera] .meta-relation{color:var(--g-rel);border-color:var(--g-rel)}
-html[data-theme^=genera] .meta-invariant{color:var(--g-inv);border-color:var(--g-inv)}
-html[data-theme^=genera] .meta-operation{color:var(--g-op);border-color:var(--g-op)}
+html[data-theme^=genera] .meta-concept{color:var(--meta-concept);border-color:var(--meta-concept)}
+html[data-theme^=genera] .meta-relation{color:var(--meta-relation);border-color:var(--meta-relation)}
+html[data-theme^=genera] .meta-invariant{color:var(--meta-invariant);border-color:var(--meta-invariant)}
+html[data-theme^=genera] .meta-operation{color:var(--meta-operation);border-color:var(--meta-operation)}
+html[data-theme^=genera] .meta-lifecycle-state{color:var(--meta-lifecycle-state);border-color:var(--meta-lifecycle-state)}
+html[data-theme^=genera] .meta-scenario{color:var(--meta-scenario);border-color:var(--meta-scenario)}
+html[data-theme^=genera] .meta-component{color:var(--meta-component);border-color:var(--meta-component)}
+html[data-theme^=genera] .meta-stub{color:var(--meta-stub);border-color:var(--meta-stub)}
+html[data-theme^=genera] .meta-general{color:var(--meta-general);border-color:var(--meta-general)}
 html[data-theme^=genera] .card,html[data-theme^=genera] table,html[data-theme^=genera] .pane-wrap{border:1px solid var(--g-fg);border-radius:0}
 html[data-theme^=genera] th{color:var(--g-fg);border-bottom:1px solid var(--g-fg)}
 html[data-theme^=genera] td{border-bottom:1px solid var(--g-sub)}

@@ -48,21 +48,21 @@ systems is the job of Layer 2 alignments."
 
 (defmethod tell :before ((kb knowledge-base) (cluster source-catalog-cluster) assertions
                          &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version)
-  (declare (ignore source-ref confidence on-conflict entities))
+  (declare (ignore agent-id source-ref confidence on-conflict entities))
   (let ((state (tell-state kb cluster)))
     (check-expected-version state expected-version)
-    (let ((wm (state-wm (ensure-pillar-definitions kb state :agent-id agent-id))))
+    (let ((wm (state-wm state)))
       (check-catalog-anchors cluster wm (as-list source-anchor-keys))
       (check-catalog-assertions cluster wm (parse-assertions assertions (cluster-id cluster))))))
 
 (defmethod mutate :before ((kb knowledge-base) (cluster source-catalog-cluster)
-                           &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict)
-  (declare (ignore source-ref untells entities on-conflict))
+                           &key expected-version agent-id source-ref source-anchor-keys untells entities facts deletes on-conflict)
+  (declare (ignore agent-id source-ref untells entities deletes on-conflict))
   (let ((assertions (parse-optional-assertions facts (cluster-id cluster))))
     (when assertions
       (let ((state (tell-state kb cluster)))
         (check-expected-version state expected-version)
-        (let ((wm (state-wm (ensure-pillar-definitions kb state :agent-id agent-id))))
+        (let ((wm (state-wm state)))
           (check-catalog-anchors cluster wm (as-list source-anchor-keys))
           (check-catalog-assertions cluster wm assertions))))))
 

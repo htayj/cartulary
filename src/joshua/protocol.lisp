@@ -154,8 +154,8 @@
                                                           name arg-names (if ltms-p :ltms :default)))
                                (when dt (list :literal-datatype dt)))))
             ;; Only declare predicate-def if not already declared with a different value-kind
-            (let* ((wm (engine:state-wm (engine:ensure-cluster-state (jenv-kb env) (jenv-cluster-id env))))
-                   (existing (engine::wm-predicate-def wm slug)))
+            (let ((existing (engine:with-read-state (state (jenv-kb env) (jenv-cluster-id env))
+                              (engine::wm-predicate-def (engine:state-wm state) slug))))
               (unless existing
                 ;; Don't lock binary predicates to :entity if they might carry literal values;
                 ;; declare :entity only when arity=2? Wait: binary Joshua predicates can carry literals too!
@@ -355,41 +355,42 @@
     (when (null env)
       (return-from predication-truth-value
         (if (predicationp pred-or-id) (%predication-truth-value pred-or-id) *unknown*)))
-    (let* ((wm (engine:state-wm (engine:ensure-cluster-state (jenv-kb env) (jenv-cluster-id env))))
-           (pred (if (predicationp pred-or-id)
-                     (or (gethash (statement-canonical-key (predication-statement pred-or-id))
-                                  (jenv-canonical-by-key env))
-                         pred-or-id)
-                     (gethash pred-or-id (jenv-canonical-by-fid env))))
-           (fid (cond ((stringp pred-or-id) pred-or-id)
-                      (pred (predication-fact-id pred))
-                      (t nil)))
-           (ltms-key (when pred (format nil "~S" (statement-canonical-key (predication-statement pred)))))
-           (ltms-tv (when ltms-key (ltms:node-truth (jenv-ltms env) ltms-key))))
-      ;; Check LTMS contradiction / explicit false first
-      (when (eq ltms-tv :contradictory)
-        (return-from predication-truth-value *contradictory*))
-      (when (and ltms-key (gethash ltms-key (jenv-ltms-false-keys env)))
-        (let ((fact-live (and fid (let ((f (engine::wm-fact wm fid))) (and f (engine::live-fact-p f))))))
-          (return-from predication-truth-value (if fact-live *contradictory* *false*))))
-      (when (eq ltms-tv :false)
-        (return-from predication-truth-value *false*))
-      ;; Check live Cartulary fact (persisted or forward-derived)
-      (when fid
-        (let ((fact (engine::wm-fact wm fid)))
-          (when (and fact (engine::live-fact-p fact))
-            (return-from predication-truth-value *true*))))
-      ;; Also check by matching triple in WM (for forward-derived facts whose canonical wasn't looked up yet)
-      (when (and pred (not (predication-has-variables-p pred)))
-        (multiple-value-bind (subj pslug obj) (ground-statement->triple env (predication-statement pred))
-          (let* ((okey (engine:object-ref-key obj))
-                 (match (find okey (engine::wm-facts-about wm subj pslug)
-                              :key #'engine::fact-object-key :test #'string=)))
-            (when match
-              (setf (predication-fact-id pred) (core:fact-id match)
-                    (gethash (core:fact-id match) (jenv-canonical-by-fid env)) pred)
-              (return-from predication-truth-value *true*)))))
-      *unknown*)))
+    (engine:with-read-state (state (jenv-kb env) (jenv-cluster-id env))
+      (let* ((wm (engine:state-wm state))
+             (pred (if (predicationp pred-or-id)
+                       (or (gethash (statement-canonical-key (predication-statement pred-or-id))
+                                    (jenv-canonical-by-key env))
+                           pred-or-id)
+                       (gethash pred-or-id (jenv-canonical-by-fid env))))
+             (fid (cond ((stringp pred-or-id) pred-or-id)
+                        (pred (predication-fact-id pred))
+                        (t nil)))
+             (ltms-key (when pred (format nil "~S" (statement-canonical-key (predication-statement pred)))))
+             (ltms-tv (when ltms-key (ltms:node-truth (jenv-ltms env) ltms-key))))
+        ;; Check LTMS contradiction / explicit false first
+        (when (eq ltms-tv :contradictory)
+          (return-from predication-truth-value *contradictory*))
+        (when (and ltms-key (gethash ltms-key (jenv-ltms-false-keys env)))
+          (let ((fact-live (and fid (let ((f (engine::wm-fact wm fid))) (and f (engine::live-fact-p f))))))
+            (return-from predication-truth-value (if fact-live *contradictory* *false*))))
+        (when (eq ltms-tv :false)
+          (return-from predication-truth-value *false*))
+        ;; Check live Cartulary fact (persisted or forward-derived)
+        (when fid
+          (let ((fact (engine::wm-fact wm fid)))
+            (when (and fact (engine::live-fact-p fact))
+              (return-from predication-truth-value *true*))))
+        ;; Also check by matching triple in WM (for forward-derived facts whose canonical wasn't looked up yet)
+        (when (and pred (not (predication-has-variables-p pred)))
+          (multiple-value-bind (subj pslug obj) (ground-statement->triple env (predication-statement pred))
+            (let* ((okey (engine:object-ref-key obj))
+                   (match (find okey (engine::wm-facts-about wm subj pslug)
+                                :key #'engine::fact-object-key :test #'string=)))
+              (when match
+                (setf (predication-fact-id pred) (core:fact-id match)
+                      (gethash (core:fact-id match) (jenv-canonical-by-fid env)) pred)
+                (return-from predication-truth-value *true*)))))
+        *unknown*))))
 
 ;;; Robinson unification (for N-ary patterns & variable-bearing stored facts)
 
@@ -400,8 +401,17 @@
                      (when cell (setf term (cdr cell)) t))))
   term)
 
+(defun unify-occurs-p (var term subst)
+  "True when logic variable VAR occurs anywhere in TERM under SUBST."
+  (let ((t-val (unify-deref term subst)))
+    (cond ((eq var t-val) t)
+          ((consp t-val)
+           (or (unify-occurs-p var (car t-val) subst)
+               (unify-occurs-p var (cdr t-val) subst)))
+          (t nil))))
+
 (defun unify-terms (a b subst)
-  "Unify terms A and B under alist SUBST. → (values new-subst ok-p)."
+  "Unify terms A and B under alist SUBST with occurs check. → (values new-subst ok-p)."
   (let ((x (unify-deref a subst))
         (y (unify-deref b subst)))
     (cond
@@ -410,9 +420,13 @@
       ((and (symbolp x) (symbolp y) (eq x y))
        (values subst t))
       ((logic-variable-p x)
-       (values (acons x y subst) t))
+       (if (unify-occurs-p x y subst)
+           (values nil nil)
+           (values (acons x y subst) t)))
       ((logic-variable-p y)
-       (values (acons y x subst) t))
+       (if (unify-occurs-p y x subst)
+           (values nil nil)
+           (values (acons y x subst) t)))
       ((and (consp x) (consp y))
        (multiple-value-bind (s1 ok1) (unify-terms (car x) (car y) subst)
          (if ok1 (unify-terms (cdr x) (cdr y) s1) (values nil nil))))
@@ -487,10 +501,10 @@ Supports :JUSTIFICATION :NONE (index as unknown), multi-support TELL, and LTMS *
                            (payload (core:json-object "_joshua_var_stmt"
                                                       (map 'vector (lambda (a) (encode-json-arg env a)) (rest stmt))))
                            (subj (or (and (predication-fact-id canon)
-                                          (let ((f (engine::wm-fact
-                                                    (engine:state-wm (engine:ensure-cluster-state kb cid))
-                                                    (predication-fact-id canon))))
-                                            (and f (core:fact-subject f))))
+                                          (engine:with-read-state (state kb cid)
+                                            (let ((f (engine::wm-fact (engine:state-wm state)
+                                                                      (predication-fact-id canon))))
+                                              (and f (core:fact-subject f)))))
                                      (core:make-qid cid (format nil "var-fact-~A" (core:make-uuid-v7)))))
                            (res (core:tell kb cid
                                            (list (list :subject subj
@@ -537,15 +551,16 @@ Supports :JUSTIFICATION :NONE (index as unknown), multi-support TELL, and LTMS *
                           pred-or-id)))
            (or (predication-fact-id canon)
                (when (not (predication-has-variables-p canon))
-                 (let ((wm (engine:state-wm (engine:ensure-cluster-state (jenv-kb env) (jenv-cluster-id env)))))
-                   (multiple-value-bind (subj pslug obj) (ground-statement->triple env (predication-statement canon))
-                     (let ((match (find (engine:object-ref-key obj)
-                                        (engine::wm-facts-about wm subj pslug)
-                                        :key #'engine::fact-object-key :test #'string=)))
-                       (when match
-                         (setf (predication-fact-id canon) (core:fact-id match)
-                               (gethash (core:fact-id match) (jenv-canonical-by-fid env)) canon)
-                         (core:fact-id match)))))))))
+                 (engine:with-read-state (state (jenv-kb env) (jenv-cluster-id env))
+                   (let ((wm (engine:state-wm state)))
+                     (multiple-value-bind (subj pslug obj) (ground-statement->triple env (predication-statement canon))
+                       (let ((match (find (engine:object-ref-key obj)
+                                          (engine::wm-facts-about wm subj pslug)
+                                          :key #'engine::fact-object-key :test #'string=)))
+                         (when match
+                           (setf (predication-fact-id canon) (core:fact-id match)
+                                 (gethash (core:fact-id match) (jenv-canonical-by-fid env)) canon)
+                           (core:fact-id match))))))))))
         ((consp pred-or-id)
          (resolve-fact-id env (predication-maker pred-or-id)))
         (t nil)))
@@ -574,12 +589,13 @@ Preserves canonical predication identity and enables clean restoration on re-TEL
          (fid (resolve-fact-id env predication-or-id)))
     (unless fid
       (error 'joshua-error :message (format nil "Cannot unjustify ~S: not stored in database." predication-or-id)))
-    (let* ((wm (engine:state-wm (engine:ensure-cluster-state kb cid)))
-           (justs (remove-if #'core:justification-disabled-p
-                             (gethash fid (engine::wm-justifications-by-fact wm))))
-           (target (if justification
-                       (find-if (lambda (j) (justification-matches-spec-p j justification)) justs)
-                       (first justs))))
+    (let ((target (engine:with-read-state (state kb cid)
+                    (let* ((wm (engine:state-wm state))
+                           (justs (remove-if #'core:justification-disabled-p
+                                             (gethash fid (engine::wm-justifications-by-fact wm)))))
+                      (if justification
+                          (find-if (lambda (j) (justification-matches-spec-p j justification)) justs)
+                          (first justs))))))
       (unless target
         (error 'joshua-error
                :message (format nil "No matching enabled justification~@[ ~S~] on ~S."
@@ -591,7 +607,7 @@ Preserves canonical predication identity and enables clean restoration on re-TEL
              (new-status (getf res :fact-status)))
         (when canon
           (let ((old-tv (%predication-truth-value canon))
-                (new-tv (if (member new-status '(:active :disputed :human-verified)) *true* *unknown*)))
+                (new-tv (if (member new-status core:+live-fact-statuses+) *true* *unknown*)))
             (setf (%predication-truth-value canon) new-tv)
             (when (and (not (eq old-tv new-tv)) (jenv-truth-change-hook env))
               (funcall (jenv-truth-change-hook env) canon old-tv new-tv))))
@@ -630,16 +646,17 @@ Never consults backward rules or question handlers."
                      :do-questions nil
                      :include-inferred nil)
                (dolist (fid (nreverse matched-fids))
-                 (let ((wm (engine:state-wm (engine:ensure-cluster-state kb cid))))
-                   (when (and (engine::wm-persisted-fact-p wm fid)
-                              (engine::live-fact-p (engine::wm-fact wm fid)))
-                     (core:untell kb cid fid :reason reason :agent-id (or agent-id "joshua"))
-                     (alexandria:when-let ((c (gethash fid (jenv-canonical-by-fid env))))
-                       (setf (predication-in-database-p c) nil
-                             (%predication-truth-value c) *unknown*)
-                       (remhash (statement-canonical-key (predication-statement c)) (jenv-canonical-by-key env))
-                       (remhash fid (jenv-canonical-by-fid env)))
-                     (push fid retracted))))
+                 (when (engine:with-read-state (state kb cid)
+                         (let ((wm (engine:state-wm state)))
+                           (and (engine::wm-persisted-fact-p wm fid)
+                                (engine::live-fact-p (engine::wm-fact wm fid)))))
+                   (core:untell kb cid fid :reason reason :agent-id (or agent-id "joshua"))
+                   (alexandria:when-let ((c (gethash fid (jenv-canonical-by-fid env))))
+                     (setf (predication-in-database-p c) nil
+                           (%predication-truth-value c) *unknown*)
+                     (remhash (statement-canonical-key (predication-statement c)) (jenv-canonical-by-key env))
+                     (remhash fid (jenv-canonical-by-fid env)))
+                   (push fid retracted)))
                (nreverse retracted))))))))
 
 ;;; Question handlers (for :do-questions t)
@@ -738,7 +755,8 @@ Returns (values cartulary-clause n-ary-tail-spec) where n-ary-tail-spec is non-n
 ;;; %ASK (continuation-passing unification: data -> backward rules -> questions)
 
 (defun %ask (goal continuation &key (do-backward-rules t) (do-questions nil) (include-inferred t) (truth-value *true*))
-  (declare (ignore truth-value))
+  (unless (or (eql truth-value *true*) (eql truth-value *false*))
+    (error 'joshua-error :message (format nil "Unsupported :TRUTH-VALUE ~S in ASK (expected *TRUE* or *FALSE*)." truth-value)))
   (let* ((env (require-joshua-env))
          (kb (jenv-kb env))
          (cid (jenv-cluster-id env))
@@ -749,6 +767,34 @@ Returns (values cartulary-clause n-ary-tail-spec) where n-ary-tail-spec is non-n
                               (member (string-upcase (symbol-name psym)) '("AND" "OR" "NOT") :test #'string=))))
          (pslug (when is-atomic (note-pred-symbol env psym)))
          (delivered-keys (make-hash-table :test 'equal)))
+    ;; Handle :truth-value *false* against LTMS-false canonical predications (never leak *true* matches)
+    (when (eql truth-value *false*)
+      (when is-atomic
+        (let ((matches '()))
+          (maphash (lambda (k canon)
+                     (declare (ignore k))
+                     (when (eql (predication-truth-value canon) *false*)
+                       (let ((cstmt (predication-statement canon)))
+                         (when (and (= (length cstmt) (length stmt))
+                                    (string= (joshua-symbol->slug (first cstmt)) pslug))
+                           (let ((fresh (freshen-statement-vars cstmt)))
+                             (multiple-value-bind (subst ok) (unify-terms (rest stmt) (rest fresh) '())
+                               (when ok
+                                 (let ((bindings
+                                         (loop for vsym in (collect-logic-var-symbols stmt)
+                                               for val = (unify-deref vsym subst)
+                                               collect (cons (logic-variable-name vsym) val))))
+                                   (push (make-derivation :query pred
+                                                          :truth-value *false*
+                                                          :database-predication canon
+                                                          :bindings bindings
+                                                          :proof '((:ltms-false))
+                                                          :source :data)
+                                         matches)))))))))
+                   (jenv-canonical-by-key env))
+          (dolist (deriv (nreverse matches))
+            (funcall continuation deriv))))
+      (return-from %ask (values)))
     (multiple-value-bind (clause nary-tail) (compile-joshua-goal-to-cartulary env stmt)
       (flet ((handle-cartulary-match (q-env proof source)
                (let ((bindings (project-cartulary-env-to-joshua env q-env)))
@@ -793,27 +839,31 @@ Returns (values cartulary-clause n-ary-tail-spec) where n-ary-tail-spec is non-n
                                 :do-backward-rules nil)
         ;; Stage 1b: Variable-bearing stored facts for atomic goals (Robinson unification with fresh copy!)
         (when is-atomic
-          (let ((wm (engine:state-wm (engine:ensure-cluster-state kb cid)))
-                (vfacts (gethash pslug (jenv-var-facts-by-pred env))))
-            (dolist (vf vfacts)
-              (let* ((fid (predication-fact-id vf))
-                     (live (and fid (let ((f (engine::wm-fact wm fid))) (and f (engine::live-fact-p f))))))
-                (when live
-                  (let ((fresh (freshen-statement-vars (predication-statement vf))))
-                    (when (= (length fresh) (length stmt))
-                      (multiple-value-bind (subst ok) (unify-terms (rest stmt) (rest fresh) '())
-                        (when ok
-                          (let ((bindings
-                                  (loop for vsym in (collect-logic-var-symbols stmt)
-                                        for val = (unify-deref vsym subst)
-                                        collect (cons (logic-variable-name vsym) val))))
-                            (funcall continuation
-                                     (make-derivation :query pred
-                                                      :truth-value *true*
-                                                      :database-predication vf
-                                                      :bindings bindings
-                                                      :proof (list (list :fact (engine::wm-fact wm fid)))
-                                                      :source :data))))))))))))
+          (let ((var-derivs '()))
+            (engine:with-read-state (state kb cid)
+              (let ((wm (engine:state-wm state))
+                    (vfacts (gethash pslug (jenv-var-facts-by-pred env))))
+                (dolist (vf vfacts)
+                  (let* ((fid (predication-fact-id vf))
+                         (fact (and fid (engine::wm-fact wm fid))))
+                    (when (and fact (engine::live-fact-p fact))
+                      (let ((fresh (freshen-statement-vars (predication-statement vf))))
+                        (when (= (length fresh) (length stmt))
+                          (multiple-value-bind (subst ok) (unify-terms (rest stmt) (rest fresh) '())
+                            (when ok
+                              (let ((bindings
+                                      (loop for vsym in (collect-logic-var-symbols stmt)
+                                            for val = (unify-deref vsym subst)
+                                            collect (cons (logic-variable-name vsym) val))))
+                                (push (make-derivation :query pred
+                                                       :truth-value *true*
+                                                       :database-predication vf
+                                                       :bindings bindings
+                                                       :proof (list (list :fact fact))
+                                                       :source :data)
+                                      var-derivs)))))))))))
+            (dolist (deriv (nreverse var-derivs))
+              (funcall continuation deriv))))
         ;; Stage 2: Backward rules (ONLY when do-backward-rules & include-inferred!)
         (when (and do-backward-rules include-inferred)
           (core:ask-continuations kb cid clause
@@ -884,48 +934,50 @@ unwinding bindings on return or nonlocal exit."
   (let* ((env (require-joshua-env))
          (fid (resolve-fact-id env predication-or-fact-id)))
     (when fid
-      (let* ((wm (engine:state-wm (engine:ensure-cluster-state (jenv-kb env) (jenv-cluster-id env))))
-             (all (copy-list (gethash fid (engine::wm-justifications-by-fact wm)))))
-        (if include-disabled
-            all
-            (remove-if #'core:justification-disabled-p all))))))
+      (engine:with-read-state (state (jenv-kb env) (jenv-cluster-id env))
+        (let* ((wm (engine:state-wm state))
+               (all (copy-list (gethash fid (engine::wm-justifications-by-fact wm)))))
+          (if include-disabled
+              all
+              (remove-if #'core:justification-disabled-p all)))))))
 
 (defun current-justification (predication-or-fact-id)
   "Return the currently active supporting JUSTIFICATION for PREDICATION-OR-FACT-ID, or NIL if OUT."
   (let* ((env (require-joshua-env))
          (fid (resolve-fact-id env predication-or-fact-id)))
     (when fid
-      (let* ((state (engine:ensure-cluster-state (jenv-kb env) (jenv-cluster-id env)))
-             (wm (engine:state-wm state))
-             (jtms (engine:state-jtms state)))
-        (when (jtms:node-in-p jtms fid)
-          (let* ((node (jtms::find-node jtms fid))
-                 (support-link (and node (jtms::node-support node)))
-                 (support-jid (and support-link (jtms::link-id support-link))))
-            (or (and support-jid (gethash support-jid (engine::wm-justifications-by-id wm)))
-                (first (remove-if #'core:justification-disabled-p
-                                  (gethash fid (engine::wm-justifications-by-fact wm)))))))))))
+      (engine:with-read-state (state (jenv-kb env) (jenv-cluster-id env))
+        (let ((wm (engine:state-wm state))
+              (jtms (engine:state-jtms state)))
+          (when (jtms:node-in-p jtms fid)
+            (let* ((node (jtms::find-node jtms fid))
+                   (support-link (and node (jtms::node-support node)))
+                   (support-jid (and support-link (jtms::link-id support-link))))
+              (or (and support-jid (gethash support-jid (engine::wm-justifications-by-id wm)))
+                  (first (remove-if #'core:justification-disabled-p
+                                    (gethash fid (engine::wm-justifications-by-fact wm))))))))))))
 
 (defun destructure-justification (justification)
   "Destructure a Cartulary JUSTIFICATION into Joshua's 5 values:
 (values mnemonic supportee true-supporters false-supporters unknown-supporters)."
-  (let* ((env (require-joshua-env))
-         (wm (engine:state-wm (engine:ensure-cluster-state (jenv-kb env) (jenv-cluster-id env))))
-         (fid (core:justification-fact-id justification))
-         (fact (engine::wm-fact wm fid))
-         (supportee (when fact (canonical-predication-for-fact env fact)))
-         (mnemonic (cond ((core:justification-rule-name justification)
-                          (intern (string-upcase (core:justification-rule-name justification)) *package*))
-                         ((eq (core:justification-support justification) :source)
-                          :premise)
-                         (t (core:justification-support justification))))
-         (true-sup (loop for aid in (core:justification-antecedents justification)
-                         for af = (engine::wm-fact wm aid)
-                         when af collect (canonical-predication-for-fact env af)))
-         (out-sup (loop for aid in (core:justification-out-antecedents justification)
-                        for af = (engine::wm-fact wm aid)
-                        when af collect (canonical-predication-for-fact env af))))
-    (values mnemonic supportee true-sup nil out-sup)))
+  (let ((env (require-joshua-env)))
+    (engine:with-read-state (state (jenv-kb env) (jenv-cluster-id env))
+      (let* ((wm (engine:state-wm state))
+             (fid (core:justification-fact-id justification))
+             (fact (engine::wm-fact wm fid))
+             (supportee (when fact (canonical-predication-for-fact env fact)))
+             (mnemonic (cond ((core:justification-rule-name justification)
+                              (intern (string-upcase (core:justification-rule-name justification)) *package*))
+                             ((eq (core:justification-support justification) :source)
+                              :premise)
+                             (t (core:justification-support justification))))
+             (true-sup (loop for aid in (core:justification-antecedents justification)
+                             for af = (engine::wm-fact wm aid)
+                             when af collect (canonical-predication-for-fact env af)))
+             (out-sup (loop for aid in (core:justification-out-antecedents justification)
+                            for af = (engine::wm-fact wm aid)
+                            when af collect (canonical-predication-for-fact env af))))
+        (values mnemonic supportee true-sup nil out-sup)))))
 
 (defun print-explanation-tree (tree stream depth &optional (indent 0))
   (when (and tree (> depth 0) (hash-table-p tree))
@@ -960,26 +1012,35 @@ unwinding bindings on return or nonlocal exit."
   "Clear facts/entities (and optionally rules) in the active Cartulary Joshua cluster."
   (let* ((env (require-joshua-env))
          (kb (jenv-kb env))
-         (cid (jenv-cluster-id env))
-         (state (engine:ensure-cluster-state kb cid))
-         (snap (engine:state-snapshot state))
-         (old-cluster (core:snapshot-cluster snap))
-         (new-cluster (core:make-cluster-instance :layer-kind (core:cluster-layer-kind old-cluster)
-                                                  :id cid
-                                                  :description (core:cluster-description old-cluster)
-                                                  :version (1+ (core:cluster-version old-cluster))
-                                                  :created-at (core:cluster-created-at old-cluster)))
-         (new-snap (core:make-cluster-snapshot
-                    :cluster new-cluster
-                    :entities (if clear-database '() (core:snapshot-entities snap))
-                    :facts (if clear-database '() (core:snapshot-facts snap))
-                    :justifications (if clear-database '() (core:snapshot-justifications snap))
-                    :schema-cards (core:snapshot-schema-cards snap)
-                    :predicate-defs (core:snapshot-predicate-defs snap)
-                    :rules (if undefine-rules '() (core:snapshot-rules snap)))))
-    (core:replace-cluster-snapshot (engine:kb-backend kb) cid new-snap :if-exists :replace)
-    (engine:drop-cluster-state kb cid)
-    (engine:ensure-cluster-state kb cid)
+         (cid (jenv-cluster-id env)))
+    (engine:with-cluster-lock (kb cid)
+      (let* ((state (engine:ensure-cluster-state kb cid))
+             (snap (engine:state-snapshot state))
+             (old-cluster (core:snapshot-cluster snap))
+             (new-cluster (core:make-cluster-instance
+                           :layer-kind (core:cluster-layer-kind old-cluster)
+                           :id cid
+                           :description (core:cluster-description old-cluster)
+                           :prefix (core:cluster-prefix old-cluster)
+                           :gate-status (core:cluster-gate-status old-cluster)
+                           :parent-revision-id (core:cluster-parent-revision-id old-cluster)
+                           :imported-cluster-ids (copy-list (core:cluster-imported-cluster-ids old-cluster))
+                           :version (1+ (core:cluster-version old-cluster))
+                           :created-at (core:cluster-created-at old-cluster)))
+             (new-snap (core:make-cluster-snapshot
+                        :cluster new-cluster
+                        :entities (if clear-database '() (core:snapshot-entities snap))
+                        :facts (if clear-database '() (core:snapshot-facts snap))
+                        :justifications (if clear-database '() (core:snapshot-justifications snap))
+                        :schema-cards (core:snapshot-schema-cards snap)
+                        :predicate-defs (core:snapshot-predicate-defs snap)
+                        :anchors (if clear-database '() (core:snapshot-anchors snap))
+                        :cq-resolutions (if clear-database '() (core:snapshot-cq-resolutions snap))
+                        :alignments (if clear-database '() (core:snapshot-alignments snap))
+                        :profiles (if clear-database '() (core:snapshot-profiles snap))
+                        :derivations (if clear-database '() (core:snapshot-derivations snap))
+                        :rules (if undefine-rules '() (core:snapshot-rules snap)))))
+        (engine:reset-cluster-snapshot kb cid new-snap :if-exists :replace)))
     (when clear-database
       (clrhash (jenv-canonical-by-key env))
       (clrhash (jenv-canonical-by-fid env))

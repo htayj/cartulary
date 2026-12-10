@@ -203,8 +203,8 @@ IF-EXISTS is :error or :replace. Returns the persisted cluster version."))
 (defgeneric untell (kb cluster fact-id &key agent-id reason expected-version)
   (:documentation "Retract premise FACT-ID and cascade through the JTMS."))
 
-(defgeneric mutate (kb cluster &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict)
-  (:documentation "Atomically retract UNTELLS, define/update ENTITIES, and assert FACTS in one changeset."))
+(defgeneric mutate (kb cluster &key expected-version agent-id source-ref source-anchor-keys untells entities facts deletes on-conflict)
+  (:documentation "Atomically retract UNTELLS, define/update ENTITIES, assert FACTS, and tombstone DELETES in one changeset."))
 
 (defgeneric unjustify (kb cluster justification-id &key expected-version agent-id reason)
   (:documentation "Disable one justification record without permanently retracting its fact node."))

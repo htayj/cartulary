@@ -3793,3 +3793,552 @@ for (const f of [
         (fiveam:is (equal "neutral" (gethash "themeBefore" pc)))
         (fiveam:is (equal "genera" (gethash "themeAfter" pc)))
         (fiveam:is-true (gethash "editingAfterCmd" pc)))))
+
+;;; Phase 1D UI Bug Fixes & Listener/CSS Hygiene Regressions
+
+(fiveam:test ui-phase1d-css-meta-badges
+  (let* ((base (fourth (find "ui/core/base.css" gw::*ui-assets* :key #'first :test #'string=)))
+         (genera (fourth (find "ui/core/theme-genera.css" gw::*ui-assets* :key #'first :test #'string=)))
+         (dark-pos (search "@media (prefers-color-scheme:dark)" base))
+         (dark-end (and dark-pos (search "}}" base :start2 dark-pos)))
+         (dark-block (and dark-pos dark-end (subseq base dark-pos (+ dark-end 2)))))
+    (fiveam:is-true dark-block "base.css has dark media query")
+    (dolist (var '("--meta-lifecycle-state:" "--meta-scenario:" "--meta-component:"))
+      (fiveam:is (search var dark-block) "dark Neutral defines ~A" var))
+    (fiveam:is (not (search "html[data-theme^=genera] .pill,html[data-theme^=genera] .meta{border-radius:0;color:var(--g-fg)" genera))
+               "theme-genera.css does not flatten .meta to monochrome")
+    (dolist (cls '("meta-concept" "meta-relation" "meta-invariant" "meta-operation"
+                   "meta-lifecycle-state" "meta-scenario" "meta-component" "meta-stub" "meta-general"))
+      (fiveam:is (search (format nil "html[data-theme^=genera] .~A{" cls) genera)
+                 "theme-genera.css preserves semantic accent for .~A" cls))))
+
+(defparameter *ui-phase1d-harness* "
+const fs = require('fs'), vm = require('vm');
+const [dir] = process.argv.slice(1);
+
+class FakeNode {
+  constructor() { this.childNodes = []; this.parentNode = null; }
+  get firstChild() { return this.childNodes[0] || null; }
+  appendChild(c) {
+    if (c.parentNode) c.parentNode.removeChild(c);
+    c.parentNode = this;
+    this.childNodes.push(c);
+    return c;
+  }
+  insertBefore(c, ref) {
+    if (c.parentNode) c.parentNode.removeChild(c);
+    c.parentNode = this;
+    const i = ref ? this.childNodes.indexOf(ref) : -1;
+    if (i >= 0) this.childNodes.splice(i, 0, c);
+    else this.childNodes.push(c);
+    return c;
+  }
+  removeChild(c) {
+    const i = this.childNodes.indexOf(c);
+    if (i >= 0) { this.childNodes.splice(i, 1); c.parentNode = null; }
+    return c;
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+    return false;
+  }
+  get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
+}
+class FakeText extends FakeNode {
+  constructor(s) { super(); this._t = String(s); }
+  get textContent() { return this._t; }
+}
+class FakeEl extends FakeNode {
+  constructor(tag) {
+    super();
+    this.tagName = String(tag).toUpperCase();
+    this.attrs = {};
+    this.style = {};
+    this.dataset = {};
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.open = false;
+    this.type = '';
+    this.name = '';
+    this._listeners = {};
+    this.offsetWidth = 320;
+    this.offsetHeight = 180;
+    this.classList = {
+      add: (...cs) => { const set = new Set((this.attrs['class'] || '').split(/\\s+/).filter(Boolean)); cs.forEach(c => set.add(c)); this.attrs['class'] = Array.from(set).join(' '); },
+      remove: (...cs) => { const set = new Set((this.attrs['class'] || '').split(/\\s+/).filter(Boolean)); cs.forEach(c => set.delete(c)); this.attrs['class'] = Array.from(set).join(' '); },
+      toggle: (c, on) => { const has = this.classList.contains(c); const next = on === undefined ? !has : !!on; if (next) this.classList.add(c); else this.classList.remove(c); return next; },
+      contains: c => (this.attrs['class'] || '').split(/\\s+/).includes(c)
+    };
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === 'type') this.type = String(v);
+    if (k === 'name') this.name = String(v);
+    if (k === 'value') this.value = String(v);
+  }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+  removeEventListener(ev, fn) { this._listeners[ev] = (this._listeners[ev] || []).filter(f => f !== fn); }
+  fire(ev, detail) {
+    const e = Object.assign({
+      target: this,
+      currentTarget: this,
+      defaultPrevented: false,
+      _stopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this._stopped = true; }
+    }, detail || {});
+    let cur = this;
+    while (cur && !e._stopped) {
+      e.currentTarget = cur;
+      if (cur._listeners && cur._listeners[ev]) {
+        cur._listeners[ev].slice().forEach(fn => fn(e));
+      }
+      cur = detail && detail.bubbles === false ? null : cur.parentNode;
+    }
+    if (!e._stopped && !(detail && detail.bubbles === false)) {
+      e.currentTarget = globalThis.document;
+      (docListeners[ev] || []).slice().forEach(fn => fn(e));
+    }
+    return e;
+  }
+  click(detail) {
+    if (this.tagName === 'A' && this.attrs.href) globalThis.__downloadedUrls.push(this.attrs.href);
+    this.fire('click', Object.assign({bubbles: false}, detail || {}));
+  }
+  focus() { globalThis.document.activeElement = this; }
+  select() {}
+  scrollIntoView() {}
+  getBoundingClientRect() { return {width: 800, height: 600, left: 40, top: 80, right: 840, bottom: 100}; }
+  closest(sel) {
+    let cur = this;
+    while (cur && cur.tagName) {
+      if (sel.startsWith('.') && cur.classList.contains(sel.slice(1))) return cur;
+      if (sel.startsWith('[') && sel.endsWith(']')) {
+        const attr = sel.slice(1, -1);
+        if (cur.getAttribute && cur.getAttribute(attr) !== null) return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  get className() { return this.attrs['class'] || ''; }
+  set className(v) { this.attrs['class'] = String(v); }
+  walk(fn) { fn(this); this.childNodes.forEach(c => { if (c.walk) c.walk(fn); }); }
+  findAll(pred) { const out = []; this.walk(el => { if (pred(el)) out.push(el); }); return out; }
+  matchesSimple(sel) {
+    const attrMatch = sel.match(/^([^\\[]*)\\[([^=\\]]+)(?:=\"([^\"]*)\")?\\]$/);
+    if (attrMatch) {
+      if (attrMatch[1] && !this.matchesSimple(attrMatch[1])) return false;
+      const v = this.getAttribute(attrMatch[2]);
+      return attrMatch[3] === undefined ? v !== null : v === attrMatch[3];
+    }
+    const parts = sel.split('.');
+    const tag = parts[0];
+    const classes = parts.slice(1);
+    if (tag && tag.startsWith('#')) { if (this.attrs.id !== tag.slice(1)) return false; }
+    else if (tag && this.tagName !== tag.toUpperCase()) return false;
+    return classes.every(c => this.classList.contains(c));
+  }
+  querySelectorAll(sel) {
+    if (sel.includes(',')) {
+      const parts = sel.split(',').map(s => s.trim());
+      const seen = new Set(), out = [];
+      parts.forEach(p => this.querySelectorAll(p).forEach(el => { if (!seen.has(el)) { seen.add(el); out.push(el); } }));
+      return out;
+    }
+    const chain = sel.trim().split(/\\s+/);
+    let roots = [this];
+    for (let i = 0; i < chain.length; i++) {
+      const token = chain[i];
+      const next = [];
+      const seen = new Set();
+      roots.forEach(r => r.findAll(el => el !== r && el.matchesSimple(token)).forEach(el => { if (!seen.has(el)) { seen.add(el); next.push(el); } }));
+      if (i === 0 && this.matchesSimple(token) && !seen.has(this)) next.unshift(this);
+      roots = next;
+    }
+    return roots;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const docListeners = {};
+const lsMap = new Map([['cart.agent', 'human:tester'], ['cart.theme', 'neutral']]);
+globalThis.__downloadedUrls = [];
+globalThis.Node = FakeNode;
+globalThis.localStorage = {
+  getItem: k => lsMap.has(k) ? lsMap.get(k) : null,
+  setItem: (k, v) => lsMap.set(k, String(v)),
+  removeItem: k => lsMap.delete(k)
+};
+const bodyEl = new FakeEl('body');
+const docEl = new FakeEl('html');
+docEl.appendChild(bodyEl);
+globalThis.document = {
+  documentElement: docEl,
+  body: bodyEl,
+  activeElement: bodyEl,
+  createElement: tag => new FakeEl(tag),
+  createElementNS: (_ns, tag) => new FakeEl(tag),
+  createTextNode: s => new FakeText(s),
+  getElementById: id => docEl.findAll(el => el.attrs && el.attrs.id === id)[0] || null,
+  querySelector: sel => docEl.querySelector(sel),
+  querySelectorAll: sel => docEl.querySelectorAll(sel),
+  contains: node => docEl.contains(node),
+  addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+  removeEventListener: (ev, fn) => { docListeners[ev] = (docListeners[ev] || []).filter(f => f !== fn); },
+  fire: (ev, detail) => {
+    const e = Object.assign({target: globalThis.document.activeElement || bodyEl, preventDefault() {}, stopPropagation() {}}, detail || {});
+    (docListeners[ev] || []).slice().forEach(fn => fn(e));
+    return e;
+  }
+};
+globalThis.window = globalThis;
+globalThis.innerWidth = 1280;
+globalThis.innerHeight = 800;
+globalThis.location = {hash: '#split/jtms/inspector/c1', search: '', pathname: '/ui', origin: 'http://localhost'};
+globalThis.history = {pushState: (_s, _t, h) => { globalThis.location.hash = h; }, replaceState: (_s, _t, h) => { globalThis.location.hash = h; }};
+globalThis.addEventListener = () => {};
+globalThis.removeEventListener = () => {};
+
+let rafSeq = 0;
+const rafCallbacks = new Map();
+const cancelledRafs = [];
+globalThis.requestAnimationFrame = fn => { const id = ++rafSeq; rafCallbacks.set(id, fn); return id; };
+globalThis.cancelAnimationFrame = id => { cancelledRafs.push(id); rafCallbacks.delete(id); };
+
+let mockFindings = [];
+let mockJsonlLines = [
+  JSON.stringify({record: 'cluster', id: 'c1', layer_kind: 'general', gate_status: 'draft', version: 1, imports: []}),
+  JSON.stringify({record: 'entity', qid: 'c1#a', slug: 'a', canonical_name: 'Alpha', meta_kind: 'concept', type: 'item', is_stub: false}),
+  JSON.stringify({record: 'entity', qid: 'c1#b', slug: 'b', canonical_name: 'Beta', meta_kind: 'concept', type: 'item', is_stub: false}),
+  JSON.stringify({record: 'fact', id: 'f1', subject: 'c1#a', predicate: 'rel', status: 'active', object: {entity: 'c1#b'}})
+];
+let pendingGapsResolve = null;
+
+globalThis.fetch = function (url) {
+  const ok = obj => Promise.resolve({ok: true, status: 200, text: () => Promise.resolve(typeof obj === 'string' ? obj : JSON.stringify(obj))});
+  if (url.includes('/api/tools/list_clusters')) return ok({clusters: [{id: 'c1', layer_kind: 'general', gate_status: 'draft', version: 1, imports: []}]});
+  if (url.includes('/export?format=jsonl')) return ok(mockJsonlLines.join('\\n'));
+  if (url.includes('/api/tools/get_gaps')) {
+    return new Promise(resolve => {
+      pendingGapsResolve = () => resolve({ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({findings: mockFindings, counts: {}}))});
+    });
+  }
+  return ok({});
+};
+
+const load = rel => vm.runInThisContext(';(function(){' + fs.readFileSync(dir + rel, 'utf8') + '\\n})();', {filename: rel});
+for (const f of [
+  'core/00-dom.js', 'core/10-api.js', 'core/20-store.js', 'core/30-present.js', 'core/40-cmd.js', 'core/50-shell.js',
+  'lib/forms/schema-slots.js', 'lib/forms/widgets.js',
+  'lib/layout/common.js', 'lib/layout/export.js', 'lib/layout/force.js', 'lib/layout/panzoom.js', 'lib/layout/attrs.js', 'lib/layout/relations.js',
+  'lib/layout/layered.js', 'lib/layout/jtms-sim.js',
+  'views/cards/view.js', 'views/miller/view.js', 'views/query/view.js',
+  'views/clusters/view.js', 'views/compass/view.js', 'views/wiki/view.js'
+]) load(f);
+
+const tick = () => new Promise(r => setTimeout(r, 15));
+
+(async () => {
+  // Register stub jtms & no-refresh test views for shell lifecycle checks
+  let jtmsRefreshCount = 0;
+  let jtmsLastFindingsLen = -1;
+  Cart.registerView({
+    id: 'jtms', label: 'JTMS', order: 84, needs: ['jsonl'],
+    mount: function (_el, ctx) {
+      jtmsLastFindingsLen = (ctx.model && ctx.model.findings) ? ctx.model.findings.length : 0;
+      return {
+        refresh: function (nm) {
+          jtmsRefreshCount++;
+          jtmsLastFindingsLen = (nm && nm.findings) ? nm.findings.length : 0;
+        }
+      };
+    }
+  });
+  let noRefUnmounts = 0;
+  let noRefMounts = 0;
+  Cart.registerView({
+    id: 'inspector', label: 'Inspector', order: 60, needs: ['jsonl'],
+    mount: function () {
+      noRefMounts++;
+      return { unmount: function () { noRefUnmounts++; } };
+    }
+  });
+
+  // Start shell on #split/jtms+inspector/c1 (installs document keydown listener & store subscription)
+  Cart.shell.start();
+  await tick();
+
+  // 1 & 2a. FINDINGS_VIEWS includes jtms, and findings remount calls unmount() for views without refresh
+  const mountsBeforeFindings = noRefMounts;
+  const unmountsBeforeFindings = noRefUnmounts;
+  mockFindings = [{kind: 'single-valued-contradiction', severity: 'blocking', subjects: ['c1#a'], detail: {predicate: 'color', fact_ids: ['f1']}}];
+  if (pendingGapsResolve) { pendingGapsResolve(); pendingGapsResolve = null; }
+  await tick();
+  const jtmsFindingsRefreshed = jtmsRefreshCount >= 1 && jtmsLastFindingsLen === 1;
+  const findingsRemountUnmounted = (noRefUnmounts > unmountsBeforeFindings) && (noRefMounts > mountsBeforeFindings);
+
+  // 2b. refreshAll() remount calls unmount() for views without refresh in a split with a refreshable view
+  const unmountsBeforeRefreshAll = noRefUnmounts;
+  const mountsBeforeRefreshAll = noRefMounts;
+  Cart.shell.refresh();
+  await new Promise(r => setTimeout(r, 90));
+  if (pendingGapsResolve) { pendingGapsResolve(); pendingGapsResolve = null; }
+  await tick();
+  const refreshAllRemountUnmounted = (noRefUnmounts > unmountsBeforeRefreshAll) && (noRefMounts > mountsBeforeRefreshAll);
+
+  // 3. enabledViews filtering in buildCommands + Export TriG
+  localStorage.setItem('cart.views', JSON.stringify({off: ['cards']}));
+  const cmdsWithCardsOff = Cart.shell.buildCommands();
+  const cardsExcluded = !cmdsWithCardsOff.some(c => c.id === 'view:cards');
+  const queryIncluded = cmdsWithCardsOff.some(c => c.id === 'view:query');
+  const trigCmd = cmdsWithCardsOff.find(c => c.id === 'export-trig');
+  globalThis.__downloadedUrls = [];
+  if (trigCmd) trigCmd.run();
+  const trigDownloaded = globalThis.__downloadedUrls.includes('/api/clusters/c1/export?format=trig');
+  localStorage.removeItem('cart.views');
+
+  // 4. openQuickJump closes Command Palette (no stacked backdrops)
+  Cart.shell.openCommandPalette();
+  const cpOpenBeforeQj = !!document.querySelector('.cp-backdrop');
+  Cart.shell.openQuickJump();
+  const cpClosedByQj = !document.querySelector('.cp-backdrop');
+  const qjOpenAfterQj = !!document.querySelector('.qj-backdrop');
+  Cart.shell.closeQuickJump(false);
+
+  // 5. Command Palette Ctrl-N / Ctrl-P does NOT leak into Query candidate stepper
+  const qModel = new Cart.store.Model({
+    cluster: {id: 'c1', version: 1, imports: []},
+    records: {
+      entity: [
+        {qid: 'c1#a', slug: 'a', canonical_name: 'Alpha', meta_kind: 'concept', type: 'item', is_stub: false},
+        {qid: 'c1#b', slug: 'b', canonical_name: 'Beta', meta_kind: 'concept', type: 'item', is_stub: false},
+        {qid: 'c1#c', slug: 'c', canonical_name: 'Gamma', meta_kind: 'concept', type: 'item', is_stub: false}
+      ],
+      fact: []
+    }
+  }, {id: 'c1', layer_kind: 'general', version: 1});
+  const qEl = document.createElement('div');
+  bodyEl.appendChild(qEl);
+  let queryFocusCount = 0;
+  const qMounted = Cart.shell.views().find(v => v.id === 'query').mount(qEl, {
+    view: 'query', cluster: 'c1', info: {id: 'c1', layer_kind: 'general', version: 1},
+    model: qModel, mode: 'general', hashQuery: '', selection: new Set(),
+    store: Cart.store, api: Cart.api, present: Cart.present, dom: Cart.dom, cmd: Cart.cmd,
+    navigate() {}, setFocus() { queryFocusCount++; }, setHashQuery() {}, select() {}, onSelection() {}, isEnabled: () => true
+  });
+  const cpEl = Cart.shell.openCommandPalette();
+  const cpInput = cpEl.querySelector('.cp-input');
+  const activeBefore = cpEl.querySelector('.cp-item.active').getAttribute('data-cmd-id');
+  const evDown = cpInput.fire('keydown', {key: 'n', ctrlKey: true});
+  const activeAfterDown = cpEl.querySelector('.cp-item.active').getAttribute('data-cmd-id');
+  const evUp = cpInput.fire('keydown', {key: 'p', ctrlKey: true});
+  const activeAfterUp = cpEl.querySelector('.cp-item.active').getAttribute('data-cmd-id');
+  const cpCtrlNStopped = evDown._stopped && evUp._stopped;
+  const cpCtrlNChangedItem = activeAfterDown !== activeBefore && activeAfterUp === activeBefore;
+  const queryUnaffectedByCp = queryFocusCount === 0;
+  Cart.shell.closeCommandPalette(false);
+  qMounted.unmount();
+
+  // 6. Miller '/' shortcut focuses Miller filter without opening Quick-Jump
+  const mEl = document.createElement('div');
+  bodyEl.appendChild(mEl);
+  const mMounted = Cart.shell.views().find(v => v.id === 'miller').mount(mEl, {
+    view: 'miller', cluster: 'c1', info: {id: 'c1', layer_kind: 'general', version: 1},
+    model: qModel, mode: 'general', hashQuery: '', selection: new Set(),
+    store: {clusters: () => Promise.resolve([{id: 'c1', layer_kind: 'general', version: 1}])},
+    api: Cart.api, present: Cart.present, dom: Cart.dom, cmd: Cart.cmd,
+    navigate() {}, setFocus() {}, setHashQuery() {}, select() {}, onSelection() {}, isEnabled: () => true
+  });
+  const mColBody = mEl.querySelector('.mcol-body');
+  const mFilter = mEl.querySelector('input[type=\"search\"]');
+  mColBody.focus();
+  const slashEv = mColBody.fire('keydown', {key: '/'});
+  const millerSlashStopped = slashEv._stopped;
+  const millerFilterFocused = document.activeElement === mFilter;
+  const qjNotOpenedByMiller = !document.querySelector('.qj-backdrop');
+  mMounted.unmount();
+
+  // 7. Cards deduped incoming count (no negative '-N more') + quickAssertBar accept cleanup
+  const cardFacts = [];
+  for (let i = 1; i <= 4; i++) cardFacts.push({id: 'f1-' + i, subject: 'c1#src1', predicate: 'p' + i, status: 'active', object: {entity: 'c1#target'}});
+  for (let i = 1; i <= 3; i++) cardFacts.push({id: 'f2-' + i, subject: 'c1#src2', predicate: 'q' + i, status: 'active', object: {entity: 'c1#target'}});
+  const cardEntities = [
+    {qid: 'c1#target', slug: 'target', canonical_name: 'TargetTwo', meta_kind: 'concept', type: 'item', is_stub: false},
+    {qid: 'c1#src1', slug: 'src1', canonical_name: 'Src1', meta_kind: 'concept', type: 'item', is_stub: false},
+    {qid: 'c1#src2', slug: 'src2', canonical_name: 'Src2', meta_kind: 'concept', type: 'item', is_stub: false},
+    {qid: 'c1#many', slug: 'many', canonical_name: 'TargetMany', meta_kind: 'concept', type: 'item', is_stub: false}
+  ];
+  for (let i = 1; i <= 8; i++) {
+    cardEntities.push({qid: 'c1#m' + i, slug: 'm' + i, canonical_name: 'M' + i, meta_kind: 'concept', type: 'item', is_stub: false});
+    cardFacts.push({id: 'fm-' + i, subject: 'c1#m' + i, predicate: 'refs', status: 'active', object: {entity: 'c1#many'}});
+  }
+  const cModel = new Cart.store.Model({cluster: {id: 'c1', version: 1, imports: []}, records: {entity: cardEntities, fact: cardFacts}}, {id: 'c1', layer_kind: 'general', version: 1});
+  const cEl = document.createElement('div');
+  bodyEl.appendChild(cEl);
+  const cMounted = Cart.shell.views().find(v => v.id === 'cards').mount(cEl, {
+    view: 'cards', cluster: 'c1', info: {id: 'c1', layer_kind: 'general', version: 1},
+    model: cModel, mode: 'general', hashQuery: '', selection: new Set(),
+    store: Cart.store, api: Cart.api, present: Cart.present, dom: Cart.dom, cmd: Cart.cmd,
+    navigate() {}, setFocus() {}, setHashQuery() {}, select() {}, onSelection() {}, isEnabled: () => true
+  });
+  const targetCard = cEl.querySelector('.ecard[data-qid=\"c1#target\"]');
+  const manyCard = cEl.querySelector('.ecard[data-qid=\"c1#many\"]');
+  const targetLinksText = targetCard ? (targetCard.querySelector('.links') || {}).textContent || '' : '';
+  const manyLinksText = manyCard ? (manyCard.querySelector('.links') || {}).textContent || '' : '';
+  // Accept cleanup on re-render and unmount
+  const pickBtn = targetCard.querySelectorAll('.qa button').find(b => b.textContent === 'pick');
+  pickBtn.click();
+  const acceptActiveAfterPick = !!Cart.context.top();
+  cMounted.refresh(cModel);
+  const acceptClearedOnRefresh = !Cart.context.top();
+  const pickBtn2 = cEl.querySelector('.ecard[data-qid=\"c1#target\"]').querySelectorAll('.qa button').find(b => b.textContent === 'pick');
+  pickBtn2.click();
+  const acceptActiveBeforeUnmount = !!Cart.context.top();
+  cMounted.unmount();
+  const acceptClearedOnUnmount = !Cart.context.top();
+
+  // 8. Clusters view: async unmount guard + TriG/JSONL/Statice/Joshua export links
+  const clEl = document.createElement('div');
+  let resolveClustersDeferred;
+  const clMounted1 = Cart.shell.views().find(v => v.id === 'clusters').mount(clEl, {
+    view: 'clusters', cluster: 'c1', info: null, model: null, mode: 'general', selection: new Set(),
+    store: {clusters: () => new Promise(r => { resolveClustersDeferred = r; })},
+    api: Cart.api, present: Cart.present, dom: Cart.dom, cmd: Cart.cmd,
+    navigate() {}, setFocus() {}, select() {}, onSelection() {}, isEnabled: () => true
+  });
+  clMounted1.unmount();
+  resolveClustersDeferred([{id: 'stale', layer_kind: 'general', gate_status: 'draft', version: 1, imports: []}]);
+  await tick();
+  const clustersIgnoredAfterUnmount = !clEl.textContent.includes('stale');
+
+  const clEl2 = document.createElement('div');
+  const clMounted2 = Cart.shell.views().find(v => v.id === 'clusters').mount(clEl2, {
+    view: 'clusters', cluster: 'c1', info: null, model: null, mode: 'general', selection: new Set(),
+    store: {clusters: () => Promise.resolve([{id: 'c1', layer_kind: 'general', gate_status: 'draft', version: 1, imports: []}])},
+    api: Cart.api, present: Cart.present, dom: Cart.dom, cmd: Cart.cmd,
+    navigate() {}, setFocus() {}, select() {}, onSelection() {}, isEnabled: () => true
+  });
+  await tick();
+  const clusterExportHrefs = clEl2.querySelectorAll('a').map(a => a.getAttribute('href'));
+  clMounted2.unmount();
+
+  // 9. Compass datalist refresh + RAF cancellation on unmount
+  const cmpEl = document.createElement('div');
+  bodyEl.appendChild(cmpEl);
+  const cmpModel1 = new Cart.store.Model({
+    cluster: {id: 'c1', version: 1, imports: []},
+    records: {entity: [{qid: 'c1#a', slug: 'a', canonical_name: 'Alpha', meta_kind: 'concept', type: 'item', is_stub: false}], fact: []}
+  }, {id: 'c1', layer_kind: 'general', version: 1});
+  const cmpModel2 = new Cart.store.Model({
+    cluster: {id: 'c1', version: 2, imports: []},
+    records: {entity: [
+      {qid: 'c1#a', slug: 'a', canonical_name: 'Alpha', meta_kind: 'concept', type: 'item', is_stub: false},
+      {qid: 'c1#z', slug: 'z', canonical_name: 'Zeta', meta_kind: 'concept', type: 'item', is_stub: false}
+    ], fact: []}
+  }, {id: 'c1', layer_kind: 'general', version: 2});
+  const cancelledBeforeCompass = cancelledRafs.length;
+  const cmpMounted = Cart.shell.views().find(v => v.id === 'compass').mount(cmpEl, {
+    view: 'compass', cluster: 'c1', info: {id: 'c1', layer_kind: 'general', version: 1},
+    model: cmpModel1, mode: 'general', hashQuery: '', selection: new Set(),
+    store: Cart.store, api: Cart.api, present: Cart.present, dom: Cart.dom, cmd: Cart.cmd,
+    navigate() {}, setFocus() {}, setHashQuery() {}, select() {}, onSelection() {}, isEnabled: () => true
+  });
+  const dlOptsBefore = cmpEl.querySelectorAll('datalist')[0].querySelectorAll('option').map(o => o.value);
+  cmpMounted.refresh(cmpModel2);
+  const dlOptsAfter = cmpEl.querySelectorAll('datalist')[0].querySelectorAll('option').map(o => o.value);
+  cmpMounted.unmount();
+  const compassCancelledRaf = cancelledRafs.length > cancelledBeforeCompass;
+
+  // 10. Wiki unmount cancels deferred focus timer
+  const wEl = document.createElement('div');
+  bodyEl.appendChild(wEl);
+  let wikiJumpedAfterUnmount = false;
+  const origScroll = FakeEl.prototype.scrollIntoView;
+  FakeEl.prototype.scrollIntoView = function () { wikiJumpedAfterUnmount = true; };
+  const wMounted = Cart.shell.views().find(v => v.id === 'wiki').mount(wEl, {
+    view: 'wiki', cluster: 'c1', info: {id: 'c1', layer_kind: 'general', version: 1},
+    model: cmpModel1, mode: 'general', focus: {obj: 'c1#a', type: 'entity'}, hashQuery: '', selection: new Set(),
+    store: Cart.store, api: Cart.api, present: Cart.present, dom: Cart.dom, cmd: Cart.cmd,
+    navigate() {}, setFocus() {}, setHashQuery() {}, select() {}, onSelection() {}, isEnabled: () => true
+  });
+  wMounted.unmount();
+  await tick();
+  FakeEl.prototype.scrollIntoView = origScroll;
+  const wikiFocusTimerCancelled = !wikiJumpedAfterUnmount;
+
+  console.log(JSON.stringify({
+    jtmsFindingsRefreshed,
+    findingsRemountUnmounted,
+    refreshAllRemountUnmounted,
+    cardsExcluded,
+    queryIncluded,
+    trigDownloaded,
+    cpOpenBeforeQj,
+    cpClosedByQj,
+    qjOpenAfterQj,
+    cpCtrlNStopped,
+    cpCtrlNChangedItem,
+    queryUnaffectedByCp,
+    millerSlashStopped,
+    millerFilterFocused,
+    qjNotOpenedByMiller,
+    targetLinksNoNegativeMore: !targetLinksText.includes('more') && !targetLinksText.includes('-'),
+    manyLinksExactMore: manyLinksText.includes('2 more'),
+    acceptActiveAfterPick,
+    acceptClearedOnRefresh,
+    acceptActiveBeforeUnmount,
+    acceptClearedOnUnmount,
+    clustersIgnoredAfterUnmount,
+    clusterExportHrefs,
+    dlOptsBefore,
+    dlOptsAfter,
+    compassCancelledRaf,
+    wikiFocusTimerCancelled
+  }));
+  process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });
+")
+
+(fiveam:test ui-phase1d-fixes-and-hygiene
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; Phase 1D UI fixes not checked")
+      (let* ((root (namestring (ui-source-root)))
+             (res (parse-json (uiop:run-program (list "node" "-e" *ui-phase1d-harness* root)
+                                                :output :string :error-output :string))))
+        (fiveam:is-true (gethash "jtmsFindingsRefreshed" res) "FINDINGS_VIEWS refreshes jtms on async findings")
+        (fiveam:is-true (gethash "findingsRemountUnmounted" res) "onInvalidate findings remount calls unmount()")
+        (fiveam:is-true (gethash "refreshAllRemountUnmounted" res) "refreshAll remount calls unmount()")
+        (fiveam:is-true (gethash "cardsExcluded" res) "buildCommands excludes disabled views")
+        (fiveam:is-true (gethash "queryIncluded" res) "buildCommands includes enabled views")
+        (fiveam:is-true (gethash "trigDownloaded" res) "buildCommands includes Export TriG")
+        (fiveam:is-true (gethash "cpOpenBeforeQj" res))
+        (fiveam:is-true (gethash "cpClosedByQj" res) "openQuickJump closes Command Palette")
+        (fiveam:is-true (gethash "qjOpenAfterQj" res))
+        (fiveam:is-true (gethash "cpCtrlNStopped" res) "Command Palette C-n/C-p calls stopPropagation")
+        (fiveam:is-true (gethash "cpCtrlNChangedItem" res) "Command Palette C-n/C-p navigates commands")
+        (fiveam:is-true (gethash "queryUnaffectedByCp" res) "Command Palette C-n/C-p does not leak into Query stepper")
+        (fiveam:is-true (gethash "millerSlashStopped" res) "Miller '/' calls stopPropagation")
+        (fiveam:is-true (gethash "millerFilterFocused" res) "Miller '/' focuses Miller filter")
+        (fiveam:is-true (gethash "qjNotOpenedByMiller" res) "Miller '/' does not open Quick-Jump")
+        (fiveam:is-true (gethash "targetLinksNoNegativeMore" res) "Cards incoming count dedupes before checking > 6")
+        (fiveam:is-true (gethash "manyLinksExactMore" res) "Cards incoming count shows exact '+N more' for > 6 unique subjects")
+        (fiveam:is-true (gethash "acceptActiveAfterPick" res))
+        (fiveam:is-true (gethash "acceptClearedOnRefresh" res) "Cards quickAssertBar cleans up accept session on re-render")
+        (fiveam:is-true (gethash "acceptActiveBeforeUnmount" res))
+        (fiveam:is-true (gethash "acceptClearedOnUnmount" res) "Cards quickAssertBar cleans up accept session on unmount")
+        (fiveam:is-true (gethash "clustersIgnoredAfterUnmount" res) "Clusters view ignores async resolution after unmount")
+        (let ((hrefs (coerce (gethash "clusterExportHrefs" res) 'list)))
+          (dolist (fmt '("trig" "jsonl" "statice" "joshua"))
+            (fiveam:is (member (format nil "/api/clusters/c1/export?format=~A" fmt) hrefs :test #'string=)
+                       "Clusters export has ~A link" fmt)))
+        (fiveam:is (equal '("c1#a") (coerce (gethash "dlOptsBefore" res) 'list)))
+        (fiveam:is (equal '("c1#a" "c1#z") (coerce (gethash "dlOptsAfter" res) 'list))
+                   "Compass refresh updates datalist options")
+        (fiveam:is-true (gethash "compassCancelledRaf" res) "Compass unmount cancels pending RAF")
+        (fiveam:is-true (gethash "wikiFocusTimerCancelled" res) "Wiki unmount cancels deferred focus timer"))))

@@ -43,6 +43,29 @@
             do (invalid "entities" "Entity ~A is specified twice." (entity-spec-slug spec)))
     specs))
 
+(defstruct (delete-spec (:copier nil))
+  (qid "" :type string)
+  (on-references :reject :type keyword))
+
+(defun parse-delete-spec (input cluster-id)
+  (if (delete-spec-p input)
+      input
+      (let* ((raw-qid (if (stringp input) input (input-get input :qid)))
+             (qid (resolve-ref raw-qid cluster-id :field "deletes.qid"))
+             (policy (as-vocab 'on-references-policy
+                               (or (unless (stringp input) (input-get input :on-references)) :reject)
+                               "deletes.on_references")))
+        (unless (string= (qid-cluster-id qid) cluster-id)
+          (invalid "deletes.qid" "Entity ~A does not belong to cluster ~A." qid cluster-id))
+        (make-delete-spec :qid qid :on-references policy))))
+
+(defun parse-delete-specs (deletes cluster-id)
+  (let ((specs (mapcar (lambda (input) (parse-delete-spec input cluster-id)) (as-list deletes))))
+    (loop for (spec . rest) on specs
+          when (find (delete-spec-qid spec) rest :key #'delete-spec-qid :test #'string=)
+            do (invalid "deletes" "Entity ~A is listed twice in deletes." (delete-spec-qid spec)))
+    specs))
+
 (defun referenced-qids (assertions)
   "Every subject and entity-object QID of ASSERTIONS, in first-mention order."
   (let ((qids '()))
@@ -79,8 +102,8 @@
                              :retry-on-stale (null expected-version)))
 
 (defmethod mutate :around ((kb knowledge-base) (cluster cluster)
-                           &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict)
-  (declare (ignore agent-id source-ref source-anchor-keys untells entities facts on-conflict))
+                           &key expected-version agent-id source-ref source-anchor-keys untells entities facts deletes on-conflict)
+  (declare (ignore agent-id source-ref source-anchor-keys untells entities facts deletes on-conflict))
   (call-with-cluster-retries kb (cluster-id cluster) #'call-next-method
                              :retry-on-stale (null expected-version)))
 
@@ -254,7 +277,7 @@ two distinct values, counting live facts (excluding RETRACTED-FACT-IDS) and the 
     (invalid "reason" "Untell needs a reason.")))
 
 (defmethod mutate :before ((kb knowledge-base) (cluster cluster)
-                           &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict)
+                           &key expected-version agent-id source-ref source-anchor-keys untells entities facts deletes on-conflict)
   (declare (ignore agent-id source-anchor-keys))
   (check-revision-mutable kb cluster)
   (let* ((state (tell-state kb cluster))
@@ -262,10 +285,12 @@ two distinct values, counting live facts (excluding RETRACTED-FACT-IDS) and the 
          (untell-specs (parse-untell-specs untells))
          (entity-specs (parse-entity-specs entities))
          (assertions (parse-optional-assertions facts (cluster-id cluster)))
-         (untell-ids (mapcar #'untell-spec-fact-id untell-specs)))
+         (delete-specs (parse-delete-specs deletes (cluster-id cluster)))
+         (untell-ids (mapcar #'untell-spec-fact-id untell-specs))
+         (delete-retract-ids '()))
     (check-expected-version state expected-version)
-    (when (and (null untell-specs) (null entity-specs) (null assertions))
-      (invalid "mutate" "At least one of untells, entities, or facts is required."))
+    (when (and (null untell-specs) (null entity-specs) (null assertions) (null delete-specs))
+      (invalid "mutate" "At least one of untells, entities, facts, or deletes is required."))
     (dolist (spec untell-specs)
       (let* ((fid (untell-spec-fact-id spec))
              (fact (or (wm-fact wm fid)
@@ -273,16 +298,49 @@ two distinct values, counting live facts (excluding RETRACTED-FACT-IDS) and the 
                                               :message (format nil "Fact ~A is not in ~A." fid (cluster-id cluster))))))
         (when (eq (fact-status fact) :retracted)
           (invalid "fact_id" "Fact ~A is already retracted." fid))))
-    (when assertions
-      (unless (and (stringp source-ref) (plusp (length (string-trim " " source-ref))))
-        (invalid "source_ref" "Mutate with facts requires a source_ref."))
-      (check-predicate-constraints wm assertions :specs entity-specs :retracted-fact-ids untell-ids)
-      (when (eq (as-vocab 'on-conflict-policy (or on-conflict :dispute) "on_conflict") :reject)
-        (alexandria:when-let ((conflict (first (conflicting-fact-ids wm assertions :retracted-fact-ids untell-ids))))
-          (destructuring-bind ((subject . predicate) . fact-ids) conflict
-            (error 'single-valued-conflict
-                   :predicate predicate :subject subject :existing-fact-ids fact-ids
-                   :message (format nil "~A already has a different ~A." subject predicate))))))))
+    (dolist (dspec delete-specs)
+      (let* ((dqid (delete-spec-qid dspec))
+             (policy (delete-spec-on-references dspec))
+             (entity (or (gethash dqid (wm-entities wm))
+                         (error 'entity-not-found :id dqid
+                                                  :message (format nil "Entity ~A does not exist in ~A."
+                                                                   dqid (cluster-id cluster))))))
+        (when (entity-tombstoned-p entity)
+          (invalid "qid" "Entity ~A is already tombstoned." dqid))
+        (let* ((live-refs (remove-if (lambda (f) (member (fact-id f) untell-ids :test #'string=))
+                                     (sort (remove-duplicates
+                                            (append (wm-facts-about wm dqid)
+                                                    (wm-facts-referencing wm dqid))
+                                            :key #'fact-id :test #'string=)
+                                           #'string< :key #'fact-id)))
+               (ref-ids (mapcar #'fact-id live-refs))
+               (new-refs (some (lambda (a)
+                                 (or (string= (assertion-subject a) dqid)
+                                     (and (entity-object-p (assertion-object a))
+                                          (string= (object-qid (assertion-object a)) dqid))))
+                               assertions)))
+          (ecase policy
+            (:reject
+             (when (or ref-ids new-refs)
+               (error 'entity-referenced
+                      :qid dqid
+                      :referencing-fact-ids ref-ids
+                      :message (format nil "Entity ~A is referenced by live facts." dqid))))
+            (:retract
+             (dolist (fid ref-ids)
+               (when (wm-persisted-fact-p wm fid)
+                 (pushnew fid delete-retract-ids :test #'string=))))))))
+    (let ((all-retract-ids (remove-duplicates (append untell-ids delete-retract-ids) :test #'string=)))
+      (when assertions
+        (unless (and (stringp source-ref) (plusp (length (string-trim " " source-ref))))
+          (invalid "source_ref" "Mutate with facts requires a source_ref."))
+        (check-predicate-constraints wm assertions :specs entity-specs :retracted-fact-ids all-retract-ids)
+        (when (eq (as-vocab 'on-conflict-policy (or on-conflict :dispute) "on_conflict") :reject)
+          (alexandria:when-let ((conflict (first (conflicting-fact-ids wm assertions :retracted-fact-ids all-retract-ids))))
+            (destructuring-bind ((subject . predicate) . fact-ids) conflict
+              (error 'single-valued-conflict
+                     :predicate predicate :subject subject :existing-fact-ids fact-ids
+                     :message (format nil "~A already has a different ~A." subject predicate)))))))))
 
 (defmethod unjustify :before ((kb knowledge-base) (cluster cluster) justification-id
                               &key expected-version agent-id reason)
@@ -344,8 +402,8 @@ two distinct values, counting live facts (excluding RETRACTED-FACT-IDS) and the 
     (check-app-design-traceability cluster wm assertions specs)))
 
 (defmethod mutate :before ((kb knowledge-base) (cluster app-design-cluster)
-                           &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict)
-  (declare (ignore expected-version agent-id source-ref source-anchor-keys untells on-conflict))
+                           &key expected-version agent-id source-ref source-anchor-keys untells entities facts deletes on-conflict)
+  (declare (ignore expected-version agent-id source-ref source-anchor-keys untells deletes on-conflict))
   (let ((wm (state-wm (tell-state kb cluster)))
         (assertions (parse-optional-assertions facts (cluster-id cluster)))
         (specs (parse-entity-specs entities)))

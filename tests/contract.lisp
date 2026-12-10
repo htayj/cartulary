@@ -64,7 +64,7 @@
     (resolve-candidates (resolver cluster-id query &key aliases type-slug limit))
     (tell (kb cluster assertions &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version))
     (untell (kb cluster fact-id &key agent-id reason expected-version))
-    (mutate (kb cluster &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict))
+    (mutate (kb cluster &key expected-version agent-id source-ref source-anchor-keys untells entities facts deletes on-conflict))
     (unjustify (kb cluster justification-id &key expected-version agent-id reason))
     (ask (kb cluster pattern &key include-inferred include-subtypes include-retracted include-tombstoned limit
           clauses include-imports include-proofs do-backward-rules))
@@ -1451,3 +1451,98 @@ absent facts, retracted facts, multi-support & rule justifications, anchor batch
   (fiveam:is (input-valid-p "resolve_entity" "{'cluster':'hc','name':'pdp','include_tombstoned':true}"))
   (fiveam:is (input-valid-p "ask" "{'cluster':'hc','pattern':{},'include_tombstoned':true}"))
   (fiveam:is (input-valid-p "query" "{'cluster':'hc','clauses':[{'subject':'?x','predicate':'p','object':'?y'}],'include_tombstoned':true}")))
+
+(fiveam:test phase1a-core-exporters-and-hygiene-regressions
+  ;; 1. Joshua rule filter operators, meta_kind clause, absent-fact rule declaration, external cluster--slug import
+  (let* ((cid "p1a-joshua")
+         (cluster (make-cluster-instance :layer-kind :general :id cid :version 2
+                                         :created-at "2026-12-09T20:00:00.000Z"))
+         (e1 (make-entity :cluster-id cid :slug "sword" :canonical-name "Sword"
+                          :type-slug "weapon" :meta-kind :concept))
+         (f1 (make-instance 'fact :id "01a24a3d-4a32-7000-8000-000000000d01" :cluster-id cid
+                                  :subject (entity-qid e1) :predicate "damage"
+                                  :object (make-literal-object 10 :integer)
+                                  :status :human-verified :source-ref "spec"))
+         (r-filter (make-instance 'rule :cluster-id cid :name "filter-ops-rule"
+                                        :direction :backward :importance 5
+                                        :body (j "{'and':[{'meta_kind':{'var':'?x','meta_kind':'concept'}},
+                                                          {'subject':'?x','predicate':'damage','object':'?d'},
+                                                          {'filter':{'var':'?d','op':'=','value':10}},
+                                                          {'filter':{'var':'?d','op':'<','value':20}},
+                                                          {'filter':{'var':'?d','op':'<=','value':20}},
+                                                          {'filter':{'var':'?d','op':'>','value':1}},
+                                                          {'filter':{'var':'?d','op':'>=','value':1}},
+                                                          {'filter':{'var':'?d','op':'!=','value':0}},
+                                                          {'absent':{'subject':'?x','predicate':'cursed'}}]}")
+                                        :head (j "{'subject':'?x','predicate':'strong','object':{'literal':true}}")
+                                        :enabled-p t))
+         (snap (make-cluster-snapshot :cluster cluster :entities (list e1)
+                                      :facts (list f1) :rules (list r-filter)))
+         (joshua (with-output-to-string (out) (write-snapshot :joshua snap out :mode :per-predicate)))
+         (trig (with-output-to-string (out) (snapshot->trig snap out))))
+    ;; Comparison filter ops preserved without mangling to (filter ...)
+    (fiveam:is (not (search "(filter " joshua)))
+    (fiveam:is (search "(= ?d 10)" joshua))
+    (fiveam:is (search "(< ?d 20)" joshua))
+    (fiveam:is (search "(<= ?d 20)" joshua))
+    (fiveam:is (search "(> ?d 1)" joshua))
+    (fiveam:is (search "(>= ?d 1)" joshua))
+    (fiveam:is (search "(/= ?d 0)" joshua))
+    ;; meta_kind clause & entity assertion use nh-meta-kind so typed entities match!
+    (fiveam:is (search "(define-predicate nh-meta-kind (entity meta-kind)" joshua))
+    (fiveam:is (search "[nh-meta-kind ?x concept]" joshua))
+    (fiveam:is (search "(tell [nh-meta-kind sword concept] :justification :premise)" joshua))
+    ;; absent-fact predicate declared when referenced by a rule even with zero absent facts!
+    (fiveam:is (search "(define-predicate absent-fact (subject predicate)" joshua))
+    (fiveam:is (search "[absent-fact ?x cursed]" joshua))
+    ;; 2. :human-verified facts emit to main-graph in TriG / record-quads!
+    (fiveam:is (fact-live-p f1))
+    (fiveam:is (member :human-verified +live-fact-statuses+))
+    (fiveam:is (some (lambda (q) (equal (first q) (main-graph cluster)))
+                     (record-quads f1 cluster)))
+    (fiveam:is (search (format nil "<~A>" (main-graph cluster)) trig))
+    (fiveam:is (search "urn:cartulary:p:damage" trig)))
+  ;; External cluster--slug symbols resolve to cluster#slug on derivation import
+  (let ((records (parse-joshua-derivations
+                  "(:derived :subject other-src--dragon :predicate counters :object ext-pack--shield
+                             :rule r-ext :antecedents ())
+                   (:derived :subject local-hero :predicate carries :object (:entity ext-pack--amulet)
+                             :rule r-ext2 :antecedents ())"
+                  "p1a-joshua")))
+    (fiveam:is (= 2 (length records)))
+    (fiveam:is (string= "other-src#dragon" (getf (first records) :subject)))
+    (fiveam:is (equal (make-entity-object "ext-pack#shield") (getf (first records) :object)))
+    (fiveam:is (string= "p1a-joshua#local-hero" (getf (second records) :subject)))
+    (fiveam:is (equal (make-entity-object "ext-pack#amulet") (getf (second records) :object))))
+  ;; 4. Input & changeset hygiene
+  (let ((cs (make-changeset :cluster-id "hc" :expected-version 1)))
+    (fiveam:is (eq :profile-active (changeset-update cs :profile-active
+                                                     :profile-id "01a24a3d-4a32-7000-8000-000000000d10"
+                                                     :active nil)))
+    (signals-validation ("active")
+      (changeset-update cs :profile-active
+                        :profile-id "01a24a3d-4a32-7000-8000-000000000d10"
+                        :active "yes")))
+  ;; json->cluster guards non-object JSON with validation-error (not TYPE-ERROR)
+  (signals-validation ("cluster") (json->record 'cluster "not-an-object"))
+  (signals-validation ("cluster") (json->record 'cluster 42))
+  ;; jsonl->snapshot handles CRLF and tab-only blank lines
+  (let* ((cluster (make-cluster-instance :layer-kind :general :id "crlf-test" :version 1))
+         (snap (make-cluster-snapshot :cluster cluster))
+         (raw (snapshot->jsonl-string snap))
+         (crlf (format nil "~A~C~C~C~C~C~%" raw #\Return #\Newline #\Tab #\Return #\Newline))
+         (parsed (jsonl->snapshot crlf)))
+    (fiveam:is (string= "crlf-test" (snapshot-cluster-id parsed))))
+  ;; read-sexp-forms does not intern arbitrary unknown :keywords
+  (let* ((unique-name "UNTRUSTED-SEXP-KW-SHOULD-NOT-INTERN-987654")
+         (forms (read-sexp-forms (format nil "(:~A 123)" unique-name))))
+    (fiveam:is (null (find-symbol unique-name :keyword)))
+    (fiveam:is (equal (list (list (list :kw unique-name) 123)) forms)))
+  ;; Strict boolean validation on record fields
+  (signals-validation ("is_stub")
+    (make-entity :cluster-id "hc" :slug "bad-bool" :stub-p "yes"))
+  (signals-validation ("enabled")
+    (make-instance 'rule :cluster-id "hc" :name "bad-rule"
+                         :body (j "{'subject':'?x','predicate':'p','object':'?y'}")
+                         :head (j "{'subject':'?x','predicate':'q','object':'?y'}")
+                         :enabled-p "true")))

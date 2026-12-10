@@ -458,4 +458,62 @@
           (fiveam:is (equal '(silver-dragon-scales)
                             (nh-query-universal-dragon-armor :do-backward-rules t))))))))
 
+(fiveam:test phase1b-joshua-occurs-check-false-ask-and-clear-preservation
+  (let* ((backend (cartulary.memory:make-memory-backend))
+         (resolver (cartulary.lexical:make-lexical-resolver))
+         (kb (progn (core:backend-open backend)
+                    (engine:make-kb :backend backend :resolver resolver))))
+    ;; 1. Occurs check in unify-terms prevents infinite loop on ?x = (f ?x)
+    (multiple-value-bind (subst ok) (cartulary.joshua::unify-terms '?x '(f ?x) '())
+      (fiveam:is (null ok))
+      (fiveam:is (null subst)))
+    (multiple-value-bind (subst ok) (cartulary.joshua::unify-terms '(f ?x) '?x '())
+      (fiveam:is (null ok))
+      (fiveam:is (null subst)))
+    ;; 2. %ask / ask with :truth-value *false* returns ONLY *false* matches, never *true*!
+    (with-joshua-kb (kb "p1b-joshua")
+      (tell [likes alice bob] :truth-value *true*)
+      (tell [likes alice charlie] :truth-value *false*)
+      (let ((true-hits '())
+            (false-hits '()))
+        (ask [likes alice ?who]
+             (lambda (d) (declare (ignore d)) (push ?who true-hits))
+             :truth-value *true*)
+        (ask [likes alice ?who]
+             (lambda (d)
+               (fiveam:is (eql *false* (ask-truth-value d)))
+               (push ?who false-hits))
+             :truth-value *false*)
+        (fiveam:is (equal '(bob) true-hits))
+        (fiveam:is (equal '(charlie) false-hits)))
+      ;; Invalid :truth-value signals joshua-error
+      (fiveam:is (eq :err
+                     (handler-case
+                         (ask [likes alice ?who] (lambda (d) (declare (ignore d))) :truth-value :bogus)
+                       (joshua-error () :err))))
+      ;; 3. clear with clear-database = nil preserves anchors/other snapshot slots while clearing rules
+      (let* ((anchor (make-instance 'core:source-anchor :id (core:make-uuid-v7)
+                                                        :cluster-id "p1b-joshua"
+                                                        :anchor-key "sec:keep"
+                                                        :kind :manual-section
+                                                        :locator "manual:99"))
+             (ver (core:cluster-version (engine:find-cluster kb "p1b-joshua")))
+             (cs (core:make-changeset :cluster-id "p1b-joshua" :expected-version ver :agent-id "test")))
+        (core:changeset-insert cs anchor)
+        (core:commit-changeset backend cs)
+        (engine:refresh-cluster-state kb "p1b-joshua")
+        (defrule p1b-tmp-rule (:backward)
+          IF [likes ?a ?b]
+          THEN [knows ?a ?b])
+        (clear nil t)
+        (let ((snap (core:load-cluster-snapshot backend "p1b-joshua")))
+          (fiveam:is (= 1 (length (core:snapshot-anchors snap)))
+                     "clear with clear-database=nil must preserve anchors")
+          (fiveam:is (null (core:snapshot-rules snap))
+                     "clear with undefine-rules=t must clear rules")
+          (fiveam:is (plusp (length (core:snapshot-facts snap))))))
+      ;; 4. clear with clear-database = t drops stale resolver index via reset-cluster-snapshot
+      (clear t t)
+      (fiveam:is (null (core:resolve-candidates resolver "p1b-joshua" "alice"))))))
+
 (disable-joshua-syntax)

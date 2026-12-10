@@ -5,12 +5,8 @@
 ;;; (spikes/lisa.md: LISA's unindexed joins were ~1,000× slower). Indexes that only some
 ;;; rule packs need are derived lazily through WM-MEMO, so a cold build stays O(N).
 
-(alexandria:define-constant +live-fact-statuses+ '(:active :disputed :human-verified)
-  :test #'equal
-  :documentation "Fact statuses whose facts are currently believed.")
-
 (defun live-fact-p (fact)
-  (and (member (fact-status fact) +live-fact-statuses+) t))
+  (fact-live-p fact))
 
 (defstruct (wm-index (:constructor %make-wm-index) (:copier nil) (:conc-name wm-))
   (snapshot nil)

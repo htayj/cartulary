@@ -15,8 +15,8 @@
   (apply #'untell kb (find-cluster kb cluster) fact-id arguments))
 
 (defmethod mutate ((kb knowledge-base) (cluster string)
-                   &rest arguments &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict)
-  (declare (ignore expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict))
+                   &rest arguments &key expected-version agent-id source-ref source-anchor-keys untells entities facts deletes on-conflict)
+  (declare (ignore expected-version agent-id source-ref source-anchor-keys untells entities facts deletes on-conflict))
   (apply #'mutate kb (find-cluster kb cluster) arguments))
 
 (defmethod unjustify ((kb knowledge-base) (cluster string) justification-id
@@ -48,13 +48,6 @@
 
 (defun current-state (kb cluster)
   (ensure-cluster-state kb (cluster-id cluster)))
-
-(defmacro with-read-state ((state kb cluster) &body body)
-  "Lazily memoized indexes and the JTMS are not thread-safe: reads hold the cluster lock too."
-  (alexandria:once-only (kb cluster)
-    `(with-cluster-lock (,kb (cluster-id ,cluster))
-       (let ((,state (current-state ,kb ,cluster)))
-         ,@body))))
 
 ;;; tell
 
@@ -128,7 +121,12 @@
     (dolist (spec specs)
       (let* ((qid (make-qid cluster-id (entity-spec-slug spec)))
              (existing (gethash qid (wm-entities wm)))
-             (card (and (entity-spec-type spec) (wm-schema-card wm (entity-spec-type spec))))
+             (card (and (entity-spec-type spec)
+                        (or (wm-schema-card wm (entity-spec-type spec))
+                            (find-if (lambda (r)
+                                       (and (typep r 'schema-card)
+                                            (string= (schema-card-type-slug r) (entity-spec-type spec))))
+                                     (changeset-upserts changeset)))))
              (meta-kind (cond (card (schema-card-meta-kind card))
                               (existing (entity-meta-kind existing))
                               (t :general))))
@@ -332,6 +330,13 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
     (make-instance 'event :id (make-uuid-v7) :cluster-id cluster-id :kind :tell :actor agent-id :created-at now
                           :payload payload)))
 
+(defgeneric prepare-write-changeset (cluster changeset wm)
+  (:documentation "Hook for cluster subclasses to fold prerequisite records (e.g. missing pillar definitions)
+into a primary tell/mutate CHANGESET so writes stay atomic and CAS expected_version is preserved.")
+  (:method ((cluster cluster) changeset wm)
+    (declare (ignore changeset wm))
+    nil))
+
 (defmethod tell ((kb knowledge-base) (cluster cluster) assertions
                  &key agent-id source-ref source-anchor-keys confidence on-conflict entities expected-version)
   (declare (ignore on-conflict expected-version))
@@ -345,6 +350,7 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
          (now (now-timestamp))
          (changeset (make-changeset :cluster-id cluster-id :expected-version (state-version state)
                                     :agent-id agent-id)))
+    (prepare-write-changeset cluster changeset wm)
     (multiple-value-bind (created defined) (plan-entities changeset state specs assertions agent-id now)
       (let* ((duplicates (possible-duplicates kb cluster-id
                                               (remove-if-not (lambda (entity)
@@ -468,7 +474,7 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
                           :actor agent-id :created-at now :payload payload)))
 
 (defmethod mutate ((kb knowledge-base) (cluster cluster)
-                   &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict)
+                   &key expected-version agent-id source-ref source-anchor-keys untells entities facts deletes on-conflict)
   (declare (ignore expected-version on-conflict))
   (let* ((state (current-state kb cluster))
          (wm (state-wm state))
@@ -477,88 +483,107 @@ predicate disputes itself and every active value it contradicts (ignoring RETRAC
          (untell-specs (parse-untell-specs untells))
          (specs (parse-entity-specs entities))
          (assertions (parse-optional-assertions facts cluster-id))
+         (delete-specs (parse-delete-specs deletes cluster-id))
          (anchor-keys (remove-duplicates (as-list source-anchor-keys) :test #'equal))
          (anchor-ids (anchor-ids-for-keys wm anchor-keys))
          (now (now-timestamp))
          (changeset (make-changeset :cluster-id cluster-id :expected-version (state-version state)
                                     :agent-id agent-id))
          (direct-retracted (mapcar #'untell-spec-fact-id untell-specs))
+         (delete-retracted '())
+         (deleted-qids (mapcar #'delete-spec-qid delete-specs))
          (out-ids '())
          (cascaded '())
          (retract-updates '()))
-    (when untell-specs
-      (dolist (spec untell-specs)
-        (cartulary.jtms:retract-node jtms (untell-spec-fact-id spec)))
-      (let ((all-updates (cartulary.jtms:status-updates jtms :retracted-at now)))
-        (setf retract-updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id))) all-updates)
-              out-ids (loop for update in all-updates
-                            when (member (getf update :status) '(:retracted :blocked))
-                              collect (getf update :fact-id))
-              cascaded (sort (set-difference (copy-list out-ids) direct-retracted :test #'string=) #'string<))
-        (dolist (update retract-updates)
-          (apply #'changeset-update changeset :fact-status update))))
-    (multiple-value-bind (created defined) (plan-entities changeset state specs assertions agent-id now)
-      (let* ((updated (sort (remove-if (lambda (qid) (member qid created :test #'string=))
-                                       (mapcar #'entity-qid defined))
-                            #'string<))
-             (duplicates (possible-duplicates kb cluster-id
-                                              (remove-if-not (lambda (entity)
-                                                               (member (entity-qid entity) created :test #'string=))
-                                                             defined)))
-             (fact-ids (when assertions
-                         (plan-facts changeset kb cluster state assertions
-                                     :agent-id agent-id :source-ref source-ref :anchor-ids anchor-ids
-                                     :now now :retracted-fact-ids out-ids)))
-             (already-updated (loop for (op . args) in (changeset-updates changeset)
-                                    when (eq op :fact-status) collect (getf args :fact-id))))
-        (dolist (id (settle-disputes wm out-ids assertions))
-          (unless (member id already-updated :test #'string=)
-            (changeset-update changeset :fact-status :fact-id id :status :active)))
-        (dolist (key anchor-keys)
-          (let ((anchor (wm-anchor wm key)))
-            (when (and anchor (eq (source-anchor-coverage-status anchor) :uncataloged))
-              (changeset-update changeset :anchor-coverage
-                                :anchor-id (source-anchor-id anchor)
-                                :status :cataloged))))
-        (changeset-insert changeset
-                          (mutate-event cluster-id agent-id now direct-retracted cascaded
-                                        fact-ids created updated source-ref
-                                        (1+ (state-version state))))
-        (let* ((new-state (commit-to-state kb state changeset))
-               (retracted-subjects (loop for fid in direct-retracted
-                                         for f = (wm-fact wm fid)
-                                         when f collect (fact-subject f)))
-               (subjects (sort (remove-duplicates
-                                (append (referenced-qids assertions)
-                                        (mapcar #'entity-qid defined)
-                                        retracted-subjects)
-                                :test #'string=)
-                               #'string<)))
-          (append (list :retracted direct-retracted
-                        :cascaded cascaded
-                        :fact-ids fact-ids
-                        :created-entities created
-                        :updated-entities updated
-                        :cluster-version (state-version new-state))
-                  (anti-neglect-envelope (state-findings new-state)
-                                         :subjects subjects
-                                         :possible-duplicates duplicates)))))))
+    (prepare-write-changeset cluster changeset wm)
+    (dolist (dspec delete-specs)
+      (when (eq (delete-spec-on-references dspec) :retract)
+        (let ((dqid (delete-spec-qid dspec)))
+          (dolist (f (append (wm-facts-about wm dqid) (wm-facts-referencing wm dqid)))
+            (let ((fid (fact-id f)))
+              (when (and (wm-persisted-fact-p wm fid)
+                         (not (member fid direct-retracted :test #'string=)))
+                (pushnew fid delete-retracted :test #'string=)))))))
+    (let ((all-direct-retracted (append direct-retracted (sort delete-retracted #'string<))))
+      (when all-direct-retracted
+        (dolist (fid all-direct-retracted)
+          (cartulary.jtms:retract-node jtms fid))
+        (let ((all-updates (cartulary.jtms:status-updates jtms :retracted-at now)))
+          (setf retract-updates (remove-if-not (lambda (u) (wm-persisted-fact-p wm (getf u :fact-id))) all-updates)
+                out-ids (loop for update in all-updates
+                              when (member (getf update :status) '(:retracted :blocked))
+                                collect (getf update :fact-id))
+                cascaded (sort (set-difference (copy-list out-ids) all-direct-retracted :test #'string=) #'string<))
+          (dolist (update retract-updates)
+            (apply #'changeset-update changeset :fact-status update))))
+      (multiple-value-bind (created defined) (plan-entities changeset state specs assertions agent-id now)
+        (let* ((updated (sort (remove-if (lambda (qid) (member qid created :test #'string=))
+                                         (mapcar #'entity-qid defined))
+                              #'string<))
+               (duplicates (possible-duplicates kb cluster-id
+                                                (remove-if-not (lambda (entity)
+                                                                 (member (entity-qid entity) created :test #'string=))
+                                                               defined)))
+               (fact-ids (when assertions
+                           (plan-facts changeset kb cluster state assertions
+                                       :agent-id agent-id :source-ref source-ref :anchor-ids anchor-ids
+                                       :now now :retracted-fact-ids out-ids)))
+               (already-updated (loop for (op . args) in (changeset-updates changeset)
+                                      when (eq op :fact-status) collect (getf args :fact-id))))
+          (dolist (id (settle-disputes wm out-ids assertions))
+            (unless (member id already-updated :test #'string=)
+              (changeset-update changeset :fact-status :fact-id id :status :active)))
+          (dolist (dqid deleted-qids)
+            (changeset-update changeset :entity-tombstone :qid dqid :tombstoned t))
+          (dolist (key anchor-keys)
+            (let ((anchor (wm-anchor wm key)))
+              (when (and anchor (eq (source-anchor-coverage-status anchor) :uncataloged))
+                (changeset-update changeset :anchor-coverage
+                                  :anchor-id (source-anchor-id anchor)
+                                  :status :cataloged))))
+          (changeset-insert changeset
+                            (mutate-event cluster-id agent-id now all-direct-retracted cascaded
+                                          fact-ids created updated source-ref
+                                          (1+ (state-version state))))
+          (let* ((new-state (commit-to-state kb state changeset))
+                 (retracted-subjects (loop for fid in all-direct-retracted
+                                           for f = (wm-fact wm fid)
+                                           when f collect (fact-subject f)))
+                 (subjects (sort (remove-duplicates
+                                  (append (referenced-qids assertions)
+                                          (mapcar #'entity-qid defined)
+                                          retracted-subjects)
+                                  :test #'string=)
+                                 #'string<)))
+            (append (list :retracted all-direct-retracted
+                          :cascaded cascaded
+                          :fact-ids fact-ids
+                          :created-entities created
+                          :updated-entities updated
+                          :cluster-version (state-version new-state))
+                    (when deleted-qids (list :deleted-entities deleted-qids))
+                    (anti-neglect-envelope (state-findings new-state)
+                                           :subjects subjects
+                                           :possible-duplicates duplicates))))))))
 
 (defmethod mutate :after ((kb knowledge-base) (cluster cluster)
-                          &key expected-version agent-id source-ref source-anchor-keys untells entities facts on-conflict)
+                          &key expected-version agent-id source-ref source-anchor-keys untells entities facts deletes on-conflict)
   (declare (ignore expected-version agent-id source-ref source-anchor-keys untells on-conflict))
   (alexandria:when-let ((resolver (kb-resolver kb)))
     (let* ((cluster-id (cluster-id cluster))
-           (wm (state-wm (current-state kb cluster)))
-           (qids (remove-duplicates
-                  (append (mapcar (lambda (spec) (make-qid cluster-id (entity-spec-slug spec)))
-                                  (parse-entity-specs entities))
-                          (remove-if-not (lambda (qid) (own-qid-p wm qid))
-                                         (referenced-qids (parse-optional-assertions facts cluster-id))))
-                  :test #'string=))
-           (records (remove nil (mapcar (lambda (qid) (gethash qid (wm-entities wm))) qids))))
-      (when records
-        (note-entities resolver (kb-backend kb) cluster-id records)))))
+           (state (current-state kb cluster)))
+      (if deletes
+          (index-cluster resolver (kb-backend kb) (state-snapshot state))
+          (let* ((wm (state-wm state))
+                 (qids (remove-duplicates
+                        (append (mapcar (lambda (spec) (make-qid cluster-id (entity-spec-slug spec)))
+                                        (parse-entity-specs entities))
+                                (remove-if-not (lambda (qid) (own-qid-p wm qid))
+                                               (referenced-qids (parse-optional-assertions facts cluster-id))))
+                        :test #'string=))
+                 (records (remove nil (mapcar (lambda (qid) (gethash qid (wm-entities wm))) qids))))
+            (when records
+              (note-entities resolver (kb-backend kb) cluster-id records)))))))
 
 ;;; unjustify
 

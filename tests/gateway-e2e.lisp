@@ -1347,3 +1347,30 @@
                  (backend-reset backend)))
           (backend-close backend)))
       (fiveam:skip "BACKEND is not postgres")))
+
+(fiveam:test phase1b-gateway-handler-uniqueness-and-stop-server
+  ;; 1. No duplicate handler clobbering between register-baseline-handlers and register-catalog-handlers
+  (let* ((backend (backend-open (cartulary.memory:make-memory-backend)))
+         (kb (engine:make-kb :backend backend))
+         (reg (gw:make-handler-registry)))
+    (unwind-protect
+         (progn
+           (gw:register-baseline-handlers reg kb)
+           (let ((seed-before (gw:lookup-handler "seed_source_anchors" :catalog reg))
+                 (scope-before (gw:lookup-handler "mark_anchor_out_of_scope" :catalog reg)))
+             (fiveam:is (functionp seed-before))
+             (fiveam:is (functionp scope-before))
+             (gw:register-catalog-handlers reg kb)
+             (fiveam:is (eq seed-before (gw:lookup-handler "seed_source_anchors" :catalog reg))
+                        "register-catalog-handlers must not clobber seed_source_anchors")
+             (fiveam:is (eq scope-before (gw:lookup-handler "mark_anchor_out_of_scope" :catalog reg))
+                        "register-catalog-handlers must not clobber mark_anchor_out_of_scope")
+             (fiveam:is (functionp (gw:lookup-handler "catalog_entity" :catalog reg))))
+           ;; 2. stop-server with :soft t unregisters change listener and sets server-stopping-p
+           (let ((server (gw:start-server :port 0 :backend backend :context kb)))
+             (fiveam:is (not (null (gw::server-event-listener server))))
+             (fiveam:is (null (gw::server-stopping-p server)))
+             (gw:stop-server server :soft t)
+             (fiveam:is (null (gw::server-event-listener server)))
+             (fiveam:is (eq t (gw::server-stopping-p server)))))
+      (backend-close backend))))

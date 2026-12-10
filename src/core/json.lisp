@@ -272,6 +272,8 @@
 
 (defun json->cluster (json)
   (let ((spec (record-spec-named 'cluster)))
+    (unless (hash-table-p json)
+      (invalid (record-spec-wire-name spec) "~S is not a JSON object." json))
     (apply #'make-cluster-instance
            :layer-kind (parse-vocab 'layer-kind (gethash "layer_kind" json) :field "layer_kind")
            (json->record-initargs spec json :ignore-keys '("layer_kind")))))

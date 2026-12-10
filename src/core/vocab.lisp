@@ -23,6 +23,10 @@
 (define-vocabulary fact-status +fact-statuses+
   :active :retracted :disputed :human-verified :blocked)
 
+(alexandria:define-constant +live-fact-statuses+ '(:active :disputed :human-verified)
+  :test #'equal
+  :documentation "Fact statuses whose facts are currently believed.")
+
 (define-vocabulary derivation-operator +derivation-operators+
   :borrow :adapt :split :merge :rename :bridge-new :subsumed :defer :drop)
 

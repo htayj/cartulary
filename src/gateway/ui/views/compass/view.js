@@ -495,7 +495,7 @@ function mountCompass(el, ctx) {
     else draw();
   }
   initial();
-  requestAnimationFrame(function () { fit(false); });
+  var fitRaf = requestAnimationFrame(function () { fitRaf = null; fit(false); });
 
   var api = {
     has: function (q) { return !!m.entity(q); },
@@ -513,10 +513,14 @@ function mountCompass(el, ctx) {
     refresh: function (nm) {
       m = nm;
       proj = R.project(m); projRaw = null;
+      if (picker.refresh) picker.refresh(m);
+      if (fromPick.refresh) fromPick.refresh(m);
+      if (toPick.refresh) toPick.refresh(m);
       if (center && !m.entity(center)) center = defaultCenter();
       draw();
     },
     unmount: function () {
+      if (fitRaf !== null && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(fitRaf); fitRaf = null; }
       pz.destroy();
       if (live.instance === api) live.instance = null;
     }

@@ -5,7 +5,8 @@
    ;; vocab
    #:+contract-version+
    #:layer-kind #:+layer-kinds+ #:meta-kind #:+meta-kinds+
-   #:fact-status #:+fact-statuses+ #:derivation-operator #:+derivation-operators+
+   #:fact-status #:+fact-statuses+ #:+live-fact-statuses+ #:fact-live-p
+   #:derivation-operator #:+derivation-operators+
    #:alignment-rel #:+alignment-rels+ #:invariant-family #:+invariant-families+
    #:finding-kind #:+finding-kinds+ #:gate-status #:+gate-statuses+
    #:anchor-kind #:+anchor-kinds+ #:cardinality #:+cardinalities+

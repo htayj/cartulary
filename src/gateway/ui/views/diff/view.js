@@ -21,12 +21,15 @@ function entities(qids) { return (qids || []).map(function (q, i) { return [i ? 
 Cart.registerView({
   id: 'diff', label: 'Revision Diff', order: 50,
   mount: function (el, ctx) {
+    var unmounted = false, runSeq = 0;
     var out = h('div', null);
     var a = null, b = null;
     function run() {
       if (!a || !a.value || !b.value) { d.replace(out, h('p', {'class': 'mut'}, 'No synthesis revisions.')); return; }
+      var s = ++runSeq;
       d.replace(out, d.loading());
       ctx.api.tool('diff_synthesis', 'design', {rev_a: a.value, rev_b: b.value}).then(function (r) {
+        if (unmounted || s !== runSeq) return;
         d.clear(out);
         var deltas = Object.keys(r.profile_delta || {});
         d.add(out, h('div', {'class': 'card'}, h('h3', null, 'Profile weight deltas'),
@@ -56,16 +59,17 @@ Cart.registerView({
           return [P(x.cluster, 'cluster'), ' · ', P(x.entity, 'entity'), ' ' + x.via + ' ', P(x.target, 'entity'), ' (' + x.status + ')'];
         }));
         d.add(out, d.raw('Raw JSON', r));
-      }).catch(function (e) { d.replace(out, d.fail(e)); });
+      }).catch(function (e) { if (!unmounted && s === runSeq) d.replace(out, d.fail(e)); });
     }
     d.replace(el, d.loading());
     ctx.store.clusters().then(function (clusters) {
+      if (unmounted) return;
       var ids = clusters.filter(function (c) { return c.layer_kind === 'synthesis'; }).map(function (c) { return c.id; });
       a = d.select(ids, ids[0], {'aria-label': 'From revision'});
       b = d.select(ids, ids[ids.length - 1], {'aria-label': 'To revision'});
       d.replace(el, h('div', {'class': 'bar'}, d.field('From', a), d.field('To', b), d.button('Diff', run)), out);
       if (a.value && b.value && a.value !== b.value) run();
-    }).catch(function (e) { d.replace(el, d.fail(e)); });
-    return {refresh: function () {}};
+    }).catch(function (e) { if (!unmounted) d.replace(el, d.fail(e)); });
+    return {refresh: function () {}, unmount: function () { unmounted = true; }};
   }
 });

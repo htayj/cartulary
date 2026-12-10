@@ -443,6 +443,7 @@ Cart.gapsView = Cart.gaps;
 Cart.registerView({
   id: 'gaps', label: 'Gaps & Gate', order: 30, needs: ['jsonl'],
   mount: function (el, ctx) {
+    var unmounted = false, inspectSeq = 0, searchSeq = 0;
     var out = h('div', null);
     var q = h('input', {placeholder: 'entity name', size: '24', 'aria-label': 'Entity name'});
     var type = h('input', {placeholder: 'type slug (list_all)', size: '20', 'aria-label': 'Type slug'});
@@ -454,6 +455,7 @@ Cart.registerView({
 
     function inspect() {
       if (!c) { d.replace(out, h('p', {'class': 'mut'}, 'No cluster selected.')); return; }
+      var s = ++inspectSeq;
       d.replace(out, d.loading());
       var tool = ctx.api.tool;
       var jobs = [tool('get_gaps', mode, {cluster: c.id}).then(function (r) { return ['gaps', r]; })];
@@ -467,6 +469,7 @@ Cart.registerView({
         jobs.push(tool('get_frontier', mode, {cluster: c.id}).then(function (r) { return ['frontier', r]; }));
       }
       Promise.all(jobs).then(function (rs) {
+        if (unmounted || s !== inspectSeq) return;
         var r = {};
         rs.forEach(function (p) { r[p[0]] = p[1]; });
         var findings = r.gaps.findings || [];
@@ -485,17 +488,19 @@ Cart.registerView({
                 h('span', {'class': 'mut'}, ' referenced by ' + (s.referenced_by || []).length + ' fact(s)'));
             }, h('ul', {'class': 'plain'}))) : null,
           d.raw('Raw JSON', r));
-      }).catch(function (e) { d.replace(out, d.fail(e)); });
+      }).catch(function (e) { if (!unmounted && s === inspectSeq) d.replace(out, d.fail(e)); });
     }
 
     function runSearch() {
       if (!c) return;
+      var s = ++searchSeq;
       var t = type.value.trim();
       var job = t
         ? ctx.api.tool('list_all', mode, {cluster: c.id, type: t, only_incomplete: onlyIncomplete.checked})
         : ctx.api.tool('resolve_entity', mode, {cluster: c.id, name: q.value.trim() || ' '});
       d.replace(search, d.loading('Searching…'));
       job.then(function (r) {
+        if (unmounted || s !== searchSeq) return;
         var rows = [];
         if (r.exact) rows.push(h('li', null, h('strong', null, 'exact: '), P(r.exact, 'entity')));
         (r.candidates || []).forEach(function (cand) {
@@ -507,7 +512,7 @@ Cart.registerView({
         });
         d.replace(search, rows.length ? h('ul', {'class': 'plain'}, rows) : h('p', {'class': 'mut'}, 'No matches.'),
           r.degraded ? h('p', {'class': 'mut'}, 'Resolver degraded (' + r.resolver + ').') : null, d.raw('Raw JSON', r));
-      }).catch(function (e) { d.replace(search, d.fail(e)); });
+      }).catch(function (e) { if (!unmounted && s === searchSeq) d.replace(search, d.fail(e)); });
     }
 
     [q, type].forEach(function (i) { i.addEventListener('keydown', function (e) { if (e.key === 'Enter') runSearch(); }); });
@@ -518,6 +523,6 @@ Cart.registerView({
       h('div', {'class': 'bar'}, q, type, d.field('only incomplete', onlyIncomplete), d.button('Search', runSearch)),
       search);
     inspect();
-    return {refresh: function (nm, nctx) { m = nm || m; if (nctx) { c = nctx.info; mode = nctx.mode; } inspect(); }};
+    return {refresh: function (nm, nctx) { m = nm || m; if (nctx) { c = nctx.info; mode = nctx.mode; } inspect(); }, unmount: function () { unmounted = true; }};
   }
 });
