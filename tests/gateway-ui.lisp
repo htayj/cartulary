@@ -124,7 +124,7 @@
   (let ((paths (ui-asset-paths gw::*ui-assets*))
         (expected-css-views '("alignment" "cards" "compass" "containment" "frame"
                               "gaps" "graph" "hierarchy" "inspector" "jtms"
-                              "matrix" "miller" "query" "rules" "wiki")))
+                              "lisp" "matrix" "miller" "query" "rules" "wiki")))
     (dolist (path '("ui/core/00-dom.js" "ui/core/10-api.js" "ui/core/20-store.js" "ui/core/30-present.js"
                     "ui/core/40-dialogs.js" "ui/core/42-cmd.js" "ui/core/45-edit-queue.js"
                     "ui/core/50-shell.js" "ui/core/60-palettes.js"
@@ -134,7 +134,7 @@
     (fiveam:is (not (member "ui/core/40-cmd.js" paths :test #'string=)) "legacy core/40-cmd.js was split")
     (dolist (view '("clusters" "feed" "gaps" "synthesis-legacy" "diff"
                     "inspector" "cards" "wiki"
-                    "graph" "hierarchy" "jtms" "rules"
+                    "graph" "hierarchy" "jtms" "rules" "lisp"
                     "miller" "matrix" "frame" "alignment"
                     "compass" "containment" "query"))
       (fiveam:is (member (format nil "ui/views/~A/view.js" view) paths :test #'string=) "bundle has view ~A" view))
@@ -267,7 +267,7 @@
               (multiple-value-bind (ok err) (ui-node-check path)
                 (fiveam:is-true ok "~A: ~A" (first asset) err)))))
         (let ((test-scripts (sort (uiop:directory-files (ui-test-root) "*.js") #'string< :key #'namestring)))
-          (fiveam:is (>= (length test-scripts) 14) "tests/ui/*.js scripts present")
+          (fiveam:is (>= (length test-scripts) 15) "tests/ui/*.js scripts present")
           (dolist (path test-scripts)
             (multiple-value-bind (ok err) (ui-node-check path)
               (fiveam:is-true ok "tests/ui/~A: ~A" (file-namestring path) err))))
@@ -1119,7 +1119,7 @@
         (fiveam:is-true (gethash "acceptClearedOnUnmount" res) "Cards quickAssertBar cleans up accept session on unmount")
         (fiveam:is-true (gethash "clustersIgnoredAfterUnmount" res) "Clusters view ignores async resolution after unmount")
         (let ((hrefs (coerce (gethash "clusterExportHrefs" res) 'list)))
-          (dolist (fmt '("trig" "jsonl" "statice" "joshua"))
+          (dolist (fmt '("trig" "jsonl" "lisp" "statice" "joshua"))
             (fiveam:is (member (format nil "/api/clusters/c1/export?format=~A" fmt) hrefs :test #'string=)
                        "Clusters export has ~A link" fmt)))
         (fiveam:is (equal '("c1#a") (coerce (gethash "dlOptsBefore" res) 'list)))
@@ -1141,11 +1141,11 @@
       (let ((res (run-ui-js-test "module-isolation-and-apis.js")))
         (fiveam:is-true (gethash "relproseWithoutCards" res) "Cart.relprose available when cards/view.js excluded")
         (fiveam:is-true (gethash "deadViewsShimRemoved" res) "dead Cart.views shim removed from lib/layout/common.js")
-        (fiveam:is-true (gethash "uniqueOrders" res) "all 19 views have distinct non-colliding order values")
+        (fiveam:is-true (gethash "uniqueOrders" res) "all 20 views have distinct non-colliding order values")
         (fiveam:is (equal '("clusters" "feed" "query" "compass" "gaps" "containment"
                             "synthesis-legacy" "diff" "inspector" "rules" "cards"
                             "graph" "miller" "wiki" "hierarchy" "matrix" "frame"
-                            "jtms" "alignment")
+                            "jtms" "alignment" "lisp")
                           (coerce (gethash "viewIds" res) 'list))
                    "distinct view orders preserve exact existing tab order")
         (fiveam:is (= 2 (gethash "parsedBracketLen" res)) "shared clauses.js parses multi-line bracket clauses")
@@ -1162,3 +1162,95 @@
                    "gaps/view.js consumes store findings without duplicate get_gaps fetch")
         (fiveam:is-true (gethash "unsubWorks" res) "edit-queue subscribe returns working unsubscribe function")
         (fiveam:is-true (gethash "relproseRendered" res) "Cart.relprose renders relation prose cleanly"))))
+
+(fiveam:test ui-lisp-view-and-export-hooks
+  (if (not (ui-node))
+      (fiveam:skip "node is not installed; Lisp view & export hooks not checked")
+      (let* ((res (run-ui-js-test "lisp-view.js"))
+             (vm (gethash "viewMeta" res))
+             (hl (gethash "hlChecks" res))
+             (ur (gethash "urlChecks" res))
+             (sp (gethash "sliceChecks" res))
+             (mt (gethash "mountedChecks" res))
+             (hk (gethash "hooks" res)))
+        ;; View registration metadata
+        (fiveam:is (equal "lisp" (gethash "id" vm)))
+        (fiveam:is (equal "Lisp" (gethash "label" vm)))
+        (fiveam:is (equal '("jsonl") (coerce (gethash "needs" vm) 'list)))
+
+        ;; highlightLisp tokenization, XSS safety, and CSP hygiene
+        (fiveam:is-true (gethash "losslessText" hl) "highlightLisp preserves exact textContent")
+        (fiveam:is-true (gethash "noImgElements" hl) "highlightLisp never parses HTML tags")
+        (fiveam:is-true (gethash "noInnerHtmlInSource" hl) "views/lisp/view.js never uses innerHTML")
+        (fiveam:is (= 2 (length (gethash "comments" hl))) "line and nested block comments tokenized")
+        (fiveam:is (member "\"nh\"" (coerce (gethash "strings" hl) 'list) :test #'string=))
+        (fiveam:is (member "#\\Space" (coerce (gethash "strings" hl) 'list) :test #'string=))
+        (dolist (kw '(":cluster" ":id" ":version" ":active" ":parent" ":meta" ":test" ":entries" ":list" ":t"))
+          (fiveam:is (member kw (coerce (gethash "keywords" hl) 'list) :test #'string=) "keyword ~A tokenized" kw))
+        (dolist (fm '("in-package" "make-cluster-snapshot" "make-instance" "lisp-hash-table" "list" "quote"))
+          (fiveam:is (member fm (coerce (gethash "forms" hl) 'list) :test #'string=) "core form ~A tokenized" fm))
+        (fiveam:is (equal '("t" "nil") (coerce (gethash "booleans" hl) 'list)))
+        (fiveam:is (equal '("42" "1/2" "-3.14d0" "#xFF") (coerce (gethash "numbers" hl) 'list)))
+        (fiveam:is (>= (gethash "parenCount" hl) 10))
+        (fiveam:is (equal '("'" "#'") (coerce (gethash "quotes" hl) 'list)))
+        (fiveam:is-true (gethash "uninternedNotKw" hl) "#:cartulary is not misclassified as a keyword")
+        (fiveam:is-true (gethash "kwListNotForm" hl) ":list is keyword, not form")
+        (fiveam:is-true (gethash "kwTNotBool" hl) ":t is keyword, not boolean")
+
+        ;; buildLispExportUrl for all 4 scopes + active/justifications flags
+        (fiveam:is (equal "/api/clusters/nh/export?format=lisp&subgraph=nh%23rust-monster&hops=0&closed=true&status=active&justifications=false"
+                          (gethash "entity" ur)))
+        (fiveam:is (equal "/api/clusters/nh/export?format=lisp&subgraph=nh%23rust-monster&hops=1&closed=true&status=active&justifications=false"
+                          (gethash "neighborhood" ur)))
+        (fiveam:is (equal "/api/clusters/nh/export?format=lisp&scope=schema&status=active&justifications=false"
+                          (gethash "schema" ur)))
+        (fiveam:is (equal "/api/clusters/nh/export?format=lisp&status=all&justifications=true"
+                          (gethash "fullAllJust" ur)))
+        (fiveam:is (equal "/api/clusters/nh/export?format=lisp&status=active&justifications=auto"
+                          (gethash "autoJust" ur)))
+
+        ;; slicePreview truncation + exact boundary
+        (fiveam:is (null (gethash "emptyTruncated" sp)))
+        (fiveam:is (= 0 (gethash "emptyTotal" sp)))
+        (fiveam:is (null (gethash "exactTruncated" sp)))
+        (fiveam:is (= 1500 (gethash "exactTotal" sp)))
+        (fiveam:is-true (gethash "bigTruncated" sp))
+        (fiveam:is (= 1500 (gethash "bigShown" sp)))
+        (fiveam:is (= 2200 (gethash "bigTotal" sp)))
+        (fiveam:is (= 1500 (gethash "bigLinesActual" sp)))
+
+        ;; Mounted view: non-stub default, focus sync, scopes, large-output guard + expand + full Copy, race & unmount guards
+        (fiveam:is (equal "entity" (gethash "initialScope" mt)))
+        (fiveam:is (equal "nh#alpha" (gethash "initialEntity" mt)) "auto-selects first non-stub entity")
+        (fiveam:is-true (gethash "initialPreHasAlpha" mt))
+        (fiveam:is (search "subgraph=nh%23alpha&hops=0&closed=true" (gethash "initialDlHref" mt)))
+        (fiveam:is (equal "nh#beta" (gethash "afterFocusEntity" mt)))
+        (fiveam:is-true (gethash "afterFocusHasBeta" mt) "focus() live-updates Lisp view")
+        (fiveam:is-true (gethash "afterNbHas1Hop" mt))
+        (fiveam:is-true (gethash "afterSchemaHasCards" mt))
+        (fiveam:is-true (gethash "guardVisible" mt))
+        (fiveam:is (search "Showing first 1,500 of 2,200 lines" (gethash "guardBannerText" mt)))
+        (fiveam:is (search "Show all 2,200 lines" (gethash "guardBannerText" mt)))
+        (fiveam:is (= 1500 (gethash "truncatedPreLines" mt)))
+        (fiveam:is (search "2,200 lines" (gethash "statsPreviewText" mt)))
+        (fiveam:is (equal "/api/clusters/nh/export?format=lisp&status=all&justifications=true"
+                          (gethash "fullDlHref" mt)))
+        (fiveam:is (= 2200 (gethash "copiedLineCount" mt)) "Copy Lisp copies full text even when preview is truncated")
+        (fiveam:is (= 2200 (gethash "expandedPreLines" mt)) "Show all button expands full output")
+        (fiveam:is (equal "entity" (gethash "afterPickerScope" mt)))
+        (fiveam:is (equal "nh#alpha" (gethash "afterPickerEntity" mt)))
+        (fiveam:is-true (gethash "afterPickerHasAlpha" mt))
+        (fiveam:is (= 1 (length (gethash "focusOutLog" mt))))
+        (fiveam:is-true (gethash "raceKeptFresh" mt) "stale fetch does not overwrite newer fetch")
+        (fiveam:is-true (gethash "unmountIgnoredStale" mt) "fetch resolving after unmount does not write DOM")
+
+        ;; Clusters view, cluster context menu, entity View Lisp translator, Command Palette, & Quick-Jump hooks
+        (fiveam:is-true (gethash "clustersHasLispLink" hk))
+        (fiveam:is-true (gethash "hasClusterExportLisp" hk))
+        (fiveam:is-true (gethash "clusterMenuDownloadedLisp" hk))
+        (fiveam:is-true (gethash "hasEntityViewLisp" hk))
+        (fiveam:is (equal "#lisp/nh/nh%23alpha" (gethash "hashAfterViewLisp" hk)))
+        (fiveam:is-true (gethash "hasPaletteExportLisp" hk))
+        (fiveam:is-true (gethash "hasPaletteSwitchLisp" hk))
+        (fiveam:is-true (gethash "paletteDownloadedLisp" hk))
+        (fiveam:is (equal "lisp" (gethash "jumpTargetFromLisp" hk))))))

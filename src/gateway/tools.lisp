@@ -268,7 +268,7 @@
                     (req "next_since" (s-nullable (s-timestamp)))))
 
 (define-tool "import_cluster" (:general)
-  "Import or restore a cluster from JSONL, Statice logical dump, or Joshua S-expression derivations."
+  "Import or restore a cluster from JSONL, Common Lisp snapshot, Statice logical dump, or Joshua S-expression derivations."
   :write-p t
   :input (with-keys (s-object (req "cluster" (s-cluster-id))
                               (opt "jsonl" (s-text))

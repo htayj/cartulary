@@ -234,6 +234,8 @@ into target CLUSTER-ID, respecting JTMS positive and out-antecedent labeling."
         (import-joshua-derivations-into-cluster kb cluster-id snapshot :agent-id agent-id)))
     (let* ((policy (as-vocab 'import-if-exists (or if-exists :error) "if_exists"))
            (parsed (cond ((typep snapshot 'cluster-snapshot) snapshot)
+                         ((and (eq fmt :lisp) (or (stringp snapshot) (streamp snapshot)))
+                          (lisp->snapshot snapshot))
                          ((and (eq fmt :statice-dump) (or (stringp snapshot) (streamp snapshot)))
                           (statice-dump->snapshot snapshot))
                          ((or (stringp snapshot) (streamp snapshot))

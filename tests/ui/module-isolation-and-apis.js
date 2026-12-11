@@ -21,13 +21,13 @@ loadUiFiles(uiRoot, [
   'views/jtms/00-nogoods.js', 'views/jtms/view.js',
   'views/clusters/view.js', 'views/feed/view.js', 'views/compass/view.js', 'views/containment/view.js',
   'views/synthesis-legacy/view.js', 'views/diff/view.js', 'views/miller/view.js', 'views/hierarchy/view.js',
-  'views/frame/view.js', 'views/alignment/view.js'
+  'views/frame/view.js', 'views/alignment/view.js', 'views/lisp/view.js'
 ]);
 
 const relproseWithoutCards = !!(Cart.relprose && typeof Cart.relprose.prose === 'function');
 const deadViewsShimRemoved = !Cart.views;
 
-// Now load cards/view.js as well to check all 19 view orders
+// Now load cards/view.js as well to check all 20 view orders
 loadUiFiles(uiRoot, ['views/cards/view.js']);
 
 const views = Cart.shell.views().slice();

@@ -288,6 +288,21 @@
       (fiveam:is (equal "statice-dump" (wire-path st-reply "args" "format")))
       (fiveam:is (equal "replace" (wire-path st-reply "args" "if_exists")))
       (fiveam:is (equal "joshua-derivations" (wire-path jo-reply "args" "format"))))
+    ;; GET /api/clusters/:id/export?format=lisp with &scope=schema + Content-Disposition filename
+    (multiple-value-bind (body status headers)
+        (dex:request (concatenate 'string *wire-url* "/api/clusters/source%2Fa/export?format=lisp&scope=schema")
+                     :method :get :keep-alive nil :proxy nil :force-string t)
+      (fiveam:is (= 200 status))
+      (fiveam:is (equal "text/x-lisp; charset=utf-8" (gethash "content-type" headers)))
+      (fiveam:is (equal "inline; filename=\"source-a.lisp\"" (gethash "content-disposition" headers)))
+      (fiveam:is (equal (format nil "source/a LISP SCOPE=SCHEMA~%") body)))
+    (wire-request "/api/clusters/a/export?format=lisp&scope=bogus" :method :get :status 400)
+    ;; POST /api/clusters/:id/import forwards ?format=lisp
+    (let ((lisp-reply (wire-request "/api/clusters/nh/import?format=lisp&if_exists=replace"
+                                    :method :post :body "(make-cluster-snapshot)"
+                                    :headers '(("X-Cartulary-Agent" . "restorer")))))
+      (fiveam:is (equal "lisp" (wire-path lisp-reply "args" "format")))
+      (fiveam:is (equal "replace" (wire-path lisp-reply "args" "if_exists"))))
     ;; GET /api/clusters/:id/version returns 404 for unknown cluster on mock backend
     (wire-request "/api/clusters/missing/version" :method :get :status 404)
     ;; GET /api/events/stream?timeout=0 returns SSE connected event and closes cleanly

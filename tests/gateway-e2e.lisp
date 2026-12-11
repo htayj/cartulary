@@ -1314,3 +1314,122 @@
         (gw:stop-server server :soft t)
         (fiveam:is (null (gw::server-event-listener server)))
         (fiveam:is (eq t (gw::server-stopping-p server)))))))
+
+(fiveam:test lisp-export-and-import-e2e
+  (with-memory-kb (kb :backend-var backend)
+    (with-test-server (:backend backend :kb kb)
+      (flet ((tool (name args &key (actor "author") (status 200))
+               (wire-request (format nil "/api/tools/~A?mode=general" name)
+                             :body args :status status
+                             :headers (when actor (list (cons "X-Cartulary-Agent" actor))))))
+        ;; Build a cluster with schema, entities (including unicode), active/retracted/absent/typed-literal facts, and rules
+        (tool "create_cluster" (j "{'id':'lisp-e2e','layer_kind':'general','description':'Café — E2E cluster'}"))
+        (tool "define_type"
+              (j "{'cluster':'lisp-e2e','type':'node','meta_kind':'concept',
+                   'expected_predicates':[{'slug':'links-to','cardinality':'multi','value_kind':'entity'},
+                                          {'slug':'score','cardinality':'single','value_kind':'literal','literal_datatype':'integer'}]}"))
+        (let* ((t1 (tool "tell"
+                         (j "{'cluster':'lisp-e2e','source_ref':'doc#1',
+                              'entities':[{'slug':'a','canonical_name':'Node A — Café','type':'node'},
+                                          {'slug':'b','canonical_name':'Node B','type':'node'},
+                                          {'slug':'c','canonical_name':'Node C','type':'node'}],
+                              'facts':[{'subject':'a','predicate':'links-to','object':{'entity':'b'}},
+                                       {'subject':'b','predicate':'links-to','object':{'entity':'c'}},
+                                       {'subject':'a','predicate':'score','object':{'literal':77,'datatype':'integer'}},
+                                       {'subject':'a','predicate':'obsolete','object':{'absent':true}},
+                                       {'subject':'a','predicate':'temp','object':{'literal':'drop-me','datatype':'string'}}]}")))
+               (f-temp (elt (gethash "fact_ids" t1) 4)))
+          (tool "untell" (json-object "cluster" "lisp-e2e" "fact_id" f-temp "reason" "retracted for export test"))
+          (tool "define_rule"
+                (j "{'cluster':'lisp-e2e','name':'r-reach','direction':'backward','importance':2,
+                     'body':{'subject':'?x','predicate':'links-to','object':'?y'},
+                     'head':{'subject':'?x','predicate':'reaches','object':'?y'},
+                     'enabled':true,'description':'Reachability — rule'}"))
+          (tool "define_rule"
+                (j "{'cluster':'lisp-e2e','name':'r-off','direction':'forward','importance':0,
+                     'body':{'subject':'?x','predicate':'score','object':'?s'},
+                     'head':{'subject':'?x','predicate':'scored','object':{'literal':true}},
+                     'enabled':false}"))
+
+          ;; 1. GET /api/clusters/lisp-e2e/export?format=lisp + headers + CL:EVAL + lossless POST import?format=lisp
+          (multiple-value-bind (lisp-body status headers)
+              (dex:request (concatenate 'string *wire-url* "/api/clusters/lisp-e2e/export?format=lisp")
+                           :method :get :keep-alive nil :proxy nil :force-string t)
+            (fiveam:is (= 200 status))
+            (fiveam:is (equal "text/x-lisp; charset=utf-8" (gethash "content-type" headers)))
+            (fiveam:is (equal "inline; filename=\"lisp-e2e.lisp\"" (gethash "content-disposition" headers)))
+            (fiveam:is (search ";;;; Cartulary Lisp Snapshot" lisp-body))
+            (fiveam:is (search "(in-package #:cartulary.core)" lisp-body))
+            (fiveam:is (search "(make-instance 'general-cluster" lisp-body))
+            (fiveam:is (search ":enabled-p nil" lisp-body))
+            ;; CL:EVAL produces valid cluster-snapshot matching live snapshot
+            (let* ((orig-snap (load-cluster-snapshot backend "lisp-e2e"))
+                   (eval-snap (eval-lisp-snapshot-text lisp-body)))
+              (fiveam:is (string= (snapshot->jsonl-string orig-snap)
+                                  (snapshot->jsonl-string eval-snap))))
+            ;; POST /api/clusters/lisp-e2e-clone/import?format=lisp round-trips losslessly
+            (let ((imp (wire-request "/api/clusters/lisp-e2e-clone/import?format=lisp&if_exists=error"
+                                     :method :post :body lisp-body
+                                     :headers '(("X-Cartulary-Agent" . "restorer")))))
+              (fiveam:is (equal "lisp-e2e-clone" (wire-path imp "cluster" "id")))
+              (fiveam:is (= 3 (wire-path imp "imported_counts" "entities")))
+              (fiveam:is (= 5 (wire-path imp "imported_counts" "facts")))
+              (fiveam:is (= 1 (wire-path imp "imported_counts" "schema_cards")))
+              (fiveam:is (= 2 (wire-path imp "imported_counts" "predicate_defs")))
+              (fiveam:is (= 2 (wire-path imp "imported_counts" "rules")))
+              ;; Verify queried facts (both asserted and inferred by imported backward rule) & rules on clone
+              (let ((asked-raw (tool "ask" (j "{'cluster':'lisp-e2e-clone','pattern':{'subject':'a'},'include_inferred':false}")))
+                    (asked-inf (tool "ask" (j "{'cluster':'lisp-e2e-clone','pattern':{'subject':'a'},'include_inferred':true}")))
+                    (rules (tool "list_rules" (j "{'cluster':'lisp-e2e-clone'}"))))
+                (fiveam:is (= 3 (gethash "total" asked-raw))) ; active links-to, score, absent
+                (fiveam:is (= 4 (gethash "total" asked-inf))) ; + inferred 'reaches' via imported r-reach rule!
+                (fiveam:is (= 2 (gethash "total" rules)))
+                (let ((r-off (find "r-off" (coerce (gethash "rules" rules) 'list)
+                                   :key (lambda (r) (gethash "name" r)) :test #'string=)))
+                  (fiveam:is (not (null r-off)))
+                  (fiveam:is (null (gethash "enabled" r-off))))))
+            ;; MCP import_cluster with format="lisp" and if_exists="replace" works too
+            (let ((mcp-imp (call-mcp "import_cluster"
+                                     (json-object "cluster" "lisp-e2e-clone" "data" lisp-body
+                                                  "format" "lisp" "if_exists" "replace")
+                                     :agent "restorer")))
+              (fiveam:is (eq nil (wire-path mcp-imp "result" "isError")))))
+
+          ;; 2. Subgraph + hops=0 vs hops=1 + closed=true
+          (let* ((sub0-body (wire-request "/api/clusters/lisp-e2e/export?format=lisp&subgraph=a&hops=0&closed=true&status=active"
+                                          :method :get :type "text/x-lisp"))
+                 (sub1-body (wire-request "/api/clusters/lisp-e2e/export?format=lisp&subgraph=a&hops=1&closed=true&status=active"
+                                          :method :get :type "text/x-lisp"))
+                 (sub0 (lisp->snapshot sub0-body))
+                 (sub1 (lisp->snapshot sub1-body)))
+            (fiveam:is (= 1 (length (snapshot-entities sub0))))
+            (fiveam:is (= 2 (length (snapshot-facts sub0)))) ; score & absent (links-to->b excluded by closed=true)
+            (fiveam:is (= 2 (length (snapshot-entities sub1)))) ; a & b
+            (fiveam:is (= 3 (length (snapshot-facts sub1))))) ; a->b, score, absent (b->c excluded by closed=true)
+
+          ;; 3. status=active & justifications=false
+          (let* ((act (lisp->snapshot (wire-request "/api/clusters/lisp-e2e/export?format=lisp&status=active"
+                                                    :method :get :type "text/x-lisp")))
+                 (nojust (lisp->snapshot (wire-request "/api/clusters/lisp-e2e/export?format=lisp&justifications=false"
+                                                       :method :get :type "text/x-lisp"))))
+            (fiveam:is (= 4 (length (snapshot-facts act))))
+            (fiveam:is (null (snapshot-justifications nojust))))
+
+          ;; 4. scope=schema
+          (let* ((schema-body (wire-request "/api/clusters/lisp-e2e/export?format=lisp&scope=schema"
+                                            :method :get :type "text/x-lisp"))
+                 (schema-snap (lisp->snapshot schema-body)))
+            (fiveam:is (search "scope: schema" schema-body))
+            (fiveam:is (null (snapshot-entities schema-snap)))
+            (fiveam:is (null (snapshot-facts schema-snap)))
+            (fiveam:is (null (snapshot-justifications schema-snap)))
+            (fiveam:is (= 1 (length (snapshot-schema-cards schema-snap))))
+            (fiveam:is (= 2 (length (snapshot-predicate-defs schema-snap))))
+            (fiveam:is (= 2 (length (snapshot-rules schema-snap)))))
+
+          ;; 5. encoding=ascii-lossy
+          (let ((ascii-body (wire-request "/api/clusters/lisp-e2e/export?format=lisp&encoding=ascii-lossy"
+                                          :method :get :type "text/x-lisp")))
+            (fiveam:is (every (lambda (c) (<= (char-code c) 127)) ascii-body))
+            (fiveam:is (search "Cafe -- E2E cluster" ascii-body))
+            (fiveam:is (typep (lisp->snapshot ascii-body) 'cluster-snapshot))))))))

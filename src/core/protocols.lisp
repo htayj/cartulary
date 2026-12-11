@@ -41,14 +41,14 @@
 (defgeneric export-cluster (backend cluster-id format stream
                             &key include-justifications status encoding
                                  subgraph hops closed since-revision
-                                 dedup-anchors justifications profile mode tms)
-  (:documentation "Write cluster CLUSTER-ID to STREAM as FORMAT (:jsonl, :trig, :statice, or :joshua)."))
+                                 dedup-anchors justifications profile mode tms scope)
+  (:documentation "Write cluster CLUSTER-ID to STREAM as FORMAT (:jsonl, :trig, :statice, :joshua, or :lisp)."))
 
 (defgeneric write-snapshot (format snapshot stream
                             &key include-justifications status encoding
                                  subgraph hops closed since-revision
-                                 dedup-anchors justifications profile mode tms)
-  (:documentation "Serialize SNAPSHOT. Core provides :jsonl, :trig, :statice, and :joshua."))
+                                 dedup-anchors justifications profile mode tms scope)
+  (:documentation "Serialize SNAPSHOT. Core provides :jsonl, :trig, :statice, :joshua, and :lisp."))
 
 (defgeneric replace-cluster-snapshot (backend cluster-id snapshot &key if-exists)
   (:documentation "Atomically create or replace CLUSTER-ID with SNAPSHOT.
@@ -246,8 +246,8 @@ IF-EXISTS is :error or :replace. Returns the persisted cluster version."))
 (defgeneric get-frontier (kb cluster))
 
 (defgeneric import-cluster (kb cluster-id snapshot &key if-exists format agent-id)
-  (:documentation "Import or restore SNAPSHOT (a CLUSTER-SNAPSHOT, JSONL, Statice dump, or Joshua derivations) into CLUSTER-ID.
-IF-EXISTS is :error or :replace. FORMAT is :jsonl (default), :statice-dump, or :joshua-derivations."))
+  (:documentation "Import or restore SNAPSHOT (a CLUSTER-SNAPSHOT, JSONL, Common Lisp snapshot, Statice dump, or Joshua derivations) into CLUSTER-ID.
+IF-EXISTS is :error or :replace. FORMAT is :jsonl (default), :lisp, :statice-dump, or :joshua-derivations."))
 
 (defgeneric derive-findings (kb cluster state)
   (:documentation "→ list of FINDING; each layer's rule pack contributes a method.")

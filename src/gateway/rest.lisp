@@ -73,11 +73,14 @@
                                            (hunchentoot:get-parameter "mode")))
          (tms (parse-optional-vocab-param 'joshua-tms "tms"
                                           (hunchentoot:get-parameter "tms")))
+         (scope (parse-optional-vocab-param 'export-scope "scope"
+                                            (hunchentoot:get-parameter "scope")))
          (content-type (ecase format
                          (:jsonl "application/x-ndjson")
                          (:trig "application/trig")
                          (:statice "text/x-lisp")
-                         (:joshua "text/x-lisp")))
+                         (:joshua "text/x-lisp")
+                         (:lisp "text/x-lisp; charset=utf-8")))
          (export-args (list :include-justifications include-justifications
                             :status status
                             :encoding encoding
@@ -89,9 +92,13 @@
                             :justifications justifications
                             :profile profile
                             :mode mode
-                            :tms tms)))
+                            :tms tms
+                            :scope scope)))
     (flet ((stream-with (writer)
              (setf (hunchentoot:content-type*) content-type)
+             (when (eq format :lisp)
+               (setf (hunchentoot:header-out :content-disposition)
+                     (format nil "inline; filename=\"~A.lisp\"" (substitute #\- #\/ id))))
              (let ((stream (utf-8-flexi-stream (hunchentoot:send-headers))))
                (funcall writer stream)
                (finish-output stream)

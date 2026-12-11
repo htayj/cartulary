@@ -21,7 +21,8 @@
                (:file "trig")
                (:file "statice-export")
                (:file "statice-import")
-               (:file "joshua-export")))
+               (:file "joshua-export")
+               (:file "lisp-export")))
 
 (defsystem "cartulary/jtms"
   :depends-on ("cartulary/core")

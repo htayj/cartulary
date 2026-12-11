@@ -532,8 +532,12 @@ function coreTranslators() {
     run: function (id) { navigate(state.view, id, 'cluster'); }});
   T({name: 'Export JSONL', from: 'cluster', run: function (id) { download(A.exportUrl(id, 'jsonl')); }});
   T({name: 'Export TriG', from: 'cluster', run: function (id) { download(A.exportUrl(id, 'trig')); }});
+  T({name: 'Export Lisp', from: 'cluster', run: function (id) { download(A.exportUrl(id, 'lisp')); }});
   T({name: 'Export Statice', from: 'cluster', run: function (id) { download(A.exportUrl(id, 'statice')); }});
   T({name: 'Export Joshua', from: 'cluster', run: function (id) { download(A.exportUrl(id, 'joshua')); }});
+  T({name: 'View Lisp', from: 'entity', view: 'lisp',
+    doc: function (q) { return 'View Lisp representation of ' + Cart.presentation.describe(q, 'entity'); },
+    run: function (q) { navigate('lisp', q, 'entity'); }});
   T({name: 'Add to selection', from: 'entity', test: function (q) { return !state.selection.has(q); }, run: function (q) { select(q, true); }});
   T({name: 'Remove from selection', from: 'entity', test: function (q) { return state.selection.has(q); }, run: function (q) { select(q, false); }});
   T({name: 'Copy qid', from: 'entity', run: function (q) { return navigator.clipboard ? navigator.clipboard.writeText(q) : null; }});

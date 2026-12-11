@@ -1,7 +1,7 @@
 'use strict';
 var d = Cart.dom, h = d.h, A = Cart.api, S = Cart.store, SH = Cart.shell;
 
-var ENTITY_FOCUS_VIEWS = {inspector: 1, cards: 1, compass: 1, wiki: 1, frame: 1};
+var ENTITY_FOCUS_VIEWS = {inspector: 1, cards: 1, compass: 1, wiki: 1, frame: 1, lisp: 1};
 var THEME_CYCLE = ['neutral', 'genera', 'genera-inverted'];
 var activePalette = null;
 
@@ -317,6 +317,12 @@ function buildCommands() {
       keywords: 'download rdf trig quads',
       hint: cid ? cid + ' (.trig)' : 'no cluster selected',
       run: function () { if (Cart.state && Cart.state.clusterId) SH.download(A.exportUrl(Cart.state.clusterId, 'trig')); }
+    },
+    {
+      id: 'export-lisp', name: 'Export Lisp', category: 'Export',
+      keywords: 'download lisp snapshot sexp common-lisp',
+      hint: cid ? cid + ' (.lisp)' : 'no cluster selected',
+      run: function () { if (Cart.state && Cart.state.clusterId) SH.download(A.exportUrl(Cart.state.clusterId, 'lisp')); }
     },
     {
       id: 'export-statice', name: 'Export Statice', category: 'Export',

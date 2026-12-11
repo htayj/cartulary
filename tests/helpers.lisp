@@ -222,15 +222,15 @@ an ephemeral in-memory KB via WITH-MEMORY-KB (binding BACKEND-VAR and KB-VAR)."
 (defmethod export-cluster ((backend wire-backend) id format stream
                            &key (include-justifications t) status encoding
                                 subgraph hops closed since-revision
-                                dedup-anchors justifications profile mode tms)
+                                dedup-anchors justifications profile mode tms scope)
   (setf (wire-last-include-justifications backend) include-justifications
         (wire-last-export-args backend)
         (list :status status :encoding encoding :subgraph subgraph :hops hops
               :closed closed :since-revision since-revision :dedup-anchors dedup-anchors
-              :justifications justifications :profile profile :mode mode :tms tms))
-  (format stream "~A ~A~:[ NO-JUST~;~]~@[ STATUS=~A~]~@[ ENC=~A~]~@[ JUST=~A~]~@[ PROF=~A~]~@[ MODE=~A~]~@[ TMS=~A~]~%"
+              :justifications justifications :profile profile :mode mode :tms tms :scope scope))
+  (format stream "~A ~A~:[ NO-JUST~;~]~@[ STATUS=~A~]~@[ ENC=~A~]~@[ JUST=~A~]~@[ PROF=~A~]~@[ MODE=~A~]~@[ TMS=~A~]~@[ SCOPE=~A~]~%"
           id format include-justifications status encoding
-          (when (eq justifications :auto) :auto) profile mode tms))
+          (when (eq justifications :auto) :auto) profile mode tms scope))
 
 (defparameter *wire-conditions*
   '((duplicate-entity -32602 400 :field "slug" :existing-qid "a#b")

@@ -95,13 +95,16 @@
   :reject :retract)
 
 (define-vocabulary import-format +import-formats+
-  :jsonl :joshua-derivations :statice-dump)
+  :jsonl :joshua-derivations :statice-dump :lisp)
 
 (define-vocabulary tool-mode +tool-modes+
   :general :catalog :synthesize :design)
 
 (define-vocabulary export-format +export-formats+
-  :jsonl :trig :statice :joshua)
+  :jsonl :trig :statice :joshua :lisp)
+
+(define-vocabulary export-scope +export-scopes+
+  :full :schema)
 
 (define-vocabulary export-status +export-statuses+
   :all :active)

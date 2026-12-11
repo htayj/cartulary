@@ -277,9 +277,9 @@ unless ALLOW-DRAFT-IMPORTS. → (:cluster cluster)."
 (defun export-cluster-text (kb cluster-id format &rest args
                             &key (include-justifications t) status encoding
                                  subgraph hops closed since-revision
-                                 dedup-anchors justifications profile mode tms)
+                                 dedup-anchors justifications profile mode tms scope)
   (declare (ignore include-justifications status encoding subgraph hops closed
-                   since-revision dedup-anchors justifications profile mode tms))
+                   since-revision dedup-anchors justifications profile mode tms scope))
   (with-output-to-string (out)
     (apply #'export-cluster (kb-backend kb) (check-cluster-id cluster-id)
            (as-vocab 'export-format format "format") out args)))

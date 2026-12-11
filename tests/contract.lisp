@@ -27,7 +27,7 @@
     (load-entity-vectors (backend cluster-id model))
     (export-cluster (backend cluster-id format stream &key include-justifications status encoding
                      subgraph hops closed since-revision dedup-anchors justifications
-                     profile mode tms))
+                     profile mode tms scope))
     (replace-cluster-snapshot (backend cluster-id snapshot &key if-exists))
     (import-cluster (kb cluster-id snapshot &key if-exists format agent-id))
     (resolver-name (resolver))
@@ -1412,3 +1412,270 @@ absent facts, retracted facts, multi-support & rule justifications, anchor batch
                          :body (j "{'subject':'?x','predicate':'p','object':'?y'}")
                          :head (j "{'subject':'?x','predicate':'q','object':'?y'}")
                          :enabled-p "true")))
+
+(defun eval-lisp-snapshot-text (text)
+  "Read and evaluate all top-level forms in TEXT starting from CL-USER (testing in-package + eval)."
+  (let ((*package* (find-package :cl-user))
+        (last-value nil))
+    (with-input-from-string (in text)
+      (loop for form = (read in nil :eof)
+            until (eq form :eof)
+            do (setf last-value (eval form))))
+    last-value))
+
+(fiveam:test lisp-snapshot-export-eval-and-roundtrip
+  ;; 1. lisp-hash-table helper constructs EQUAL hash-tables including nested alists & vectors
+  (let ((ht (lisp-hash-table '(("a" . 1)
+                               ("b" . "two")
+                               ("flag" . nil)
+                               ("nothing" . null)
+                               ("nested" . (("x" . 10) ("y" . t)))
+                               ("arr" . #((("k" . "v")) 42 nil))))))
+    (fiveam:is (hash-table-p ht))
+    (fiveam:is (eq 'equal (hash-table-test ht)))
+    (fiveam:is (= 1 (gethash "a" ht)))
+    (fiveam:is (equal "two" (gethash "b" ht)))
+    (fiveam:is (null (gethash "flag" ht)))
+    (fiveam:is (json-null-p (gethash "nothing" ht)))
+    (fiveam:is (hash-table-p (gethash "nested" ht)))
+    (fiveam:is (= 10 (gethash "x" (gethash "nested" ht))))
+    (fiveam:is (eq t (gethash "y" (gethash "nested" ht))))
+    (fiveam:is (vectorp (gethash "arr" ht)))
+    (fiveam:is (hash-table-p (aref (gethash "arr" ht) 0)))
+    (fiveam:is (equal "v" (gethash "k" (aref (gethash "arr" ht) 0))))
+    (fiveam:is (= 42 (aref (gethash "arr" ht) 1)))
+    (fiveam:is (null (aref (gethash "arr" ht) 2))))
+  (let ((empty-ht (lisp-hash-table '())))
+    (fiveam:is (hash-table-p empty-ht))
+    (fiveam:is (zerop (hash-table-count empty-ht))))
+
+  ;; 2. Full rich snapshot -> snapshot->lisp -> CL:EVAL & safe lisp->snapshot lossless round-trip
+  (let* ((cid "lisp-rt")
+         (ts "2026-12-11T16:00:00Z")
+         (cluster (make-cluster-instance :layer-kind :source-catalog
+                                         :id cid
+                                         :description "Café — Lisp \"snapshot\"\\test"
+                                         :prefix "lrt"
+                                         :gate-status :draft
+                                         :version 4
+                                         :imported-cluster-ids '("base-core")
+                                         :last-commit "01a24a3d-4a32-7000-8000-00000000e001"
+                                         :created-at ts))
+         (e1 (make-entity :cluster-id cid :slug "alpha" :canonical-name "Alpha — Café"
+                          :aliases '("a1" "first")
+                          :summary (format nil "Line 1~%Line 2 \"quoted\" \\slash")
+                          :type-slug "widget" :meta-kind :concept
+                          :created-by "author" :created-at ts))
+         (e2 (make-entity :cluster-id cid :slug "beta" :canonical-name "Beta"
+                          :type-slug "widget" :meta-kind :concept :stub-p t :created-at ts))
+         (e3 (make-entity :cluster-id cid :slug "gamma" :canonical-name "Gamma"
+                          :type-slug "widget" :meta-kind :concept :tombstoned-p t :created-at ts))
+         (anc (make-instance 'source-anchor
+                             :id "01a24a3d-4a32-7000-8000-00000000e010"
+                             :cluster-id cid :anchor-key "sec:1" :kind :manual-section
+                             :locator "manual#1" :title "Section 1 — Intro"
+                             :coverage-status :cataloged))
+         (f-ent (make-instance 'fact
+                               :id "01a24a3d-4a32-7000-8000-00000000e020"
+                               :cluster-id cid :subject (entity-qid e1) :predicate "links-to"
+                               :object (make-entity-object (entity-qid e2))
+                               :status :active :asserted-by "author" :source-ref "manual#1"
+                               :anchor-ids (list (source-anchor-id anc))
+                               :confidence 0.85d0 :created-at ts))
+         (f-abs (make-instance 'fact
+                               :id "01a24a3d-4a32-7000-8000-00000000e021"
+                               :cluster-id cid :subject (entity-qid e1) :predicate "cursed"
+                               :object (make-absent-object)
+                               :status :human-verified :asserted-by "reviewer" :source-ref "manual#1"
+                               :confidence 1 :created-at ts))
+         (f-lit-int (make-instance 'fact
+                                   :id "01a24a3d-4a32-7000-8000-00000000e022"
+                                   :cluster-id cid :subject (entity-qid e1) :predicate "weight"
+                                   :object (make-literal-object 42 :integer)
+                                   :status :active :source-ref "manual#1" :confidence 1/2 :created-at ts))
+         (f-lit-bool (make-instance 'fact
+                                    :id "01a24a3d-4a32-7000-8000-00000000e023"
+                                    :cluster-id cid :subject (entity-qid e1) :predicate "active-flag"
+                                    :object (make-literal-object nil :boolean)
+                                    :status :active :source-ref "manual#1" :confidence 1 :created-at ts))
+         (f-lit-json (make-instance 'fact
+                                    :id "01a24a3d-4a32-7000-8000-00000000e024"
+                                    :cluster-id cid :subject (entity-qid e1) :predicate "meta-json"
+                                    :object (make-literal-object (j "{'tags':['a','b'],'empty':{},'nil_val':null,'ok':true}") :json)
+                                    :status :active :source-ref "manual#1" :confidence 1 :created-at ts))
+         (f-ret (make-instance 'fact
+                               :id "01a24a3d-4a32-7000-8000-00000000e025"
+                               :cluster-id cid :subject (entity-qid e2) :predicate "links-to"
+                               :object (make-entity-object (entity-qid e3))
+                               :status :retracted :source-ref "manual#1"
+                               :confidence 1 :created-at ts :retracted-at ts
+                               :retraction-cause "01a24a3d-4a32-7000-8000-00000000e020"))
+         (j1 (make-instance 'justification
+                            :id "01a24a3d-4a32-7000-8000-00000000e030"
+                            :fact-id (fact-id f-ent) :support :source
+                            :detail (j "{'source_ref':'manual#1','asserted_by':'author','nested':{'score':3.5}}")
+                            :created-at ts))
+         (j2 (make-instance 'justification
+                            :id "01a24a3d-4a32-7000-8000-00000000e031"
+                            :fact-id (fact-id f-ret) :support :rule
+                            :rule-name "r-disabled"
+                            :antecedents (list (fact-id f-ent))
+                            :out-antecedents (list (fact-id f-abs))
+                            :detail (j "{'disabled':true}")
+                            :created-at ts))
+         (sc (make-instance 'schema-card
+                            :cluster-id cid :type-slug "widget"
+                            :parent-type-slug "thing"
+                            :parent-type-slugs '("thing" "artifact")
+                            :meta-kind :concept
+                            :expected-predicates '("links-to" "weight")
+                            :updated-at ts))
+         (pd (make-instance 'predicate-def
+                            :cluster-id cid :slug "weight"
+                            :cardinality :single :value-kind :literal
+                            :literal-datatype :integer
+                            :domain-types '("widget")
+                            :unique-p t :read-only-p t
+                            :default-value 'null))
+         (r-en (make-instance 'rule
+                              :cluster-id cid :name "r-enabled"
+                              :direction :backward :importance 5
+                              :body (j "{'and':[{'subject':'?x','predicate':'links-to','object':'?y'},{'filter':{'var':'?w','op':'>=','value':1}}]}")
+                              :head (j "{'subject':'?x','predicate':'connected','object':{'literal':true}}")
+                              :enabled-p t :description "Active rule — Café"
+                              :created-by "author" :created-at ts))
+         (r-dis (make-instance 'rule
+                               :cluster-id cid :name "r-disabled"
+                               :direction :forward :importance 1
+                               :body (j "[{'subject':'?x','predicate':'weight','object':'?w'}]")
+                               :head (j "{'subject':'?x','predicate':'heavy','object':{'literal':true}}")
+                               :enabled-p nil :created-by "author" :created-at ts))
+         (cq (make-instance 'cq-resolution
+                            :cluster-id cid :cq-code "CQ-1" :status :answered
+                            :supporting-fact-ids (list (fact-id f-ent))
+                            :source-anchor-keys '("sec:1") :rationale "Covered."
+                            :updated-at ts))
+         (snap (make-cluster-snapshot :cluster cluster
+                                      :entities (list e1 e2 e3)
+                                      :facts (list f-ent f-abs f-lit-int f-lit-bool f-lit-json f-ret)
+                                      :justifications (list j1 j2)
+                                      :schema-cards (list sc)
+                                      :predicate-defs (list pd)
+                                      :anchors (list anc)
+                                      :cq-resolutions (list cq)
+                                      :rules (list r-en r-dis)))
+         (lisp-text (with-output-to-string (out) (write-snapshot :lisp snap out)))
+         (lisp-text-2 (with-output-to-string (out) (snapshot->lisp snap out))))
+    ;; Deterministic output & clean structure
+    (fiveam:is (string= lisp-text lisp-text-2))
+    (fiveam:is (search ";;;; Cartulary Lisp Snapshot" lisp-text))
+    (fiveam:is (search ";;;; Cluster: lisp-rt (version 4, layer: source-catalog, scope: full)" lisp-text))
+    (fiveam:is (search "(in-package #:cartulary.core)" lisp-text))
+    (fiveam:is (search "(make-cluster-snapshot" lisp-text))
+    (fiveam:is (search "(make-instance 'source-catalog-cluster" lisp-text))
+    (fiveam:is (search ":object '(:entity \"lisp-rt#beta\")" lisp-text))
+    (fiveam:is (search ":object '(:absent)" lisp-text))
+    (fiveam:is (search ":object '(:literal 42 :integer)" lisp-text))
+    (fiveam:is (search ":enabled-p nil" lisp-text))
+    (fiveam:is (search "(lisp-hash-table" lisp-text))
+
+    ;; Direct CL:EVAL reconstructs equivalent snapshot
+    (let ((evaled (eval-lisp-snapshot-text lisp-text)))
+      (fiveam:is (typep evaled 'cluster-snapshot))
+      (fiveam:is (typep (snapshot-cluster evaled) 'source-catalog-cluster))
+      (fiveam:is (string= (snapshot->jsonl-string snap) (snapshot->jsonl-string evaled)))
+      ;; Rational confidence preserved in eval!
+      (let ((ev-int-fact (find (fact-id f-lit-int) (snapshot-facts evaled) :key #'fact-id :test #'string=))
+            (ev-dis-rule (find "r-disabled" (snapshot-rules evaled) :key #'rule-name :test #'string=))
+            (ev-pdef (first (snapshot-predicate-defs evaled))))
+        (fiveam:is (eql 1/2 (fact-confidence ev-int-fact)))
+        (fiveam:is (null (rule-enabled-p ev-dis-rule)))
+        (fiveam:is (json-null-p (predicate-def-default-value ev-pdef)))))
+
+    ;; Safe non-eval lisp->snapshot reconstructs equivalent snapshot
+    (let ((parsed (lisp->snapshot lisp-text)))
+      (fiveam:is (typep parsed 'cluster-snapshot))
+      (fiveam:is (typep (snapshot-cluster parsed) 'source-catalog-cluster))
+      (fiveam:is (string= (snapshot->jsonl-string snap) (snapshot->jsonl-string parsed)))
+      (let ((p-int-fact (find (fact-id f-lit-int) (snapshot-facts parsed) :key #'fact-id :test #'string=))
+            (p-dis-rule (find "r-disabled" (snapshot-rules parsed) :key #'rule-name :test #'string=))
+            (p-json-fact (find (fact-id f-lit-json) (snapshot-facts parsed) :key #'fact-id :test #'string=)))
+        (fiveam:is (eql 1/2 (fact-confidence p-int-fact)))
+        (fiveam:is (null (rule-enabled-p p-dis-rule)))
+        (fiveam:is (hash-table-p (gethash "empty" (object-literal-value (fact-object p-json-fact)))))
+        (fiveam:is (zerop (hash-table-count (gethash "empty" (object-literal-value (fact-object p-json-fact))))))
+        (fiveam:is (json-null-p (gethash "nil_val" (object-literal-value (fact-object p-json-fact)))))))
+
+    ;; :scope :schema keeps cluster, schema-cards, predicate-defs, rules, omits entities/facts/justifications/anchors
+    (let* ((schema-text (with-output-to-string (out) (write-snapshot :lisp snap out :scope :schema)))
+           (schema-eval (eval-lisp-snapshot-text schema-text))
+           (schema-parsed (lisp->snapshot schema-text)))
+      (fiveam:is (search "scope: schema" schema-text))
+      (fiveam:is (not (search ":entities" schema-text)))
+      (fiveam:is (not (search ":facts" schema-text)))
+      (fiveam:is (not (search ":justifications" schema-text)))
+      (fiveam:is (not (search ":anchors" schema-text)))
+      (dolist (s (list schema-eval schema-parsed))
+        (fiveam:is (null (snapshot-entities s)))
+        (fiveam:is (null (snapshot-facts s)))
+        (fiveam:is (null (snapshot-justifications s)))
+        (fiveam:is (null (snapshot-anchors s)))
+        (fiveam:is (= 1 (length (snapshot-schema-cards s))))
+        (fiveam:is (= 1 (length (snapshot-predicate-defs s))))
+        (fiveam:is (= 2 (length (snapshot-rules s))))))
+
+    ;; :status :active, :justifications :false, :subgraph/:hops/:closed, :encoding :ascii-lossy
+    (let* ((active-parsed (lisp->snapshot (with-output-to-string (out)
+                                            (write-snapshot :lisp snap out :status :active))))
+           (nojust-parsed (lisp->snapshot (with-output-to-string (out)
+                                            (write-snapshot :lisp snap out :justifications :false))))
+           (sub0-parsed (lisp->snapshot (with-output-to-string (out)
+                                          (write-snapshot :lisp snap out :subgraph "alpha" :hops 0 :closed t))))
+           (sub1-parsed (lisp->snapshot (with-output-to-string (out)
+                                          (write-snapshot :lisp snap out :subgraph "alpha" :hops 1 :closed t))))
+           (ascii-text (with-output-to-string (out)
+                         (write-snapshot :lisp snap out :encoding :ascii-lossy))))
+      (fiveam:is (= 5 (length (snapshot-facts active-parsed))))
+      (fiveam:is (null (find (fact-id f-ret) (snapshot-facts active-parsed) :key #'fact-id :test #'string=)))
+      (fiveam:is (null (snapshot-justifications nojust-parsed)))
+      (fiveam:is (= 1 (length (snapshot-entities sub0-parsed))))
+      (fiveam:is (= 4 (length (snapshot-facts sub0-parsed))))
+      (fiveam:is (= 2 (length (snapshot-entities sub1-parsed))))
+      (fiveam:is (every (lambda (c) (<= (char-code c) 127)) ascii-text))
+      (fiveam:is (search "Cafe -- Lisp" ascii-text))
+      (fiveam:is (typep (eval-lisp-snapshot-text ascii-text) 'cluster-snapshot))
+      (fiveam:is (typep (lisp->snapshot ascii-text) 'cluster-snapshot))))
+
+  ;; 3. Synthesis cluster with synthesis-profile (:weights with NIL weight, :active-p nil, empty {} design-axes)
+  (let* ((s-cid "synth/lisp-rt@rev1")
+         (s-cluster (make-cluster-instance :layer-kind :synthesis :id s-cid :version 1))
+         (prof (make-instance 'synthesis-profile
+                              :id "01a24a3d-4a32-7000-8000-00000000e090"
+                              :synth-cluster-id s-cid :profile-name "p1"
+                              :source-weights '(("source/a" . 0.7d0) ("source/b" . nil))
+                              :design-axes (j "{'empty_axis':{},'axis_a':'v1'}")
+                              :active-p nil))
+         (s-snap (make-cluster-snapshot :cluster s-cluster :profiles (list prof)))
+         (s-text (with-output-to-string (out) (snapshot->lisp s-snap out)))
+         (s-eval (eval-lisp-snapshot-text s-text))
+         (s-parsed (lisp->snapshot s-text)))
+    (fiveam:is (search ":active-p nil" s-text))
+    (fiveam:is (string= (snapshot->jsonl-string s-snap) (snapshot->jsonl-string s-eval)))
+    (fiveam:is (string= (snapshot->jsonl-string s-snap) (snapshot->jsonl-string s-parsed)))
+    (fiveam:is (null (synthesis-profile-active-p (first (snapshot-profiles s-eval)))))
+    (fiveam:is (null (synthesis-profile-active-p (first (snapshot-profiles s-parsed))))))
+
+  ;; 4. Security: lisp->snapshot rejects #., untrusted keywords don't intern, invalid classes/slots rejected
+  (signals-validation ("data")
+    (lisp->snapshot "(make-cluster-snapshot :cluster #.(error \"boom\"))"))
+  (let ((bogus-kw "UNTRUSTED-LISP-SNAP-SLOT-998877"))
+    (signals-validation ()
+      (lisp->snapshot (format nil "(make-cluster-snapshot :cluster (make-instance 'general-cluster :id \"a\" :~A 1))"
+                              bogus-kw)))
+    (fiveam:is (null (find-symbol bogus-kw :keyword))))
+  (signals-validation ("cluster")
+    (lisp->snapshot "(make-cluster-snapshot :cluster (make-instance 'cluster :id \"a\"))"))
+  (signals-validation ("data")
+    (lisp->snapshot "(defun evil () 1)"))
+  (signals-validation ("cluster")
+    (lisp->snapshot "(make-cluster-snapshot :entities '())")))

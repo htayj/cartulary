@@ -525,6 +525,17 @@ Returns (values batches fact-to-batch-hash) where BATCHES is a list of (batch-ke
                   (snapshot-facts snapshot))))
     (copy-snapshot-with snapshot :facts stripped-facts :anchors '())))
 
+(defun filter-snapshot-scope (snapshot scope)
+  "Filter SNAPSHOT by SCOPE (:full or :schema).
+:schema keeps cluster, schema-cards, predicate-defs, and rules, omitting instance data."
+  (ecase scope
+    (:full snapshot)
+    (:schema
+     (make-cluster-snapshot :cluster (snapshot-cluster snapshot)
+                            :schema-cards (copy-list (snapshot-schema-cards snapshot))
+                            :predicate-defs (copy-list (snapshot-predicate-defs snapshot))
+                            :rules (copy-list (snapshot-rules snapshot))))))
+
 (defun resolve-justifications-mode (justifications include-justifications include-justifications-p)
   (cond (justifications (check-vocab 'export-justifications-mode justifications :field "justifications"))
         (include-justifications-p (if include-justifications :true :false))
@@ -533,10 +544,11 @@ Returns (values batches fact-to-batch-hash) where BATCHES is a list of (batch-ke
 (defun prepare-export-snapshot (snapshot
                                 &key (include-justifications t include-justifications-p)
                                      status encoding subgraph (hops 0) (closed t)
-                                     since-revision dedup-anchors justifications
+                                     since-revision dedup-anchors justifications scope
                                      (default-status :all)
                                      (default-encoding :utf8)
                                      (default-dedup-anchors :inline)
+                                     (default-scope :full)
                                      (apply-lossy-transform t))
   "Apply shared export query filters to SNAPSHOT.
 Returns (values prepared-snapshot metadata-plist)."
@@ -544,6 +556,7 @@ Returns (values prepared-snapshot metadata-plist)."
          (eff-encoding (check-vocab 'export-encoding (or encoding default-encoding) :field "encoding"))
          (eff-anchors (check-vocab 'export-anchor-mode (or dedup-anchors default-dedup-anchors)
                                    :field "dedup_anchors"))
+         (eff-scope (check-vocab 'export-scope (or scope default-scope) :field "scope"))
          (eff-justs (resolve-justifications-mode justifications include-justifications
                                                  include-justifications-p))
          (snap snapshot)
@@ -557,6 +570,7 @@ Returns (values prepared-snapshot metadata-plist)."
       (filter-snapshot-status snap eff-status))
     (when subgraph
       (setf snap (filter-snapshot-subgraph snap subgraph :hops (or hops 0) :closed closed)))
+    (setf snap (filter-snapshot-scope snap eff-scope))
     (multiple-value-setq (snap inlined-justs)
       (filter-snapshot-justifications snap eff-justs))
     (ecase eff-anchors
@@ -570,6 +584,7 @@ Returns (values prepared-snapshot metadata-plist)."
             (list :status eff-status
                   :encoding eff-encoding
                   :dedup-anchors eff-anchors
+                  :scope eff-scope
                   :justifications eff-justs
                   :retracted-ids retracted-ids
                   :inlined-justifications inlined-justs

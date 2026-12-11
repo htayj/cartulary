@@ -18,7 +18,8 @@
    #:on-conflict-policy #:+on-conflict-policies+ #:tool-mode #:+tool-modes+
    #:on-references-policy #:+on-references-policies+
    #:import-format #:+import-formats+
-   #:export-format #:+export-formats+ #:match-kind #:+match-kinds+
+   #:export-format #:+export-formats+ #:export-scope #:+export-scopes+
+   #:match-kind #:+match-kinds+
    #:export-status #:+export-statuses+ #:export-encoding #:+export-encodings+
    #:export-anchor-mode #:+export-anchor-modes+
    #:export-justifications-mode #:+export-justifications-modes+
@@ -177,6 +178,7 @@
    #:classify-literal-object #:sort-facts-canonically
    #:statice-dump->snapshot #:parse-joshua-derivations
    #:snapshot->statice #:snapshot->joshua
+   #:lisp-hash-table #:snapshot->lisp #:lisp->snapshot
    ;; rdf terms & trig
    #:+meta+ #:+rdf+ #:+xsd+ #:cat #:cy #:rdf #:xsd #:entity-iri #:predicate-iri #:cluster-iri
    #:work-graph #:prov-graph #:vec-graph #:main-graph #:literal

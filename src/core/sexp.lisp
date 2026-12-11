@@ -53,10 +53,11 @@ EFFECTIVE-KIND is one of :integer, :decimal, :boolean, :string, :date, or :json.
 ;;; Does not invoke CL:READ, so it is immune to reader macros (#.) and missing packages (SCL, LISP, STATICE-MODEL).
 
 (defun sexp-delimiter-p (c)
-  (or (null c) (member c '(#\Space #\Tab #\Newline #\Return #\Page #\( #\) #\" #\;))))
+  (or (null c) (member c '(#\Space #\Tab #\Newline #\Return #\Page #\( #\) #\" #\; #\'))))
 
 (defun sexp-parse-number (token)
-  "Parse integer or float token (including Lisp f/d/s/l/e exponent markers). Returns (values number ok-p)."
+  "Parse integer, rational, or float token (including Lisp f/d/s/l/e exponent markers).
+Returns (values number ok-p)."
   (when (and (plusp (length token))
              (or (digit-char-p (char token 0))
                  (and (> (length token) 1)
@@ -65,6 +66,17 @@ EFFECTIVE-KIND is one of :integer, :decimal, :boolean, :string, :date, or :json.
     (multiple-value-bind (int pos) (parse-integer token :junk-allowed t)
       (when (and int (= pos (length token)))
         (return-from sexp-parse-number (values int t))))
+    ;; Try rational (e.g. 1/2, -3/4)
+    (let ((slash (position #\/ token)))
+      (when (and slash (plusp slash) (< (1+ slash) (length token))
+                 (not (position #\/ token :start (1+ slash))))
+        (multiple-value-bind (num npos) (parse-integer token :end slash :junk-allowed t)
+          (when (and num (= npos slash))
+            (let ((denom-str (subseq token (1+ slash))))
+              (when (and (plusp (length denom-str)) (every #'digit-char-p denom-str))
+                (let ((denom (parse-integer denom-str)))
+                  (unless (zerop denom)
+                    (return-from sexp-parse-number (values (/ num denom) t))))))))))
     ;; Try float (normalize Lisp exponent markers f/F/d/D/s/S/l/L -> e)
     (let* ((norm (with-output-to-string (out)
                    (loop for c across token
@@ -143,22 +155,68 @@ STATICE-MODEL::THE-NULL-VALUE -> :STATICE-NULL, other symbols -> (:SYM raw-name)
                    (cond ((null c) (values nil nil))
                          ((char= c #\))
                           (invalid "data" "Unexpected ')' in S-expression input."))
+                         ((char= c #\')
+                          (read-char source)
+                          (multiple-value-bind (inner ok) (read-form)
+                            (unless ok
+                              (invalid "data" "Unexpected EOF after quote in S-expression input."))
+                            (values (list (list :sym "QUOTE") inner) t)))
+                         ((char= c #\#)
+                          (read-char source)
+                          (let ((next (peek-char nil source nil nil)))
+                            (cond
+                              ((null next)
+                               (invalid "data" "Unexpected EOF after '#' in S-expression input."))
+                              ((char= next #\.)
+                               (invalid "data" "Read-time evaluation (#.) is not permitted in S-expression input."))
+                              ((char= next #\()
+                               (multiple-value-bind (lst ok) (read-form)
+                                 (unless ok
+                                   (invalid "data" "Unexpected EOF inside vector literal."))
+                                 (unless (alexandria:proper-list-p lst)
+                                   (invalid "data" "Dotted list is not allowed inside vector literal."))
+                                 (values (coerce lst 'vector) t)))
+                              ((char= next #\:)
+                               (read-char source)
+                               (let ((tok (read-token)))
+                                 (when (zerop (length tok))
+                                   (invalid "data" "Empty uninterned symbol '#:' in S-expression input."))
+                                 (values (list :sym (concatenate 'string "#:" tok)) t)))
+                              (t
+                               (let ((tok (read-token)))
+                                 (values (list :sym (concatenate 'string "#" tok)) t))))))
                          ((char= c #\")
                           (values (read-string-lit) t))
                          ((char= c #\()
                           (read-char source)
-                          (let ((items '()))
+                          (let ((items '())
+                                (dotted nil)
+                                (tail nil))
                             (loop
                               (let ((nc (skip-ws)))
                                 (cond ((null nc)
                                        (invalid "data" "Unterminated '(' in S-expression input."))
                                       ((char= nc #\))
                                        (read-char source)
-                                       (return (values (nreverse items) t)))
+                                       (return (values (if dotted
+                                                           (nconc (nreverse items) tail)
+                                                           (nreverse items))
+                                                       t)))
+                                      (dotted
+                                       (invalid "data" "Expected ')' after dotted pair tail in S-expression input."))
                                       (t (multiple-value-bind (item ok) (read-form)
                                            (unless ok
                                              (invalid "data" "Unexpected EOF inside list."))
-                                           (push item items))))))))
+                                           (if (and (consp item) (eq (first item) :sym) (string= (second item) "."))
+                                               (progn
+                                                 (when (null items)
+                                                   (invalid "data" "Unexpected '.' at start of list in S-expression input."))
+                                                 (multiple-value-bind (cdr-item cdr-ok) (read-form)
+                                                   (unless cdr-ok
+                                                     (invalid "data" "Unexpected EOF after '.' in S-expression input."))
+                                                   (setf dotted t
+                                                         tail cdr-item)))
+                                               (push item items)))))))))
                          (t
                           (let ((tok (read-token)))
                             (values (sexp-parse-atom tok) t)))))))

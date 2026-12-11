@@ -20,6 +20,7 @@ Cart.registerView({
             h('td', null, (c.imports || []).map(function (i, n) { return [n ? ', ' : '', P(i, 'cluster')]; })),
             h('td', null, h('a', {href: ctx.api.exportUrl(c.id, 'trig'), download: ''}, 'TriG'), ' ',
               h('a', {href: ctx.api.exportUrl(c.id, 'jsonl'), download: ''}, 'JSONL'), ' ',
+              h('a', {href: ctx.api.exportUrl(c.id, 'lisp'), download: ''}, 'Lisp'), ' ',
               h('a', {href: ctx.api.exportUrl(c.id, 'statice'), download: ''}, 'Statice'), ' ',
               h('a', {href: ctx.api.exportUrl(c.id, 'joshua'), download: ''}, 'Joshua')));
         });
